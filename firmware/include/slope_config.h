@@ -1,0 +1,97 @@
+#pragma once
+
+#include <stdint.h>
+
+namespace slope {
+
+// ============================================================================
+// 1. Constantes d'échantillonnage et échelles physiques (Invariants P1/V1/V2)
+// ============================================================================
+constexpr uint16_t kImuInternalOdrHz    = 416;   // Fréquence interne IMU (Nyquist > 200 Hz)
+constexpr uint8_t  kDecimationFactor    = 4;     // 416 Hz / 4 = 104 Hz
+constexpr uint16_t kStreamOdrHz         = kImuInternalOdrHz / kDecimationFactor; // 104 Hz
+constexpr uint16_t kStreamPeriodUs      = 9615;  // ~1e6 / 104 Hz en microsecondes
+
+constexpr uint8_t  kAccelRangeG         = 16;    // +/- 16 g
+constexpr uint16_t kGyroRangeDps        = 2000;  // +/- 2000 deg/s
+
+constexpr uint32_t kSleepTimeoutMs      = 180000; // Veille après 3 min d'immobilité
+constexpr uint8_t  kLiveBatchSamples    = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
+constexpr uint8_t  kFlashBlockSamples   = 16;     // 16 échantillons par page Flash de 256 o
+
+// ============================================================================
+// 2. Identifiants GATT BLE (Little-Endian / UUID 128-bit Slope)
+// Base : 534Cxxxx-4500-4000-8000-00805F9B34FB
+// ============================================================================
+enum class BootSide : uint8_t {
+    Left         = 0,
+    Right        = 1,
+    Unconfigured = 2,
+};
+
+// ============================================================================
+// 3. Structures binaires packées (Contrat strict avec docs/protocol-ble.md)
+// ============================================================================
+
+#pragma pack(push, 1)
+
+/**
+ * Échantillon consolidé à 104 Hz (14 octets).
+ */
+struct SlopeSample {
+    int16_t  ax;       // Accel X filtrée LP 30 Hz (LSB = 16g / 32768)
+    int16_t  ay;       // Accel Y filtrée LP 30 Hz
+    int16_t  az;       // Accel Z filtrée LP 30 Hz
+    int16_t  gx;       // Gyro X filtré LP 30 Hz (LSB = 2000 dps / 32768)
+    int16_t  gy;       // Gyro Y filtré LP 30 Hz
+    int16_t  gz;       // Gyro Z filtré LP 30 Hz
+    uint16_t vib_rms;  // Énergie RMS 50-200 Hz en mg (1 LSB = 1 mg)
+};
+static_assert(sizeof(SlopeSample) == 14, "SlopeSample must be exactly 14 bytes");
+
+/**
+ * Paquet BLE LiveData (150 octets pour K = 10 échantillons).
+ */
+struct SlopeLivePacket {
+    uint16_t    seq;
+    uint32_t    t0_us;
+    uint16_t    dt_us;
+    uint8_t     count;
+    uint8_t     flags;
+    SlopeSample samples[kLiveBatchSamples];
+};
+static_assert(sizeof(SlopeLivePacket) == 150, "SlopeLivePacket must be exactly 150 bytes");
+
+/**
+ * Trame de synchronisation d'horloge NTP-like (16 octets).
+ */
+struct SlopeSyncFrame {
+    uint64_t t1_phone_us;
+    uint64_t t2_sensor_us;
+};
+static_assert(sizeof(SlopeSyncFrame) == 16, "SlopeSyncFrame must be exactly 16 bytes");
+
+/**
+ * Bloc de page Flash QSPI NOR (256 octets exactement = 1 page standard).
+ */
+constexpr uint32_t kFlashMagic = 0x504C5331; // "1SLP" en Little-Endian
+
+struct SlopeFlashBlock {
+    uint32_t    magic;                        // 0..3   : 0x504C5331
+    uint16_t    session_id;                   // 4..5   : ID de session
+    uint32_t    block_idx;                    // 6..9   : Index de bloc
+    uint64_t    t0_us;                        // 10..17 : Timestamp 1er échantillon (us)
+    uint16_t    dt_us;                        // 18..19 : Période inter-échantillons (us)
+    uint8_t     mode_flags;                   // 20     : Mode et côté L/R
+    uint8_t     sample_count;                 // 21     : Nb d'échantillons valides (<= 16)
+    SlopeSample samples[kFlashBlockSamples];  // 22..245: 16 * 14 = 224 octets
+    uint16_t    batt_mv;                      // 246..247: Tension batterie (mV)
+    int16_t     temp_c_x100;                  // 248..249: Température (0.01 °C)
+    uint8_t     reserved[4];                  // 250..253: Alignement futur
+    uint16_t    crc16;                        // 254..255: CRC-16/CCITT-FALSE sur [0..253]
+};
+static_assert(sizeof(SlopeFlashBlock) == 256, "SlopeFlashBlock must be exactly 256 bytes");
+
+#pragma pack(pop)
+
+} // namespace slope

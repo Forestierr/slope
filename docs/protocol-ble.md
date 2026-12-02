@@ -1,0 +1,100 @@
+# Protocole Bluetooth Low Energy (GATT) & Format Binaire Flash
+
+Ce document spécifie le contrat d'interface binaire entre le firmware des capteurs (`SLOPE-L` / `SLOPE-R`), les scripts d'acquisition Python (`python/src/slope/io/`) et la future application mobile (`app/`).
+
+> **Règle d'or :** tous les entiers multi-octets sont encodés en **Little-Endian** (natif ARM Cortex-M4F nRF52840) et toutes les structures C utilisent `__attribute__((packed))`.
+
+---
+
+## 1. Identification et Advertising BLE
+
+- **Nom d'advertising** : `SLOPE-L` (chaussure gauche), `SLOPE-R` (chaussure droite), ou `SLOPE-U` (non configuré).
+- **Intervalle d'advertising** :
+  - Mode actif / prêt : $100\text{ ms}$
+  - Mode basse consommation (attente sur piste) : $500\text{ ms}$
+- **Paramètres de connexion négociés** :
+  - *Connection Interval* : $15\text{ ms}$ à $30\text{ ms}$ (compatible iOS CoreBluetooth arrière-plan)
+  - *PHY* : BLE 5 `2M PHY` préféré (repli automatique `1M PHY`)
+  - *ATT MTU* : $247\text{ octets}$ (payload utile notification $\le 244\text{ octets}$)
+
+---
+
+## 2. Service GATT Slope
+
+**Base UUID 128-bit :** `534C4F50-4500-4000-8000-00805F9B34FB` *(ASCII `"SLOPE\0"` en tête)*
+
+| Caractéristique | UUID (court / offset) | Propriétés | Rôle |
+| :--- | :--- | :--- | :--- |
+| **Service Slope** | `534C0001-4500-4000-8000-00805F9B34FB` | Primary Service | Service principal du capteur |
+| `Config` | `534C0002-4500-4000-8000-00805F9B34FB` | Read, Write | Côté (L/R), ODR décimé, commandes Start/Stop/Erase |
+| `LiveData` | `534C0003-4500-4000-8000-00805F9B34FB` | Notify | Flux temps réel décimé ($104\text{ Hz}$) + énergie vibration |
+| `Sync` | `534C0004-4500-4000-8000-00805F9B34FB` | Write Without Resp, Notify | Ping-pong d'horodatage pour alignement $< 5\text{ ms}$ |
+| `FlashDump` | `534C0005-4500-4000-8000-00805F9B34FB` | Write, Notify | Lecture des sessions enregistrées en mémoire QSPI |
+| `Status` | `534C0006-4500-4000-8000-00805F9B34FB` | Read, Notify | Batterie, température, octets flash utilisés, état |
+
+---
+
+## 3. Structures binaires des trames
+
+### 3.1 Échantillon IMU décimé (`SlopeSample` — $14\text{ octets}$)
+
+L'IMU tourne en interne à **$416\text{ Hz}$** ($\pm 16\,g$, $\pm 2000\,^\circ/\text{s}$). Tous les $4$ échantillons ($104\text{ Hz}$, soit $9,615\text{ ms}$), le firmware produit un échantillon consolidé :
+
+| Offset | Champ | Type | Unité / Facteur d'échelle | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `ax` | `int16` | $1\text{ LSB} = \frac{16\,g}{32768} \approx 0,488\text{ mg}$ | Accélération filtrée passe-bas ($30\text{ Hz}$) axe X |
+| `2` | `ay` | `int16` | idem | Accélération filtrée passe-bas ($30\text{ Hz}$) axe Y |
+| `4` | `az` | `int16` | idem | Accélération filtrée passe-bas ($30\text{ Hz}$) axe Z |
+| `6` | `gx` | `int16` | $1\text{ LSB} = \frac{2000\,^\circ/\text{s}}{32768} \approx 0,061035\,^\circ/\text{s}$ | Vitesse angulaire filtrée axe X |
+| `8` | `gy` | `int16` | idem | Vitesse angulaire filtrée axe Y |
+| `10` | `gz` | `int16` | idem | Vitesse angulaire filtrée axe Z |
+| `12` | `vib_rms` | `uint16` | $1\text{ LSB} = 1\text{ mg}$ ($0\text{ à }65,5\,g$) | Énergie RMS bande $50\text{–}200\text{ Hz}$ (fenêtre glissante) |
+
+### 3.2 Paquet BLE `LiveData` ($150\text{ octets}$ pour 10 échantillons)
+
+Pour minimiser l'overhead radio et la consommation BLE, les notifications `LiveData` regroupent **$K = 10$ échantillons** (soit $\approx 10,4$ paquets/s, compatible avec n'importe quel intervalle de connexion BLE iOS/Android) :
+
+| Offset | Champ | Type | Taille | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `seq` | `uint16` | 2 o | Numéro de séquence monotone (détection de perte BLE) |
+| `2` | `t0_us` | `uint32` | 4 o | Timestamp local MCU ($\mu\text{s}$) du 1ᵉʳ échantillon du lot |
+| `6` | `dt_us` | `uint16` | 2 o | Pas temporel nominal entre échantillons ($\approx 9615\,\mu\text{s}$) |
+| `8` | `count` | `uint8` | 1 o | Nombre d'échantillons valides dans le paquet ($1\text{ à }15$, défaut $10$) |
+| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : enregistrement Flash actif, Bit 2 : saturation IMU |
+| `10` | `samples` | `SlopeSample[K]` | $14 \times K$ | Tableau des échantillons décimés |
+
+### 3.3 Protocole de synchronisation d'horloge (`Sync` — $16\text{ octets}$)
+
+Pour corriger la dérive différentielle des quartz de `SLOPE-L` et `SLOPE-R` à $-10\,^\circ\text{C}$, le smartphone exécute un échange de type NTP toutes les $10\text{ s}$ :
+
+1. Le téléphone écrit `t1_phone_us` (`uint64`) dans `Sync`.
+2. Dès réception dans le callback BLE, le capteur capture `t2_sensor_us` (`uint32` étendu `uint64`), puis notifie immédiatement `[t1_phone_us (8 o), t2_sensor_us (8 o)]`.
+3. Le téléphone note l'instant de réception `t3_phone_us`.
+   - Temps d'aller-retour : $\text{RTT} = t_3 - t_1$. On rejette les échanges où $\text{RTT} > 60\text{ ms}$ (retransmission BLE).
+   - Offset estimé : $\Delta t = t_2 - \frac{t_1 + t_3}{2}$.
+   - Une régression linéaire glissante $t_{\text{phone}} = \alpha \, t_{\text{sensor}} + \beta$ maintient l'alignement gauche/droite sous **$5\text{ ms}$**.
+
+---
+
+## 4. Organisation de la Flash QSPI locale (Format `.slp`)
+
+La mémoire Flash est découpée en pages/blocs de **$256\text{ octets}$** alignés sur la géométrie QSPI NOR (écriture par page, effacement par secteur de $4\text{ Ko}$) :
+
+| Offset | Champ | Type | Taille | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `magic` | `uint32` | 4 o | `0x504C5331` (`"1SLP"` en little-endian) |
+| `4` | `session_id` | `uint16` | 2 o | Identifiant incrémental du run |
+| `6` | `block_idx` | `uint32` | 4 o | Index séquentiel du bloc dans la session |
+| `10` | `t0_us` | `uint64` | 8 o | Timestamp local ($\mu\text{s}$) du 1ᵉʳ échantillon du bloc |
+| `18` | `dt_us` | `uint16` | 2 o | Période d'échantillonnage ($\approx 9615\,\mu\text{s}$ à $104\text{ Hz}$, ou $2404\,\mu\text{s}$ en mode brut $416\text{ Hz}$ P1) |
+| `20` | `mode_flags` | `uint8` | 1 o | Mode (`0x01` = $104\text{ Hz}$ + RMS, `0x02` = $416\text{ Hz}$ brut debug P1), côté L/R |
+| `21` | `sample_count` | `uint8` | 1 o | Nombre d'échantillons (`max 16` de $14\text{ o}$ = $224\text{ o}$) |
+| `22` | `samples` | `SlopeSample[16]` | 224 o | Données utiles |
+| `246` | `batt_mv` | `uint16` | 2 o | Tension batterie en mV |
+| `248` | `temp_c_x100` | `int16` | 2 o | Température die/IMU en centièmes de $^\circ\text{C}$ |
+| `250` | `reserved` | `uint8[4]` | 4 o | Réservé (alignement) |
+| `254` | `crc16` | `uint16` | 2 o | CRC-16/CCITT-FALSE sur les octets `0..253` |
+
+**Capacité sur XIAO nRF52840 Sense ($2\text{ Mo}$ = $8192\text{ pages}$ de $256\text{ o}$)** :
+- À $104\text{ Hz}$ ($16$ échantillons/page $\Rightarrow 6,5\text{ pages/s}$) : **$\approx 21\text{ minutes}$** de descente pure (hors remontées mécaniques si mise en pause auto).
+- Sur Flash $16\text{ Mo}$ (V2) : **$\approx 2\text{ h }50\text{ min}$** de descente pure (soit une journée complète de ski intensif).
