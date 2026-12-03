@@ -184,6 +184,30 @@
         </div>
 
         <div class="kpi-grid-3" id="anGrid3"></div>
+        <div class="btn-row" id="stravaActionRow" style="margin-top:14px;display:none;">
+          <button class="btn btn-primary" id="btnCopyStrava">Copier résumé pour Strava</button>
+        </div>
+      </div>
+
+      <!-- Coach Slope (Conseils sportifs chiffrés) -->
+      <div class="card" id="coachCard" style="display:none;">
+        <div class="card-header">
+          <div class="card-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4CE14C" stroke-width="2">
+              <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+            </svg>
+            Coach Slope · Conseils Techniques
+          </div>
+        </div>
+        <div id="coachList"></div>
+      </div>
+
+      <!-- Sauts & Chutes -->
+      <div class="card" id="eventsCard" style="display:none;">
+        <div class="card-header">
+          <div class="card-title">Sauts, Figures &amp; Chutes</div>
+        </div>
+        <div id="eventsList"></div>
       </div>
 
       <!-- Graphique principal 1 (Vitesse vert néon #4CE14C ou Angle de Carre bleu ciel #38BDF8) -->
@@ -217,6 +241,26 @@
     <!-- ONGLET 3 : FICHIERS & IMPORT (Montres .fit/.gpx, .slp, Démo 3D)     -->
     <!-- =================================================================== -->
     <section id="tab-files" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Fusionner Capteur (.slp) + Montre (.fit/.gpx)</div>
+        </div>
+        <p class="sub-label" style="margin-top:0;margin-bottom:10px;">
+          Recalage automatique des horloges + calcul Angle de carre 3D, Carving, Sauts, Chutes &amp; Coach.
+        </p>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+          <select id="selectSlp" style="background:#0D111A;color:#fff;border:1px solid #2A3140;border-radius:8px;padding:9px;font-size:13px;">
+            <option value="">-- Choisir un fichier .slp --</option>
+          </select>
+          <select id="selectWatch" style="background:#0D111A;color:#fff;border:1px solid #2A3140;border-radius:8px;padding:9px;font-size:13px;">
+            <option value="">-- Choisir une trace montre .fit / .gpx --</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary" id="btnFuseLocal">Fusionner &amp; Analyser</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <div class="card-title">Importer depuis l'iPhone / PC</div>

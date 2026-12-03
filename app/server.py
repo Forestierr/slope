@@ -31,8 +31,14 @@ sys.path.insert(0, str(REPO_ROOT / "python" / "scripts"))
 
 from analyze_watch import segment_watch_day  # noqa: E402
 from slope import GRAVITY_MPS2  # noqa: E402
-from slope.calibration import apply_boot_calibration  # noqa: E402
-from slope.io import decode_slp_bytes, load_gps_file  # noqa: E402
+from slope.calibration import (  # noqa: E402
+    align_imu_to_gps_by_activity,
+    apply_boot_calibration,
+)
+from slope.io import ImuStream, decode_slp_bytes, load_gps_file  # noqa: E402
+from slope.metrics.coach import format_strava_summary, generate_coach_tips  # noqa: E402
+from slope.metrics.falls import detect_falls  # noqa: E402
+from slope.metrics.jumps import detect_jumps_and_tricks  # noqa: E402
 from slope.simulator import run_offline_pipeline, simulate_ski_run  # noqa: E402
 
 
@@ -128,32 +134,50 @@ def _build_watch_payload(path: Path, display_name: str) -> dict[str, Any]:
     }
 
 
-def _build_sim_payload(mode: str) -> dict[str, Any]:
-    sim = simulate_ski_run(mode=mode, slope_deg=22.0, duration_ski_s=24.0)
-    out = run_offline_pipeline(sim.imu_104, sim.gps_1hz)
-    accel_b, _ = apply_boot_calibration(sim.imu_104.accel_mps2, sim.imu_104.gyro_rads, out.calibration)
+def _serialize_imu_analysis(
+    title: str,
+    subtitle: str,
+    imu: ImuStream,
+    out: Any,
+    speed_104: np.ndarray | None = None,
+    mean_slope_deg: float | None = None,
+    extra_metrics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    accel_b, gyro_b = apply_boot_calibration(imu.accel_mps2, imu.gyro_rads, out.calibration)
     edge_deg = np.rad2deg(out.edge_angle_rad)
-    vib_mg = sim.imu_104.vib_rms_mps2 / GRAVITY_MPS2 * 1000.0
+    vib_mg = imu.vib_rms_mps2 / GRAVITY_MPS2 * 1000.0
     load_g = np.linalg.norm(accel_b, axis=-1) / GRAVITY_MPS2
+    t_rel = imu.t_s - imu.t_s[0]
+
+    jumps = detect_jumps_and_tricks(t_rel, accel_b, gyro_b, speed_mps=speed_104)
+    falls = detect_falls(t_rel, accel_b, gyro_b, vib_rms_mps2=imu.vib_rms_mps2, speed_mps=speed_104)
+    tips = generate_coach_tips(out.summary, jumps=jumps, falls=falls, mean_slope_deg=mean_slope_deg)
+    strava_txt = format_strava_summary(title, out.summary, jumps=jumps, falls=falls)
+
     s = out.summary
+    metrics: dict[str, Any] = {
+        "turns": len(s.turns),
+        "mean_edge_deg": round(s.mean_max_edge_deg, 1),
+        "carving_pct": round(s.mean_carving_index * 100.0),
+        "symmetry_pct": round(s.symmetry_score * 100.0),
+        "rhythm_pct": round(s.rhythm_score * 100.0),
+        "max_load_g": round(float(np.max(load_g)), 2),
+        "jumps": len(jumps),
+        "falls": len(falls),
+    }
+    if extra_metrics:
+        metrics.update(extra_metrics)
 
     return {
         "kind": "imu",
-        "title": f"Simulation 3D · {mode.upper()}",
-        "date_utc": "Piste 22° · Auto-calibration PCA · 104 Hz",
+        "title": title,
+        "date_utc": subtitle,
         "hero_value": round(s.slope_score, 1),
         "hero_unit": "/100",
         "hero_label": "Score Slope",
-        "metrics": {
-            "turns": len(s.turns),
-            "mean_edge_deg": round(s.mean_max_edge_deg, 1),
-            "carving_pct": round(s.mean_carving_index * 100.0),
-            "symmetry_pct": round(s.symmetry_score * 100.0),
-            "rhythm_pct": round(s.rhythm_score * 100.0),
-            "max_load_g": round(float(np.max(load_g)), 2),
-        },
+        "metrics": metrics,
         "series": {
-            "t_s": _downsample(sim.imu_104.t_s, 360),
+            "t_s": _downsample(t_rel, 360),
             "edge_deg": _downsample(edge_deg, 360),
             "vib_mg": _downsample(vib_mg, 360),
             "load_g": _downsample(load_g, 360),
@@ -162,7 +186,7 @@ def _build_sim_payload(mode: str) -> dict[str, Any]:
             {
                 "index": trn.turn_index,
                 "side": "Droite" if trn.direction == "right" else "Gauche",
-                "t_start": round(trn.t_start_s, 1),
+                "t_start": round(trn.t_start_s - float(imu.t_s[0]), 1),
                 "duration_s": round(trn.duration_s, 2),
                 "max_edge_deg": round(trn.max_edge_angle_deg, 1),
                 "rate_degs": round(trn.peak_edge_rate_degs),
@@ -172,7 +196,88 @@ def _build_sim_payload(mode: str) -> dict[str, Any]:
             }
             for trn in s.turns
         ],
+        "jumps": [
+            {
+                "index": j.jump_index,
+                "t_s": round(j.t_takeoff_s, 1),
+                "airtime_s": round(j.airtime_s, 2),
+                "height_m": round(j.est_height_m, 2),
+                "length_m": round(j.est_length_m, 1),
+                "impact_g": round(j.landing_impact_g, 1),
+                "trick": j.trick_label,
+            }
+            for j in jumps
+        ],
+        "falls": [
+            {
+                "index": f.fall_index,
+                "t_s": round(f.t_impact_s, 1),
+                "impact_g": round(f.impact_g, 1),
+                "still_s": round(f.post_still_s, 1),
+                "cause": f.cause_hint,
+            }
+            for f in falls
+        ],
+        "coach_tips": [
+            {
+                "category": tip.category,
+                "severity": tip.severity,
+                "title": tip.title,
+                "detail": tip.detail,
+                "badge": tip.metric_badge,
+            }
+            for tip in tips
+        ],
+        "strava_summary": strava_txt,
     }
+
+
+def _build_sim_payload(mode: str) -> dict[str, Any]:
+    sim = simulate_ski_run(mode=mode, slope_deg=22.0, duration_ski_s=24.0)
+    out = run_offline_pipeline(sim.imu_104, sim.gps_1hz)
+    v_gps = np.hypot(sim.gps_1hz.vel_enu_mps[:, 0], sim.gps_1hz.vel_enu_mps[:, 1])
+    speed_104 = np.interp(sim.imu_104.t_s, sim.gps_1hz.t_s, v_gps)
+    return _serialize_imu_analysis(
+        title=f"Simulation 3D · {mode.upper()}",
+        subtitle="Piste 22° · Auto-calibration PCA · 104 Hz",
+        imu=sim.imu_104,
+        out=out,
+        speed_104=speed_104,
+        mean_slope_deg=22.0,
+    )
+
+
+def _build_fused_payload(slp_path: Path, watch_path: Path) -> dict[str, Any]:
+    imu_raw = decode_slp_bytes(slp_path.read_bytes(), verify_crc=True)
+    gps = load_gps_file(watch_path)
+
+    offset_s, corr_score = align_imu_to_gps_by_activity(
+        imu_raw.t_s, imu_raw.gyro_rads, gps.t_s, gps.vel_enu_mps
+    )
+    imu_aligned = ImuStream(
+        t_s=imu_raw.t_s + offset_s,
+        accel_mps2=imu_raw.accel_mps2,
+        gyro_rads=imu_raw.gyro_rads,
+        vib_rms_mps2=imu_raw.vib_rms_mps2,
+        boot_side=imu_raw.boot_side,
+        is_simulated=imu_raw.is_simulated,
+    )
+
+    out = run_offline_pipeline(imu_aligned, gps)
+    v_gps = np.hypot(gps.vel_enu_mps[:, 0], gps.vel_enu_mps[:, 1])
+    speed_104 = np.interp(imu_aligned.t_s, gps.t_s, v_gps)
+    slopes_deg = np.rad2deg(np.arccos(np.clip(out.slope_normals_104_enu[:, 2], -1.0, 1.0)))
+    mean_slope = float(np.mean(slopes_deg))
+
+    return _serialize_imu_analysis(
+        title=f"Fusion · {slp_path.name} + {watch_path.name}",
+        subtitle=f"Alignement auto Δt={offset_s:+.1f}s (corr {corr_score:.2f}) · Pente moy {mean_slope:.1f}°",
+        imu=imu_aligned,
+        out=out,
+        speed_104=speed_104,
+        mean_slope_deg=mean_slope,
+        extra_metrics={"align_corr": round(corr_score, 2), "mean_slope_deg": round(mean_slope, 1)},
+    )
 
 
 def _build_slp_payload(raw_bytes: bytes, title: str) -> dict[str, Any]:
@@ -241,6 +346,25 @@ class SlopeHandler(SimpleHTTPRequestHandler):
             if mode not in {"carving", "skidding", "mixed"}:
                 mode = "mixed"
             self._send_json(_build_sim_payload(mode))
+            return
+
+        if parsed.path == "/api/analyze/fuse":
+            slp_name = qs.get("slp", [""])[0]
+            watch_name = qs.get("watch", [""])[0]
+            slp_target = (DATA_RAW_DIR / Path(slp_name).name).resolve()
+            watch_target = (DATA_RAW_DIR / Path(watch_name).name).resolve()
+            if (
+                not slp_target.is_file()
+                or not watch_target.is_file()
+                or slp_target.parent != DATA_RAW_DIR.resolve()
+                or watch_target.parent != DATA_RAW_DIR.resolve()
+            ):
+                self._send_json({"error": "Fichiers .slp ou montre introuvables dans data/raw/"}, HTTPStatus.NOT_FOUND)
+                return
+            try:
+                self._send_json(_build_fused_payload(slp_target, watch_target))
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
         if parsed.path == "/api/analyze/local":

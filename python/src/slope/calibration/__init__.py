@@ -158,3 +158,100 @@ class ClockSynchronizer:
         alpha = float(np.dot(dt_s, dt_p) / denom)
         beta = float(np.mean(dt_p - alpha * dt_s))
         return tp0 + alpha * (t_sensor_s - ts0) + beta
+
+
+def detect_sync_impacts(
+    t_s: NDArray[np.float64],
+    accel_mps2: NDArray[np.float64],
+    threshold_g: float = 5.0,
+    min_gap_s: float = 0.18,
+) -> list[float]:
+    """Détecte les pics impulsionnels (chocs bâton ou chaussures) pour la synchro < 5 ms.
+
+    Utilisé pour aligner exactement `SLOPE-L`, `SLOPE-R` et la vidéo terrain (voir
+    `docs/validation-protocol.md` § 2 : séquence de 3 chocs francs au départ).
+
+    Returns:
+        Liste triée des timestamps (en secondes) des pics d'impact détectés.
+    """
+    acc_g = np.linalg.norm(accel_mps2, axis=-1) / GRAVITY_MPS2
+    above = np.flatnonzero(acc_g >= threshold_g)
+    if len(above) == 0:
+        return []
+
+    impacts: list[float] = []
+    i = 0
+    while i < len(above):
+        j = i
+        while j + 1 < len(above) and (t_s[above[j + 1]] - t_s[above[j]]) <= min_gap_s:
+            j += 1
+        cluster = above[i : j + 1]
+        peak_idx = cluster[int(np.argmax(acc_g[cluster]))]
+        impacts.append(float(t_s[peak_idx]))
+        i = j + 1
+    return impacts
+
+
+def align_imu_to_gps_by_activity(
+    t_imu_s: NDArray[np.float64],
+    gyro_imu_rads: NDArray[np.float64],
+    t_gps_s: NDArray[np.float64],
+    vel_gps_enu_mps: NDArray[np.float64],
+    grid_dt_s: float = 1.0,
+) -> tuple[float, float]:
+    """Estime automatiquement `offset_s` tel que `t_gps ≈ t_imu + offset_s` par corrélation croisée.
+
+    Permet de recaler un fichier `.slp` (horloge locale MCU en µs depuis le démarrage) au bon
+    endroit d'une journée complète de montre `.fit` (ex. COROS Pace 4 de plusieurs heures).
+
+    Returns:
+        Tuple `(offset_s, correlation_score)` avec `correlation_score` dans `[-1, 1]`.
+    """
+    if len(t_imu_s) < 10 or len(t_gps_s) < 10:
+        return 0.0, 0.0
+
+    # 1. Enveloppe d'activité IMU rééchantillonnée sur grille régulière `grid_dt_s`
+    t_imu_rel = t_imu_s - t_imu_s[0]
+    n_imu = max(2, int(np.floor(t_imu_rel[-1] / grid_dt_s)) + 1)
+    t_imu_grid = np.arange(n_imu, dtype=np.float64) * grid_dt_s
+    gyro_norm = np.linalg.norm(gyro_imu_rads, axis=-1)
+    # Binarisation douce de l'activité angulaire (actif en virage/descente, 0 à l'arrêt)
+    imu_act = np.interp(t_imu_grid, t_imu_rel, np.clip(gyro_norm / 0.8, 0.0, 1.5))
+
+    # 2. Enveloppe de vitesse GPS horizontale sur grille régulière `grid_dt_s`
+    t_gps_rel = t_gps_s - t_gps_s[0]
+    n_gps = max(2, int(np.floor(t_gps_rel[-1] / grid_dt_s)) + 1)
+    t_gps_grid = np.arange(n_gps, dtype=np.float64) * grid_dt_s
+    v_horiz = np.hypot(vel_gps_enu_mps[:, 0], vel_gps_enu_mps[:, 1])
+    gps_act = np.interp(t_gps_grid, t_gps_rel, np.clip(v_horiz / 8.0, 0.0, 1.5))
+
+    # 3. Corrélation de Pearson locale exacte (centrée sur chaque fenêtre glissante GPS)
+    a_raw = imu_act
+    b_raw = gps_act
+    best_score = -2.0
+    best_lag = 0
+    min_overlap = max(5, int(0.5 * len(a_raw)))
+
+    for lag in range(-(len(a_raw) - min_overlap), len(b_raw) - min_overlap + 1):
+        start_b = max(0, lag)
+        end_b = min(len(b_raw), lag + len(a_raw))
+        overlap = end_b - start_b
+        if overlap < min_overlap:
+            continue
+        start_a = start_b - lag
+        a_win = a_raw[start_a : start_a + overlap]
+        b_win = b_raw[start_b:end_b]
+
+        a_c = a_win - float(np.mean(a_win))
+        b_c = b_win - float(np.mean(b_win))
+        denom = float(np.linalg.norm(a_c) * np.linalg.norm(b_c))
+        if denom < 1e-6:
+            continue
+        score = float(np.dot(a_c, b_c) / denom)
+        if score > best_score:
+            best_score = score
+            best_lag = lag
+
+    offset_s = float(t_gps_s[0] - t_imu_s[0] + best_lag * grid_dt_s)
+    return offset_s, best_score
+

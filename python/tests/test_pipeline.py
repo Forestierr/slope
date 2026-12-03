@@ -110,6 +110,107 @@ class TestSlopePipeline(unittest.TestCase):
         max_err_ms = float(np.max(np.abs(mapped - expected)) * 1000.0)
         self.assertLess(max_err_ms, 1.0)
 
+    def test_sync_impacts_and_imu_to_watch_alignment(self) -> None:
+        from slope import GRAVITY_MPS2
+        from slope.calibration import align_imu_to_gps_by_activity, detect_sync_impacts
+
+        # 1. Séquence de 3 chocs bâton espacés de 0.6 s
+        fs = 104.0
+        t = np.arange(0.0, 5.0, 1.0 / fs)
+        acc = np.tile(np.array([0.0, 0.0, GRAVITY_MPS2]), (len(t), 1))
+        true_taps = [1.0, 1.6, 2.2]
+        for tap_t in true_taps:
+            idx = int(round(tap_t * fs))
+            acc[idx, 2] = 9.5 * GRAVITY_MPS2
+        detected = detect_sync_impacts(t, acc)
+        self.assertEqual(len(detected), 3)
+        for d, expected in zip(detected, true_taps):
+            self.assertAlmostEqual(d, expected, delta=0.02)
+
+        # 2. Recalage d'un run IMU de 30 s décalé de +420 s dans une trace montre de 600 s
+        t_gps = np.arange(0.0, 600.0, 1.0)
+        vel_gps = np.zeros((len(t_gps), 3))
+        # Descente active entre t=425 s et t=455 s
+        vel_gps[425:455, 1] = 12.0
+
+        t_imu = np.arange(0.0, 40.0, 0.1)
+        gyro_imu = np.zeros((len(t_imu), 3))
+        # Activité angulaire correspondante entre t_imu=5 s et t_imu=35 s -> offset exact = +420 s
+        gyro_imu[50:350, 0] = 1.2
+
+        offset_s, corr = align_imu_to_gps_by_activity(t_imu, gyro_imu, t_gps, vel_gps)
+        self.assertGreater(corr, 0.85)
+        self.assertAlmostEqual(offset_s, 420.0, delta=2.0)
+
+    def test_jump_and_freestyle_trick_detection(self) -> None:
+        from slope import GRAVITY_MPS2
+        from slope.metrics.jumps import detect_jumps_and_tricks
+
+        fs = 104.0
+        t = np.arange(0.0, 12.0, 1.0 / fs)
+        acc = np.tile(np.array([0.0, 0.0, GRAVITY_MPS2]), (len(t), 1))
+        gyro = np.zeros((len(t), 3))
+        speed = np.full(len(t), 12.0)  # 12 m/s ~ 43 km/h
+
+        # Saut 1 : t=[2.0 .. 2.70s] (airtime 0.70 s -> h ~ 0.60 m, L ~ 8.4 m) avec 360° en lacet
+        m1 = (t >= 2.0) & (t < 2.70)
+        acc[m1] = 0.05 * GRAVITY_MPS2
+        gyro[m1, 2] = np.deg2rad(360.0 / 0.70)
+        acc[(t >= 2.70) & (t < 2.78), 2] = 3.2 * GRAVITY_MPS2
+
+        # Saut 2 : t=[6.0 .. 6.85s] (airtime 0.85 s -> h ~ 0.89 m, L ~ 10.2 m) avec Backflip (-360° pitch)
+        m2 = (t >= 6.0) & (t < 6.85)
+        acc[m2] = 0.05 * GRAVITY_MPS2
+        gyro[m2, 1] = np.deg2rad(-360.0 / 0.85)
+        acc[(t >= 6.85) & (t < 6.95), 2] = 3.8 * GRAVITY_MPS2
+
+        jumps = detect_jumps_and_tricks(t, acc, gyro, speed_mps=speed)
+        self.assertEqual(len(jumps), 2)
+
+        self.assertEqual(jumps[0].trick_label, "360")
+        self.assertAlmostEqual(jumps[0].airtime_s, 0.70, delta=0.03)
+        self.assertAlmostEqual(jumps[0].est_height_m, 0.60, delta=0.06)
+        self.assertAlmostEqual(jumps[0].est_length_m, 8.4, delta=0.5)
+
+        self.assertEqual(jumps[1].trick_label, "Backflip")
+        self.assertAlmostEqual(jumps[1].airtime_s, 0.85, delta=0.03)
+        self.assertAlmostEqual(jumps[1].est_height_m, 0.89, delta=0.08)
+
+    def test_fall_detection_and_coach_tips(self) -> None:
+        from slope import GRAVITY_MPS2
+        from slope.metrics.coach import format_strava_summary, generate_coach_tips
+        from slope.metrics.falls import detect_falls
+
+        fs = 104.0
+        t = np.arange(0.0, 15.0, 1.0 / fs)
+        acc = np.tile(np.array([0.0, 0.0, GRAVITY_MPS2]), (len(t), 1))
+        gyro = np.tile(np.array([0.8, 0.0, 0.0]), (len(t), 1))  # En train de skier activement
+        vib = np.full(len(t), 0.05 * GRAVITY_MPS2)
+
+        # Choc 1 à t=3s (réception de saut 7g mais le skieur continue de tourner) -> PAS une chute !
+        acc[int(3.0 * fs), 2] = 7.0 * GRAVITY_MPS2
+
+        # Choc 2 à t=8s (chute 8.5g précédée de broutement 350mg + arrêt complet de 5s) -> CHUTE !
+        vib[(t >= 7.0) & (t < 8.0)] = 0.35 * GRAVITY_MPS2
+        acc[int(8.0 * fs), 1] = 8.5 * GRAVITY_MPS2
+        gyro[t >= 8.5] = 0.02
+
+        falls = detect_falls(t, acc, gyro, vib_rms_mps2=vib)
+        self.assertEqual(len(falls), 1)
+        self.assertAlmostEqual(falls[0].t_impact_s, 8.0, delta=0.2)
+        self.assertIn("broutement", falls[0].cause_hint.lower())
+
+        # Vérification Coach Slope & Résumé Strava sur simulation dérapée
+        sim_skid = simulate_ski_run(duration_ski_s=16.0, mode="skidding", seed=9)
+        out_skid = run_offline_pipeline(sim_skid.imu_104, sim_skid.gps_1hz)
+        tips = generate_coach_tips(out_skid.summary, falls=falls, mean_slope_deg=22.0)
+        self.assertTrue(any(tip.category == "carving" for tip in tips))
+        self.assertTrue(any(tip.category == "falls" for tip in tips))
+
+        strava_txt = format_strava_summary("Glacier 3000", out_skid.summary, falls=falls)
+        self.assertIn("Score Slope", strava_txt)
+        self.assertIn("1 chute", strava_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

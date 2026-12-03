@@ -479,6 +479,64 @@ function renderAnalysis(data) {
   const grid = $("anGrid3");
   const mapCard = $("mapCard");
   const c1 = $("chartCard1"), c2 = $("chartCard2"), dl = $("detailListCard");
+  const coachCard = $("coachCard"), eventsCard = $("eventsCard"), stravaRow = $("stravaActionRow");
+
+  // Coach Slope & Strava (disponibles sur analyses IMU / Fusion)
+  if (data.strava_summary) {
+    stravaRow.style.display = "flex";
+    $("btnCopyStrava").dataset.summary = data.strava_summary;
+  } else {
+    stravaRow.style.display = "none";
+  }
+
+  if (data.coach_tips && data.coach_tips.length) {
+    coachCard.style.display = "block";
+    $("coachList").innerHTML = data.coach_tips
+      .map((tip) => {
+        const cls = tip.severity === "high" ? "pill-red" : tip.severity === "positive" ? "pill-green" : "pill-amber";
+        return `
+        <div class="list-item" style="cursor:default;align-items:flex-start;gap:10px;">
+          <div>
+            <div class="list-title">${tip.title} <span class="pill ${cls}">${tip.badge}</span></div>
+            <div class="list-sub" style="line-height:1.45;margin-top:4px;">${tip.detail}</div>
+          </div>
+        </div>`;
+      })
+      .join("");
+  } else {
+    coachCard.style.display = "none";
+  }
+
+  const jumps = data.jumps || [];
+  const falls = data.falls || [];
+  if (jumps.length || falls.length) {
+    eventsCard.style.display = "block";
+    const jHtml = jumps
+      .map(
+        (j) => `
+      <div class="list-item" style="cursor:default;">
+        <div>
+          <div class="list-title">Saut #${j.index} · ${j.trick} <span class="pill pill-green">${j.airtime_s}s</span></div>
+          <div class="list-sub">t=${j.t_s}s · Hauteur ~${j.height_m} m · Longueur ~${j.length_m} m · Réception ${j.impact_g} g</div>
+        </div>
+      </div>`
+      )
+      .join("");
+    const fHtml = falls
+      .map(
+        (f) => `
+      <div class="list-item" style="cursor:default;">
+        <div>
+          <div class="list-title">Chute #${f.index} <span class="pill pill-red">${f.impact_g} g</span></div>
+          <div class="list-sub">t=${f.t_s}s · Arrêt ${f.still_s}s · ${f.cause}</div>
+        </div>
+      </div>`
+      )
+      .join("");
+    $("eventsList").innerHTML = jHtml + fHtml;
+  } else {
+    eventsCard.style.display = "none";
+  }
 
   if (data.kind === "watch") {
     const m = data.metrics;
@@ -549,8 +607,8 @@ function renderAnalysis(data) {
       makeGridCell(m.mean_edge_deg, "°", "Carre Max moy"),
       makeGridCell(m.carving_pct, "%", "Carving", carveBadge),
       makeGridCell(m.symmetry_pct, "%", "Symétrie G/D"),
-      makeGridCell(m.rhythm_pct, "%", "Rythme"),
-      makeGridCell(m.max_load_g, "g", "Charge Max"),
+      makeGridCell(m.jumps ?? 0, "", "Sauts"),
+      makeGridCell(m.falls ?? 0, "", "Chutes"),
     ].join("");
 
     c1.style.display = "block";
@@ -620,13 +678,27 @@ function renderAnalysis(data) {
 }
 
 /* ============================================================================
-   Chargement fichiers locaux, upload iPhone/PC et démo 3D
+   Chargement fichiers locaux, fusion .slp + .fit, upload iPhone/PC et démo 3D
    ============================================================================ */
 async function refreshLocalFiles() {
   try {
     const res = await fetch("/api/files");
     const data = await res.json();
     const list = $("localFilesList");
+    const selSlp = $("selectSlp");
+    const selWatch = $("selectWatch");
+
+    const slpFiles = data.files.filter((f) => f.ext === ".slp");
+    const watchFiles = data.files.filter((f) => f.ext === ".fit" || f.ext === ".gpx");
+    selSlp.innerHTML =
+      `<option value="">-- Choisir un fichier .slp --</option>` +
+      slpFiles.map((f) => `<option value="${f.name}">${f.name} (${f.size_kb} Ko)</option>`).join("");
+    selWatch.innerHTML =
+      `<option value="">-- Choisir une trace montre .fit / .gpx --</option>` +
+      watchFiles.map((f) => `<option value="${f.name}">${f.name} (${f.size_kb} Ko)</option>`).join("");
+    if (slpFiles.length) selSlp.value = slpFiles[0].name;
+    if (watchFiles.length) selWatch.value = watchFiles[0].name;
+
     if (!data.files.length) {
       list.innerHTML = `<div class="sub-label">Aucun fichier .fit / .gpx / .slp dans data/raw/.</div>`;
       return;
@@ -655,6 +727,35 @@ async function refreshLocalFiles() {
     });
   } catch (_) {}
 }
+
+$("btnFuseLocal").addEventListener("click", async () => {
+  const slp = $("selectSlp").value;
+  const watch = $("selectWatch").value;
+  if (!slp || !watch) {
+    alert("Sélectionne un fichier .slp ET une trace montre (.fit ou .gpx).");
+    return;
+  }
+  const resp = await fetch(`/api/analyze/fuse?slp=${encodeURIComponent(slp)}&watch=${encodeURIComponent(watch)}`);
+  const payload = await resp.json();
+  if (!payload.error) {
+    renderAnalysis(payload);
+    switchTab("analysis");
+  } else {
+    alert(payload.error);
+  }
+});
+
+$("btnCopyStrava").addEventListener("click", async () => {
+  const txt = $("btnCopyStrava").dataset.summary || "";
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    $("btnCopyStrava").textContent = "✓ Résumé Strava copié !";
+    setTimeout(() => ($("btnCopyStrava").textContent = "Copier résumé pour Strava"), 2000);
+  } catch (_) {
+    prompt("Copie ce résumé pour Strava :", txt);
+  }
+});
 
 $("btnConnectR").addEventListener("click", () => connectSensor("R"));
 $("btnConnectL").addEventListener("click", () => connectSensor("L"));
