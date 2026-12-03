@@ -66,12 +66,14 @@ La fixation détermine la qualité du signal :
 
 ### 3.2 Capteurs et fréquences d'échantillonnage
 
-| Capteur | Rôle | Configuration recommandée |
+| Capteur / Composant | Rôle | Configuration recommandée |
 | :--- | :--- | :--- |
-| **IMU 6 axes** *(obligatoire)* | Orientation 3D, angle de carre, accélérations, vibrations | Accel $\pm 16\,g$, Gyro $\pm 2000\,^\circ/\text{s}$, **échantillonnage interne à $416\text{ Hz}$** |
-| **Baromètre** *(optionnel, BMP390)* | Dénivelé précis, détection automatique télésiège | $10\text{–}25\text{ Hz}$ |
-| **Thermistance NTC** | Sécurité de charge batterie | Coupure stricte sous $0\,^\circ\text{C}$ et au-dessus de $45\,^\circ\text{C}$ |
+| **IMU 6 axes** *(obligatoire)* | Orientation 3D, angle de carre, accélérations, vibrations | Accel $\pm 16\,g$, Gyro $\pm 2000\,^\circ/\text{s}$, **échantillonnage interne à $416\text{ Hz}$** ($3,3\text{ V}$) |
+| **Baromètre** *(recommandé V1/V2, `BMP390` ou `DPS310`)* | Dénivelé fin ($\approx 3\text{ cm}$), **auto-pause Flash sur télésiège**, hauteur de saut | $10\text{–}25\text{ Hz}$, même bus I²C $3,3\text{ V}$ que l'IMU, conso $< 0,05\text{ mA}$ |
+| **LED RGB ou bicolore** *(recommandée dès P1)* | Retour visuel avec gants (*Vert* = prêt, *Rouge* = REC, *Bleu* = BLE, *Orange* = batterie faible) | **Basse tension $3,3\text{ V}$** (même rail que le MCU/IMU : LED RGB cathode/anode commune + résistances série $150\text{–}330\,\Omega$ ou LED bicolore R/V $V_f \approx 2,0\text{–}3,1\text{ V}$ pilotée par GPIO $3,3\text{ V}$, flash court $< 0,2\text{ mA}$ moy.) |
+| **Thermistance NTC** *(V2)* | Sécurité de charge batterie | Coupure stricte sous $0\,^\circ\text{C}$ et au-dessus de $45\,^\circ\text{C}$ |
 | ~~Magnétomètre~~ | **Exclu** : trop perturbé par les boucles métalliques et fixations | — |
+| ~~GPS embarqué~~ | **Exclu** : conso trop élevée ($25\text{–}45\text{ mA}$), mauvaise réception sous le pantalon ; le GPS vient de la montre (COROS/Garmin/Apple Watch) ou du smartphone | — |
 
 **Note critique sur la fréquence ($416\text{ Hz}$) :** pour analyser les vibrations de piste dans la bande $50\text{–}200\text{ Hz}$ (distinction carving vs dérapage) sans repliement spectral (théorème de Nyquist), l'IMU doit tourner à **au moins $416\text{ Hz}$**. Le firmware peut ensuite :
 1. Décimer à **$104\text{ Hz}$** pour le flux d'orientation transmis en BLE ;

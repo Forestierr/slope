@@ -1,27 +1,48 @@
-# Slope Python — Analyse, Calibration & Algorithmes Biomécaniques
+# Slope Python — Analyse, Calibration, Géométrie 3D & Coaching
 
-Ce sous-projet regroupe l'ensemble du pipeline scientifique hors-ligne (Phases P1 & P2) permettant de :
-1. **Décoder** les fichiers binaires `.slp` issus de la Flash QSPI des capteurs, capturer les flux BLE en direct (`bleak`) et importer les traces GPS/montre (`.fit`, `.gpx`).
-2. **Synchroniser et calibrer** automatiquement le repère chaussure $\mathcal{R}_B$ (gravité à l'arrêt + PCA sur $\vec{\omega}$ + levée d'ambiguïté $180^\circ$).
-3. **Filtrer** les signaux inertiels (filtre d'attitude 6 axes adaptatif résistant à la force centrifuge, séparation $30\text{ Hz}$ / $50\text{–}200\text{ Hz}$).
-4. **Calculer la géométrie 3D exacte** de l'angle de carre $\theta_{\text{carre}}$ sur piste inclinée (voir [`../docs/model.md`](../docs/model.md)).
-5. **Segmenter les virages** et évaluer les métriques (Indice de Carving, vitesse de prise de carre, symétrie G/D, Score Slope).
+Ce sous-projet contient le moteur scientifique complet (Phases P1 & P2), testable sans aucune dépendance lourde hors **NumPy** (`bleak` est requis uniquement pour les scripts BLE temps réel).
 
-## Installation (Développement)
-
-```bash
-# Depuis la racine du dépôt
-uv venv python/.venv
-uv pip install --python python/.venv -e "python[dev]"
-
-# Exécuter la suite de tests
-python/.venv/bin/pytest python/tests
-```
+---
 
 ## Organisation du package `slope`
 
-- `slope.io` : Lecteurs binaires `.slp` (CRC-16, `SlopeFlashBlock`), `.fit` et `.gpx`.
-- `slope.calibration` : Recalage d'horloge NTP/chocs et estimation $R_{B \leftarrow S}$ par PCA.
-- `slope.filters` : Mahony/Madgwick adaptatif, Butterworth passe-bas / passe-bande.
-- `slope.geometry` : Normale locale à la piste $\vec{n}_{\text{piste}}$ et angle de carre 3D signé $\theta_{\text{carre}}$.
-- `slope.metrics` : Machine à états (`IDLE`/`LIFT`/`SKIING`), découpage des virages et Score Slope.
+- `slope.io` : Codecs binaires `.slp` ($256\text{ o}$ + CRC-16/CCITT-FALSE), décodeur BLE `LiveData` ($150\text{ o}$), parseurs natifs sans dépendance **`.fit`** (COROS / Garmin) et **`.gpx`**.
+- `slope.calibration` :
+  - `calibrate_sensor_to_boot` : auto-alignement $R_{B \leftarrow S}$ (gravité statique + PCA roulis + invariant cinématique $180^\circ$).
+  - `ClockSynchronizer` : régression linéaire NTP BLE ($< 5\text{ ms}$ entre `SLOPE-L` et `SLOPE-R`).
+  - `detect_sync_impacts` : détection des 3 chocs bâton/chaussures ($> 5\,g$).
+  - `align_imu_to_gps_by_activity` : recalage temporel automatique `.slp` $\leftrightarrow$ `.fit` par corrélation de Pearson locale glissante.
+- `slope.filters` : Biquads Butterworth exacts $416 \to 104\text{ Hz}$ + RMS $50\text{–}190\text{ Hz}$ (identiques au firmware C++) et filtre d'attitude 6 axes `estimate_attitude_mahony` à rejet dynamique de l'accélération centripète.
+- `slope.geometry` : `estimate_slope_normals_from_gps` (régression plane glissante régularisée sur vraie trace $1\text{ Hz}$) et `compute_edge_angle` (angle de carre 3D exact $\theta_{\text{carre}}$).
+- `slope.metrics` :
+  - `classify_activity` & `segment_turns_and_score` (virages avec hystérésis, Indice de Carving, symétrie G/D, Score Slope).
+  - `slope.metrics.jumps` : détection de sauts (micro-gravité, airtime, hauteur balistique, longueur) et figures 3D (`180`, `360`, `Backflip`, `Cork`...).
+  - `slope.metrics.falls` : détection télémétrique de chutes (impact $> 6\,g$ + arrêt prolongé post-choc).
+  - `slope.metrics.coach` : conseils techniques chiffrés (**Coach Slope**) et résumé formaté **Strava**.
+- `slope.simulator` : jumeau numérique 3D (`simulate_ski_run`) et orchestrateur `run_offline_pipeline`.
+
+---
+
+## Scripts CLI (`python/scripts/`)
+
+| Script | Rôle | Exemple |
+| :--- | :--- | :--- |
+| `demo_simulation.py` | Simule une descente 3D, encode/décode `.slp` et affiche le tableau des virages | `PYTHONPATH=python/src python3 python/scripts/demo_simulation.py` |
+| `analyze_watch.py` | Découpe une journée montre `.fit`/`.gpx` en descentes, remontées et pentes 3D | `PYTHONPATH=python/src python3 python/scripts/analyze_watch.py data/raw/test_1.fit` |
+| `plot_run.py` | Génère un rapport visuel HTML/SVG autonome (`--sim`, `--watch`, ou `--slp + --watch`) | `PYTHONPATH=python/src python3 python/scripts/plot_run.py --watch data/raw/test_1.fit --out data/processed/report.html` |
+| `ble_monitor.py` | Écoute le flux BLE `LiveData` $104\text{ Hz}$ + ping-pong `Sync` | `python/.venv/bin/python python/scripts/ble_monitor.py --name SLOPE-R` |
+| `dump_flash.py` | Télécharge la Flash `.slp` en BLE (`FlashDump` 134 o) et vérifie les CRC-16 | `python/.venv/bin/python python/scripts/dump_flash.py --name SLOPE-R --out data/raw/dump.slp` |
+
+---
+
+## Installation & Tests
+
+```bash
+# Tests unitaires complets (8 tests déterministes)
+PYTHONPATH=python/src python3 -m unittest discover -s python/tests -v
+
+# Environnement virtuel léger pour le BLE (Python 3.11+ / 3.14)
+python3 -m venv python/.venv
+python/.venv/bin/pip install numpy bleak
+python/.venv/bin/pip install --no-deps -e python
+```
