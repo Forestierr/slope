@@ -16,7 +16,7 @@ Projet personnel · version 2.0 · décembre 2026
 | **V1** | 2 capteurs synchronisés, app iOS/Android (arrière-plan), métriques temps réel, feedback audio, sync Strava | Utilisable une journée complète sans intervention ni perte de données |
 | **V2** | PCB custom, boîtier étanche IP67, charge magnétique, score global et modèle ML | Résiste au froid (−20 °C), à l'eau et aux chocs répétés |
 
-**Hors périmètre :** mesure de pression plantaire, mesure directe de l'angle du tibia, détection de chute à vocation de sécurité.
+**Hors périmètre :** mesure de pression plantaire, mesure directe de l'angle du tibia, dispositif de détection de chute certifié à vocation de secours / sécurité vitale *(la détection de chute reste prévue en V2+ à titre purement informatif/télémétrique)*.
 
 ---
 
@@ -195,3 +195,23 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 2. **Firmware P1 :** développer sous PlatformIO / Zephyr un firmware minimaliste qui échantillonne l'IMU à $416\text{ Hz}$, écrit en continu dans la flash QSPI de 2 Mo (avec bouton/secousse de début et fin de run) et diffuse un flux décimé à $104\text{ Hz}$ en BLE.
 3. **Mécanique P1 :** modéliser et imprimer en 3D (PETG + patin TPU) un support rigide venant se bloquer sur la boucle/collier de ta chaussure de ski.
 4. **Premier test terrain :** enregistrer 3 descentes filmées (une en virages dérapés, une en carving moyen, une en carving engagé) en parallèle d'un enregistrement GPS sur iPhone ou montre.
+
+---
+
+## 9. Évolutions futures & Nouvelles disciplines (Backlog V2 / P6+)
+
+Ces fonctionnalités exploitent le même matériel IMU 6 axes ($416\text{ Hz}$, $\pm 16\,g$, $\pm 2000\,^\circ/\text{s}$) et viendront enrichir le pipeline algorithmique et l'application mobile après stabilisation du cœur alpin :
+
+- **Détection de chute *(télémétrie / journal de session)* :**
+  - *Signature physique :* pic d'impact $> 6\text{–}10\,g$, perte brutale de l'orientation normale du ski, désynchronisation violente G/D (déchaussage) suivie d'une chute de vitesse / immobilité prolongée.
+  - *Usage :* comptage et localisation des chutes sur la carte de la journée, analyse de la cause (faute de carre, accrochage) — *non certifié comme dispositif d'appel de secours médical*.
+- **Détection de sauts (temps de vol, hauteur, longueur) :**
+  - *Signature physique :* phase de micro-gravité ($\|\vec{a}\| < 0,25\,g$) durant $T_{\text{air}} \ge 0,25\text{ s}$ encadrée par l'impulsion d'appel et le pic d'atterrissage.
+  - *Estimation métrique :* temps de vol $T_{\text{air}}$ précis à $\pm 10\text{ ms}$, hauteur balistique $h \approx \frac{1}{8} g_0 T_{\text{air}}^2$ (corrigée par la pente de réception $\alpha$) et longueur $L \approx v_{\text{décollage}} \cdot T_{\text{air}}$ via couplage vitesse GPS.
+- **Détection des figures freestyle dans les sauts (*180°, 360°, 540°, salto / backflip, grab, etc.*) :**
+  - *Rotations aériennes :* intégration du gyroscope 3D ($\pm 2000\,^\circ/\text{s}$ couvre jusqu'à $> 5,5\text{ tours/s}$) sur la fenêtre d'airtime : rotation en lacet ($\Delta\psi \Rightarrow 180^\circ, 360^\circ, 720^\circ\dots$), en tangage/roulis (*frontflip, backflip, cork, misty*), ainsi que détection du sens *regular / switch* au décollage et à la réception.
+  - *Grabs & style :* signature de flexion/torsion rapide des chaussures en l'air (ex. *shifty*, *mute / indy / tail / japan grab*), affinable par un modèle ML léger (CNN 1D) entraîné sur clips vidéo étiquetés.
+- **Autres types de ski et sports de glisse :**
+  - **Ski de randonnée / Peaux de phoque (montée) :** cadence de pas, glisse par foulée, symétrie G/D à la montée, vitesse ascensionnelle ($m/\text{h}$), détection et fluidité des conversions.
+  - **Ski de fond (*Classique* & *Skating*) :** temps de glisse sur un ski, angle d'ouverture des skis en *skating* (*V1 / V2 / V2-alterné*), symétrie de poussée, cadence et amplitude en pas alternatif / poussée simultanée.
+  - **Freeride / Poudreuse & Bosses :** classification automatique du type de neige (glace, damée, trafollée, poudreuse) via le spectre $50\text{–}200\text{ Hz}$, rythme et absorption verticale en champ de bosses.

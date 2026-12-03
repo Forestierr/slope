@@ -72,13 +72,13 @@ public:
 
         chr_live_ = svc.createCharacteristic(
             BLEUUID(kUuidCharLiveData),
-            BLEProperty::Notify,
+            BLEProperty::Read | BLEProperty::Notify,
             BLEPermission::ReadOpen);
 
         chr_sync_ = svc.createCharacteristic(
             BLEUUID(kUuidCharSync),
             BLEProperty::WriteNR | BLEProperty::Write | BLEProperty::Notify,
-            BLEPermission::ReadWriteOpen);
+            BLEPermission::WriteOpen);
         chr_sync_.onWrite([](BLECharacteristic c, const BLEConnInfo& /*conn*/) {
             const uint64_t t2_us = static_cast<uint64_t>(esp_timer_get_time());
             size_t len = 0;
@@ -95,7 +95,7 @@ public:
         chr_dump_ = svc.createCharacteristic(
             BLEUUID(kUuidCharFlashDump),
             BLEProperty::Write | BLEProperty::Notify,
-            BLEPermission::ReadWriteOpen);
+            BLEPermission::WriteOpen);
         chr_dump_.onWrite([this](BLECharacteristic c, const BLEConnInfo& /*conn*/) {
             size_t len = 0;
             const uint8_t* data = c.getValue(&len);
