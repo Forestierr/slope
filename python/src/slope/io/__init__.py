@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import struct
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +41,28 @@ FLAG_BOOT_RIGHT = 1 << 0
 FLAG_FLASH_ACTIVE = 1 << 1
 FLAG_IMU_SIMULATED = 1 << 3
 
+# Base FIT epoch: 1989-12-31 00:00:00 UTC
+_FIT_EPOCH_UNIX = 631065600
+_FIT_BASE_TYPE_FMT: dict[int, tuple[str, int]] = {
+    0x00: ("B", 1),  # enum
+    0x01: ("b", 1),  # sint8
+    0x02: ("B", 1),  # uint8
+    0x83: ("h", 2),  # sint16
+    0x84: ("H", 2),  # uint16
+    0x85: ("i", 4),  # sint32
+    0x86: ("I", 4),  # uint32
+    0x07: ("s", 1),  # string
+    0x88: ("f", 4),  # float32
+    0x89: ("d", 8),  # float64
+    0x0A: ("B", 1),  # uint8z
+    0x8B: ("H", 2),  # uint16z
+    0x8C: ("I", 4),  # uint32z
+    0x0D: ("B", 1),  # byte
+    0x8E: ("q", 8),  # sint64
+    0x8F: ("Q", 8),  # uint64
+    0x90: ("Q", 8),  # uint64z
+}
+
 
 @dataclass(frozen=True)
 class ImuStream:
@@ -57,8 +81,12 @@ class GpsTrack:
     """Trace cinématique externe (montre Garmin / COROS / Apple Watch ou iPhone) en repère ENU."""
 
     t_s: NDArray[np.float64]
-    pos_enu_m: NDArray[np.float64]       # Forme (M, 3) [Est, Nord, Haut] en m
-    vel_enu_mps: NDArray[np.float64]     # Forme (M, 3) [v_E, v_N, v_U] en m/s
+    pos_enu_m: NDArray[np.float64]                      # Forme (M, 3) [Est, Nord, Haut] en m
+    vel_enu_mps: NDArray[np.float64]                    # Forme (M, 3) [v_E, v_N, v_U] en m/s
+    alt_m: NDArray[np.float64] | None = None            # Altitude absolue en mètres
+    hr_bpm: NDArray[np.float64] | None = None           # Fréquence cardiaque (bpm) si présente
+    speed_watch_mps: NDArray[np.float64] | None = None  # Vitesse native montre (m/s) si présente
+    start_unix_s: float = 0.0                           # Horodatage UTC de départ (s)
 
 
 def crc16_ccitt_false(data: bytes | bytearray | memoryview) -> int:
@@ -252,58 +280,276 @@ def geodetic_to_local_enu(
     return np.column_stack([east, north, up])
 
 
+def _parse_gpx_native(path: Path) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64] | None,
+    NDArray[np.float64] | None,
+    float,
+]:
+    """Parseur GPX 1.1 natif (stdlib xml.etree, zéro dépendance externe)."""
+    tree = ET.parse(path)
+    root = tree.getroot()
+
+    t_list: list[float] = []
+    lat_list: list[float] = []
+    lon_list: list[float] = []
+    alt_list: list[float] = []
+    hr_list: list[float] = []
+    spd_list: list[float] = []
+
+    for elem in root.iter():
+        if not elem.tag.endswith("trkpt"):
+            continue
+        lat_str = elem.attrib.get("lat")
+        lon_str = elem.attrib.get("lon")
+        if lat_str is None or lon_str is None:
+            continue
+
+        t_val: float | None = None
+        ele_val: float | None = None
+        hr_val = np.nan
+        spd_val = np.nan
+
+        for child in elem:
+            tag = child.tag.split("}")[-1]
+            if tag == "time" and child.text:
+                t_val = datetime.fromisoformat(child.text.replace("Z", "+00:00")).timestamp()
+            elif tag == "ele" and child.text:
+                ele_val = float(child.text)
+            elif tag == "extensions":
+                for ext in child.iter():
+                    etag = ext.tag.split("}")[-1]
+                    if etag == "hr" and ext.text:
+                        hr_val = float(ext.text)
+                    elif etag == "speed" and ext.text:
+                        spd_val = float(ext.text)
+
+        if t_val is not None and ele_val is not None:
+            t_list.append(t_val)
+            lat_list.append(float(lat_str))
+            lon_list.append(float(lon_str))
+            alt_list.append(ele_val)
+            hr_list.append(hr_val)
+            spd_list.append(spd_val)
+
+    if len(t_list) < 2:
+        raise ValueError(f"Pas assez de points GPS horodatés dans {path}")
+
+    t_unix = np.asarray(t_list, dtype=np.float64)
+    start_unix = float(t_unix[0])
+    hr_arr = np.asarray(hr_list, dtype=np.float64)
+    spd_arr = np.asarray(spd_list, dtype=np.float64)
+    return (
+        t_unix - start_unix,
+        np.asarray(lat_list, dtype=np.float64),
+        np.asarray(lon_list, dtype=np.float64),
+        np.asarray(alt_list, dtype=np.float64),
+        hr_arr if np.any(np.isfinite(hr_arr)) else None,
+        spd_arr if np.any(np.isfinite(spd_arr)) else None,
+        start_unix,
+    )
+
+
+def _parse_fit_native(path: Path) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64] | None,
+    NDArray[np.float64] | None,
+    float,
+]:
+    """Parseur binaire Garmin/COROS FIT natif (global msg 20 = record, sans dépendance externe)."""
+    data = path.read_bytes()
+    if len(data) < 14 or data[8:12] != b".FIT":
+        raise ValueError(f"En-tête FIT invalide dans {path}")
+
+    header_size = data[0]
+    data_size = struct.unpack_from("<I", data, 4)[0]
+    pos = header_size
+    end = min(len(data), header_size + data_size)
+
+    # Local message type -> (global_msg_num, endian_char, list[(field_num, size, base_type)], dev_size)
+    local_defs: dict[int, tuple[int, str, list[tuple[int, int, int]], int]] = {}
+    last_timestamp = 0
+
+    t_list: list[float] = []
+    lat_list: list[float] = []
+    lon_list: list[float] = []
+    alt_list: list[float] = []
+    hr_list: list[float] = []
+    spd_list: list[float] = []
+
+    semicircle_to_deg = 180.0 / (2**31)
+
+    while pos < end:
+        rec_hdr = data[pos]
+        pos += 1
+
+        if rec_hdr & 0x80:
+            # Compressed Timestamp Header
+            local_msg_type = (rec_hdr >> 5) & 0x03
+            time_offset = rec_hdr & 0x1F
+            if time_offset >= (last_timestamp & 0x1F):
+                last_timestamp = (last_timestamp & ~0x1F) + time_offset
+            else:
+                last_timestamp = (last_timestamp & ~0x1F) + 0x20 + time_offset
+            is_def = False
+            has_dev = False
+        else:
+            is_def = bool(rec_hdr & 0x40)
+            has_dev = bool(rec_hdr & 0x20)
+            local_msg_type = rec_hdr & 0x0F
+
+        if is_def:
+            if pos + 5 > end:
+                break
+            arch = data[pos + 1]
+            endian = ">" if arch == 1 else "<"
+            global_msg_num = struct.unpack_from(f"{endian}H", data, pos + 2)[0]
+            num_fields = data[pos + 4]
+            pos += 5
+
+            fields: list[tuple[int, int, int]] = []
+            for _ in range(num_fields):
+                f_num, f_size, f_type = data[pos], data[pos + 1], data[pos + 2]
+                pos += 3
+                fields.append((f_num, f_size, f_type))
+
+            dev_bytes = 0
+            if has_dev:
+                num_dev_fields = data[pos]
+                pos += 1
+                for _ in range(num_dev_fields):
+                    dev_bytes += data[pos + 1]
+                    pos += 3
+
+            local_defs[local_msg_type] = (global_msg_num, endian, fields, dev_bytes)
+        else:
+            defn = local_defs.get(local_msg_type)
+            if defn is None:
+                break
+            global_msg_num, endian, fields, dev_bytes = defn
+
+            if global_msg_num != 20:
+                # Sauter rapidement tout message non-record
+                skip = sum(f[1] for f in fields) + dev_bytes
+                pos += skip
+                continue
+
+            ts_val: int | None = None
+            lat_raw: int | None = None
+            lon_raw: int | None = None
+            alt_raw: int | None = None
+            enh_alt_raw: int | None = None
+            hr_raw: int | None = None
+            spd_raw: int | None = None
+            enh_spd_raw: int | None = None
+
+            for f_num, f_size, f_type in fields:
+                if pos + f_size > end:
+                    break
+                fmt_info = _FIT_BASE_TYPE_FMT.get(f_type)
+                if fmt_info is not None and f_size == fmt_info[1] and fmt_info[0] != "s":
+                    val = struct.unpack_from(f"{endian}{fmt_info[0]}", data, pos)[0]
+                    if f_num == 253 and val != 0xFFFFFFFF:
+                        ts_val = int(val)
+                        last_timestamp = ts_val
+                    elif f_num == 0 and val != 0x7FFFFFFF:
+                        lat_raw = int(val)
+                    elif f_num == 1 and val != 0x7FFFFFFF:
+                        lon_raw = int(val)
+                    elif f_num == 2 and val != 0xFFFF:
+                        alt_raw = int(val)
+                    elif f_num == 78 and val != 0xFFFFFFFF:
+                        enh_alt_raw = int(val)
+                    elif f_num == 3 and val != 0xFF:
+                        hr_raw = int(val)
+                    elif f_num == 6 and val != 0xFFFF:
+                        spd_raw = int(val)
+                    elif f_num == 73 and val != 0xFFFFFFFF:
+                        enh_spd_raw = int(val)
+                pos += f_size
+            pos += dev_bytes
+
+            if ts_val is None and (rec_hdr & 0x80):
+                ts_val = last_timestamp
+
+            if ts_val is not None and lat_raw is not None and lon_raw is not None:
+                if enh_alt_raw is not None:
+                    alt_m = enh_alt_raw / 5.0 - 500.0
+                elif alt_raw is not None:
+                    alt_m = alt_raw / 5.0 - 500.0
+                else:
+                    alt_m = np.nan
+
+                if enh_spd_raw is not None:
+                    spd_mps = enh_spd_raw / 1000.0
+                elif spd_raw is not None:
+                    spd_mps = spd_raw / 1000.0
+                else:
+                    spd_mps = np.nan
+
+                if np.isfinite(alt_m):
+                    t_list.append(float(ts_val + _FIT_EPOCH_UNIX))
+                    lat_list.append(lat_raw * semicircle_to_deg)
+                    lon_list.append(lon_raw * semicircle_to_deg)
+                    alt_list.append(alt_m)
+                    hr_list.append(float(hr_raw) if hr_raw is not None else np.nan)
+                    spd_list.append(spd_mps)
+
+    if len(t_list) < 2:
+        raise ValueError(f"Pas assez d'enregistrements GPS valides dans {path}")
+
+    t_unix = np.asarray(t_list, dtype=np.float64)
+    start_unix = float(t_unix[0])
+    hr_arr = np.asarray(hr_list, dtype=np.float64)
+    spd_arr = np.asarray(spd_list, dtype=np.float64)
+    return (
+        t_unix - start_unix,
+        np.asarray(lat_list, dtype=np.float64),
+        np.asarray(lon_list, dtype=np.float64),
+        np.asarray(alt_list, dtype=np.float64),
+        hr_arr if np.any(np.isfinite(hr_arr)) else None,
+        spd_arr if np.any(np.isfinite(spd_arr)) else None,
+        start_unix,
+    )
+
+
 def load_gps_file(path: str | Path) -> GpsTrack:
     """Charge un fichier `.fit` (Garmin / COROS / Apple Watch) ou `.gpx` vers `GpsTrack` ENU."""
     p = Path(path)
     suffix = p.suffix.lower()
 
     if suffix == ".gpx":
-        import gpxpy  # type: ignore[import-untyped]
-
-        with p.open("r", encoding="utf-8") as fh:
-            gpx = gpxpy.parse(fh)
-        pts = [
-            pt
-            for trk in gpx.tracks
-            for seg in trk.segments
-            for pt in seg.points
-            if pt.time is not None and pt.elevation is not None
-        ]
-        if len(pts) < 2:
-            raise ValueError(f"Pas assez de points GPS horodatés dans {p}")
-        t0 = pts[0].time.timestamp()
-        t_s = np.array([pt.time.timestamp() - t0 for pt in pts], dtype=np.float64)
-        lat = np.array([pt.latitude for pt in pts], dtype=np.float64)
-        lon = np.array([pt.longitude for pt in pts], dtype=np.float64)
-        alt = np.array([pt.elevation for pt in pts], dtype=np.float64)
-
+        t_s, lat, lon, alt, hr, spd, start_unix = _parse_gpx_native(p)
     elif suffix == ".fit":
-        import fitparse  # type: ignore[import-untyped]
-
-        fitfile = fitparse.FitFile(str(p))
-        t_list, lat_list, lon_list, alt_list = [], [], [], []
-        semicircle_to_deg = 180.0 / (2**31)
-        for record in fitfile.get_messages("record"):
-            vals = {d.name: d.value for d in record}
-            if (
-                vals.get("timestamp") is not None
-                and vals.get("position_lat") is not None
-                and vals.get("position_long") is not None
-            ):
-                t_list.append(vals["timestamp"].timestamp())
-                lat_list.append(float(vals["position_lat"]) * semicircle_to_deg)
-                lon_list.append(float(vals["position_long"]) * semicircle_to_deg)
-                elev = vals.get("enhanced_altitude", vals.get("altitude", 0.0))
-                alt_list.append(float(elev) if elev is not None else 0.0)
-        if len(t_list) < 2:
-            raise ValueError(f"Pas assez d'enregistrements GPS dans le fichier FIT {p}")
-        t_s = np.asarray(t_list, dtype=np.float64) - t_list[0]
-        lat = np.asarray(lat_list, dtype=np.float64)
-        lon = np.asarray(lon_list, dtype=np.float64)
-        alt = np.asarray(alt_list, dtype=np.float64)
+        t_s, lat, lon, alt, hr, spd, start_unix = _parse_fit_native(p)
     else:
         raise ValueError(f"Format GPS non supporté ({suffix}). Attendu : .fit ou .gpx")
 
+    # Dédupliquer d'éventuels timestamps identiques pour éviter toute division par zéro dans gradient
+    keep = np.concatenate([[True], np.diff(t_s) > 1e-3])
+    t_s = t_s[keep]
+    lat = lat[keep]
+    lon = lon[keep]
+    alt = alt[keep]
+    if hr is not None:
+        hr = hr[keep]
+    if spd is not None:
+        spd = spd[keep]
+
     pos_enu = geodetic_to_local_enu(lat, lon, alt)
     vel_enu = np.gradient(pos_enu, t_s, axis=0)
-    return GpsTrack(t_s=t_s, pos_enu_m=pos_enu, vel_enu_mps=vel_enu)
+    return GpsTrack(
+        t_s=t_s,
+        pos_enu_m=pos_enu,
+        vel_enu_mps=vel_enu,
+        alt_m=alt,
+        hr_bpm=hr,
+        speed_watch_mps=spd,
+        start_unix_s=start_unix,
+    )

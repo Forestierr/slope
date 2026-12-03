@@ -64,30 +64,40 @@ def estimate_slope_normals_from_gps(
         u = centered[:, 2]
 
         # Vérification de la richesse transversale via valeurs singulières de (E, N)
+        # Sur vraie trace montre 1 Hz (bruit GPS ~1-2 m, pas baro 1 m), une régression plane 2D
+        # n'est bien conditionnée que si la trajectoire serpente franchement (excursion >= 8 m).
         svals = np.linalg.svd(xy, compute_uv=False)
-        if svals[0] < 1.5:
+        if svals[0] < 2.0:
             # Quasi immobile : normale verticale par défaut
             continue
 
-        if svals[1] >= 0.8:
-            # Régression plane 2D complète U = p_E * E + p_N * N (avec légère régularisation Tikhonov)
-            gram = xy.T @ xy + 1e-2 * np.eye(2)
+        aspect_ratio = float(svals[1] / max(svals[0], 1e-6))
+        if svals[1] >= 8.0 and aspect_ratio >= 0.12:
+            # Régression plane 2D régularisée U = p_E * E + p_N * N
+            reg = 4.0 * len(pts)
+            gram = xy.T @ xy + reg * np.eye(2)
             grad = np.linalg.solve(gram, xy.T @ u)
             p_e, p_n = float(grad[0]), float(grad[1])
         else:
-            # Trace purement rectiligne sans virage : pente le long de l'axe principal horizontal
-            horiz_dist_sq = float(np.sum(xy**2))
-            if horiz_dist_sq < 1.0:
-                continue
+            # Trace rectiligne ou très grande courbe : pente longitudinale le long de l'axe principal
             dir_xy = xy[-1] - xy[0]
             norm_xy = float(np.linalg.norm(dir_xy))
-            if norm_xy < 0.5:
+            if norm_xy < 2.0:
                 continue
             dir_unit = dir_xy / norm_xy
             s_coord = xy @ dir_unit
-            slope_along = float(np.sum(s_coord * u) / np.sum(s_coord**2))
+            denom_s = float(np.sum(s_coord**2))
+            if denom_s < 4.0:
+                continue
+            slope_along = float(np.sum(s_coord * u) / denom_s)
             p_e = slope_along * float(dir_unit[0])
             p_n = slope_along * float(dir_unit[1])
+
+        # Garde-fou physique : borner la pente locale à 45° max (tan(45°) = 1.0)
+        grad_norm = float(np.hypot(p_e, p_n))
+        if grad_norm > 1.0:
+            p_e /= grad_norm
+            p_n /= grad_norm
 
         n_vec = np.array([-p_e, -p_n, 1.0], dtype=np.float64)
         normals[i] = n_vec / np.linalg.norm(n_vec)
