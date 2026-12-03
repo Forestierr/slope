@@ -1,0 +1,405 @@
+/* ============================================================================
+   SLOPE PWA — Design System inspiré COROS (Dark Telemetry Instrumentation)
+   ============================================================================ */
+:root {
+  --bg: #0D111A;
+  --card: #161B26;
+  --card-elev: #1B202C;
+  --grid: #2A3140;
+  --text: #FFFFFF;
+  --muted: #8A93A2;
+  --unit: #9BA3B0;
+
+  /* Couleurs sémantiques COROS */
+  --coros-red: #E62E2D;
+  --magenta: #E93B77;
+  --neon-green: #4CE14C;
+  --gps-fluo: #D4FF00;
+  --sky: #38BDF8;
+  --cyan: #22D3EE;
+  --orange: #FF9500;
+  --amber: #F59E0B;
+  --coral: #EF4444;
+  --mint: #34D399;
+  --pill-green-bg: #163832;
+  --pill-red-bg: #361922;
+  --pill-amber-bg: #362916;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Roboto", "Inter", system-ui, sans-serif;
+  min-height: 100dvh;
+  overflow-x: hidden;
+}
+
+/* Chiffres condensés / tabulaires style instrumentation sportive */
+.num {
+  font-family: "DIN Condensed", "Barlow Condensed", "Roboto Condensed", "SF Pro Display", -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+/* En-tête mobile */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  background: rgba(13, 17, 26, 0.92);
+  backdrop-filter: blur(12px);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.14em;
+}
+
+.topbar-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Conteneur principal (mobile-first, centré sur desktop) */
+.app-shell {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 4px 16px 96px;
+}
+
+.tab-panel {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tab-panel.active {
+  display: flex;
+}
+
+/* Cartes COROS sans bordure lourde */
+.card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.card-elev {
+  background: var(--card-elev);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #E5E9F0;
+}
+
+.card-stats-inline {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.card-stats-inline strong {
+  color: var(--text);
+  font-size: 17px;
+  margin-left: 3px;
+}
+
+/* Split-card (capture 1 COROS : métrique à gauche, graphe/jauge à droite) */
+.split-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.split-left {
+  min-width: 120px;
+}
+
+.split-right {
+  flex: 1;
+  min-width: 0;
+}
+
+.kpi-hero-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.kpi-hero {
+  font-size: 46px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.kpi-med {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.kpi-sm {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.unit {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--unit);
+}
+
+.sub-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 5px;
+}
+
+/* Grille 3 colonnes COROS (Temps / Vitesse / D-) */
+.kpi-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(42, 49, 64, 0.7);
+}
+
+.kpi-cell .val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+/* Badges pilules translucides */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pill-green { background: var(--pill-green-bg); color: var(--mint); }
+.pill-red   { background: var(--pill-red-bg); color: #F87171; }
+.pill-amber { background: var(--pill-amber-bg); color: #FBBF24; }
+.pill-muted { background: #232A38; color: var(--muted); }
+
+/* Jauge horizontale avec curseur triangulaire blanc (signature COROS) */
+.range-gauge {
+  position: relative;
+  padding-top: 22px;
+  padding-bottom: 18px;
+}
+
+.range-avg-label {
+  position: absolute;
+  top: 0;
+  right: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.range-bar {
+  display: flex;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  gap: 2px;
+}
+
+.range-seg { height: 100%; }
+
+.range-marker {
+  position: absolute;
+  top: 22px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-bottom: 9px solid #FFFFFF;
+  transition: left 0.25s ease;
+}
+
+.range-bounds {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+/* Boutons d'action */
+.btn-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn {
+  flex: 1;
+  min-width: 90px;
+  border: none;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--text);
+  background: #232B3A;
+  transition: transform 0.1s, opacity 0.15s;
+}
+
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn-primary { background: var(--coros-red); color: #FFFFFF; }
+.btn-green   { background: #1A3F2B; color: var(--neon-green); }
+.btn-sky     { background: #143044; color: var(--sky); }
+
+/* Carte 2D topographique sombre */
+.map-card {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  background: radial-gradient(circle at 50% 35%, #1D2534 0%, #101520 100%);
+}
+
+.map-overlay-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+
+.map-pill {
+  background: rgba(13, 17, 26, 0.82);
+  backdrop-filter: blur(8px);
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #E2E8F0;
+}
+
+/* Canvas graphiques */
+canvas.chart {
+  width: 100%;
+  height: 150px;
+  display: block;
+}
+
+canvas.spark {
+  width: 100%;
+  height: 62px;
+  display: block;
+}
+
+/* Liste de fichiers / runs */
+.list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 0;
+  border-bottom: 1px solid rgba(42, 49, 64, 0.55);
+  cursor: pointer;
+}
+
+.list-item:last-child { border-bottom: none; }
+
+.list-title { font-size: 14px; font-weight: 500; }
+.list-sub   { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+/* Barre de navigation basse (iOS tab bar) */
+.tabbar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: rgba(16, 21, 32, 0.96);
+  backdrop-filter: blur(14px);
+  border-top: 1px solid var(--grid);
+  display: flex;
+  justify-content: center;
+}
+
+.tabbar-inner {
+  width: 100%;
+  max-width: 480px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 8px 0 calc(10px + env(safe-area-inset-bottom, 0px));
+}
+
+.tab-btn {
+  background: none;
+  border: none;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tab-btn.active {
+  color: var(--text);
+}
+
+.tab-btn.active svg {
+  stroke: var(--coros-red);
+}
+
+.log-box {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  background: #0A0E16;
+  border-radius: 10px;
+  padding: 10px;
+  max-height: 110px;
+  overflow-y: auto;
+  line-height: 1.5;
+}

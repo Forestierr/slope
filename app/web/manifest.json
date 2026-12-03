@@ -1,0 +1,10 @@
+{
+  "name": "Slope — Télémétrie Ski",
+  "short_name": "Slope",
+  "description": "Capteur de chaussure de ski BLE, angle de carre 3D et analyse carving.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0D111A",
+  "theme_color": "#0D111A",
+  "orientation": "portrait"
+}
