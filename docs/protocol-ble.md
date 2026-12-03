@@ -74,6 +74,18 @@ Pour corriger la dérive différentielle des quartz de `SLOPE-L` et `SLOPE-R` à
    - Offset estimé : $\Delta t = t_2 - \frac{t_1 + t_3}{2}$.
    - Une régression linéaire glissante $t_{\text{phone}} = \alpha \, t_{\text{sensor}} + \beta$ maintient l'alignement gauche/droite sous **$5\text{ ms}$**.
 
+### 3.4 Téléchargement Flash (`FlashDump` — fragments de $134\text{ octets}$)
+
+Un bloc Flash mesure $256\text{ octets}$, ce qui dépasse le payload utile d'une notification BLE (max $244\text{ o}$ pour MTU $247$, ou $182\text{ o}$ sur iOS). Chaque bloc est donc découpé en **2 fragments de $128\text{ octets}$** :
+
+- **Requête client (Write sur `FlashDump`, $8\text{ octets}$)** : `[uint32 start_block, uint32 block_count]` (`block_count = 0` signifie *jusqu'à la fin de la Flash*).
+- **Notification capteur (`SlopeDumpChunk`, $134\text{ octets}$)** :
+  - `0..3` : `block_idx` (`uint32`)
+  - `4` : `chunk_id` (`uint8`, `0` = octets `0..127`, `1` = octets `128..255`)
+  - `5` : `total_chunks` (`uint8`, `2`)
+  - `6..133` : `payload` (`uint8[128]`)
+- **Fin de transfert (Notification sentinelle, $6\text{ octets}$)** : `block_idx = 0xFFFFFFFF`, `chunk_id = 0xFF`, `total_chunks = 0x00`.
+
 ---
 
 ## 4. Organisation de la Flash QSPI locale (Format `.slp`)

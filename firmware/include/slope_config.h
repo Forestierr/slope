@@ -135,6 +135,31 @@ struct SlopeFlashBlock {
 };
 static_assert(sizeof(SlopeFlashBlock) == 256, "SlopeFlashBlock must be exactly 256 bytes");
 
+/**
+ * Requête de téléchargement Flash écrite sur `FlashDump` (8 octets).
+ * `block_count == 0` signifie "tous les blocs disponibles depuis start_block".
+ */
+struct SlopeDumpRequest {
+    uint32_t start_block;
+    uint32_t block_count;
+};
+static_assert(sizeof(SlopeDumpRequest) == 8, "SlopeDumpRequest must be exactly 8 bytes");
+
+/**
+ * Fragment de transfert Flash notifié sur `FlashDump` (134 octets, compatible MTU iOS/BLE 5).
+ */
+constexpr uint32_t kDumpEofBlockIdx = 0xFFFFFFFFu;
+constexpr uint8_t  kDumpChunkCount  = 2u;
+constexpr size_t   kDumpChunkBytes  = 128u;
+
+struct SlopeDumpChunk {
+    uint32_t block_idx;
+    uint8_t  chunk_id;
+    uint8_t  total_chunks;
+    uint8_t  payload[kDumpChunkBytes];
+};
+static_assert(sizeof(SlopeDumpChunk) == 134, "SlopeDumpChunk must be exactly 134 bytes");
+
 #pragma pack(pop)
 
 } // namespace slope

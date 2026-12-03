@@ -15,6 +15,7 @@
 namespace slope {
 
 using ConfigCommandHandler = void (*)(ConfigOpcode opcode);
+using DumpRequestHandler   = void (*)(uint32_t start_block, uint32_t block_count);
 
 /**
  * Serveur GATT BLE 5.0 unifié implémentant docs/protocol-ble.md :
@@ -23,8 +24,11 @@ using ConfigCommandHandler = void (*)(ConfigOpcode opcode);
  */
 class HalBle {
 public:
-    bool begin(BootSide side, ConfigCommandHandler cmd_handler) {
-        cmd_handler_ = cmd_handler;
+    bool begin(BootSide side,
+               ConfigCommandHandler cmd_handler,
+               DumpRequestHandler dump_handler = nullptr) {
+        cmd_handler_  = cmd_handler;
+        dump_handler_ = dump_handler;
         const char* dev_name = (side == BootSide::Left)  ? "SLOPE-L"
                              : (side == BootSide::Right) ? "SLOPE-R"
                                                          : "SLOPE-U";
@@ -92,6 +96,23 @@ public:
             BLEUUID(kUuidCharFlashDump),
             BLEProperty::Write | BLEProperty::Notify,
             BLEPermission::ReadWriteOpen);
+        chr_dump_.onWrite([this](BLECharacteristic c, const BLEConnInfo& /*conn*/) {
+            size_t len = 0;
+            const uint8_t* data = c.getValue(&len);
+            if (data != nullptr && dump_handler_ != nullptr) {
+                uint32_t start_blk = 0u;
+                uint32_t blk_count = 0u;
+                if (len >= sizeof(SlopeDumpRequest)) {
+                    SlopeDumpRequest req{};
+                    memcpy(&req, data, sizeof(req));
+                    start_blk = req.start_block;
+                    blk_count = req.block_count;
+                } else if (len >= sizeof(uint32_t)) {
+                    memcpy(&start_blk, data, sizeof(uint32_t));
+                }
+                dump_handler_(start_blk, blk_count);
+            }
+        });
 
         chr_status_ = svc.createCharacteristic(
             BLEUUID(kUuidCharStatus),
@@ -171,6 +192,27 @@ public:
 #endif
     }
 
+    void notify_dump_chunk(const SlopeDumpChunk& chunk) {
+        if (!is_connected()) return;
+#if defined(SLOPE_TARGET_ESP32C3)
+        if (chr_dump_ && chr_dump_.getSubscribedCount() > 0) {
+            chr_dump_.notify(reinterpret_cast<const uint8_t*>(&chunk), sizeof(chunk));
+        }
+#else
+        (void)chunk;
+#endif
+    }
+
+    void notify_dump_eof() {
+        if (!is_connected()) return;
+#if defined(SLOPE_TARGET_ESP32C3)
+        if (chr_dump_ && chr_dump_.getSubscribedCount() > 0) {
+            const uint8_t eof[6] = {0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
+            chr_dump_.notify(eof, sizeof(eof));
+        }
+#endif
+    }
+
     void update_status(const SlopeStatusPayload& st) {
 #if defined(SLOPE_TARGET_ESP32C3)
         if (chr_status_) {
@@ -188,7 +230,8 @@ public:
     }
 
 private:
-    ConfigCommandHandler cmd_handler_ = nullptr;
+    ConfigCommandHandler cmd_handler_  = nullptr;
+    DumpRequestHandler   dump_handler_ = nullptr;
 
 #if defined(SLOPE_TARGET_ESP32C3)
     BLEServer         server_;

@@ -26,6 +26,14 @@ uint8_t                     g_live_idx     = 0u;
 uint32_t                    g_next_imu_us  = 0u;
 uint32_t                    g_last_stat_ms = 0u;
 
+// État non bloquant du transfert BLE FlashDump (1 fragment de 134 o toutes les 15 ms)
+bool                        g_dump_active  = false;
+uint32_t                    g_dump_cur_blk = 0u;
+uint32_t                    g_dump_end_blk = 0u;
+uint8_t                     g_dump_chunk   = 0u;
+uint32_t                    g_last_dump_ms = 0u;
+slope::SlopeFlashBlock      g_dump_buf{};
+
 uint64_t monotonic_us() {
 #if defined(SLOPE_TARGET_ESP32C3)
     return static_cast<uint64_t>(esp_timer_get_time());
@@ -130,6 +138,66 @@ void handle_serial_cli() {
     }
 }
 
+void on_dump_request(uint32_t start_block, uint32_t block_count) {
+    const uint32_t total = g_storage.blocks_used();
+    if (start_block >= total) {
+        g_dump_active = false;
+        g_ble.notify_dump_eof();
+        return;
+    }
+    const uint32_t end_blk =
+        (block_count == 0u || start_block + block_count > total) ? total : (start_block + block_count);
+    g_dump_cur_blk = start_block;
+    g_dump_end_blk = end_blk;
+    g_dump_chunk   = 0u;
+    g_dump_active  = true;
+    g_last_dump_ms = millis();
+    Serial.printf("[DUMP] Start BLE transfer: blocks [%lu .. %lu)\n",
+                  static_cast<unsigned long>(start_block),
+                  static_cast<unsigned long>(end_blk));
+}
+
+void service_flash_dump(uint32_t now_ms) {
+    if (!g_dump_active) return;
+    if (!g_ble.is_connected()) {
+        g_dump_active = false;
+        return;
+    }
+    if (now_ms - g_last_dump_ms < 15u) {
+        return;
+    }
+    g_last_dump_ms = now_ms;
+
+    if (g_dump_cur_blk >= g_dump_end_blk) {
+        g_dump_active = false;
+        g_ble.notify_dump_eof();
+        Serial.println("[DUMP] BLE transfer complete (EOF sent)");
+        return;
+    }
+
+    if (g_dump_chunk == 0u) {
+        if (!g_storage.read_block(g_dump_cur_blk, &g_dump_buf)) {
+            g_dump_active = false;
+            g_ble.notify_dump_eof();
+            return;
+        }
+    }
+
+    slope::SlopeDumpChunk chunk{};
+    chunk.block_idx    = g_dump_cur_blk;
+    chunk.chunk_id     = g_dump_chunk;
+    chunk.total_chunks = slope::kDumpChunkCount;
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(&g_dump_buf);
+    memcpy(chunk.payload, raw + g_dump_chunk * slope::kDumpChunkBytes, slope::kDumpChunkBytes);
+    g_ble.notify_dump_chunk(chunk);
+
+    ++g_dump_chunk;
+    if (g_dump_chunk >= slope::kDumpChunkCount) {
+        g_dump_chunk = 0u;
+        ++g_dump_cur_blk;
+    }
+}
+
 } // namespace
 
 void setup() {
@@ -145,7 +213,7 @@ void setup() {
 
     const bool imu_ok   = g_imu.begin();
     const bool flash_ok = g_storage.begin();
-    const bool ble_ok   = g_ble.begin(g_boot_side, on_config_command);
+    const bool ble_ok   = g_ble.begin(g_boot_side, on_config_command, on_dump_request);
 
     Serial.println("====================================================");
     Serial.println(" Slope Firmware P1 — Ready");
@@ -216,8 +284,11 @@ void loop() {
         }
     }
 
-    // Mise à jour périodique de la caractéristique `Status` (1 Hz)
+    // 3. Service non bloquant du téléchargement FlashDump BLE
     const uint32_t now_ms = millis();
+    service_flash_dump(now_ms);
+
+    // 4. Mise à jour périodique de la caractéristique `Status` (1 Hz)
     if (now_ms - g_last_stat_ms >= 1000u) {
         g_last_stat_ms = now_ms;
         slope::SlopeStatusPayload st{};
