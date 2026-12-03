@@ -27,6 +27,74 @@ def slope_normal_from_angles(slope_rad: float, aspect_rad: float) -> NDArray[np.
     )
 
 
+def estimate_slope_normals_from_gps(
+    t_gps_s: NDArray[np.float64],
+    pos_enu_m: NDArray[np.float64],
+    window_s: float = 12.0,
+) -> NDArray[np.float64]:
+    """Estime la normale locale `n_piste` le long d'une trace 3D ENU par régression plane glissante.
+
+    Sur une fenêtre couvrant au moins deux virages (gauche + droite), la trajectoire (E, N) présente
+    une excursion transversale suffisante pour ajuster le plan local `U = c0 + p_E * E + p_N * N`.
+    Lorsque le skieur est immobile ou en ligne parfaitement droite (conditionnement faible),
+    bascule proprement sur la pente longitudinale le long de la trajectoire.
+
+    Args:
+        t_gps_s: Timestamps GPS en secondes, forme (M,).
+        pos_enu_m: Positions [Est, Nord, Haut] en mètres, forme (M, 3).
+        window_s: Largeur de la fenêtre glissante en secondes (défaut 12 s ~ 3 à 5 virages).
+
+    Returns:
+        Tableau des normales unitaires sortantes `n_piste` de forme (M, 3).
+    """
+    m = len(t_gps_s)
+    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float64), (m, 1))
+    if m < 4:
+        return normals
+
+    half_w = 0.5 * window_s
+    for i in range(m):
+        mask = np.abs(t_gps_s - t_gps_s[i]) <= half_w
+        pts = pos_enu_m[mask]
+        if len(pts) < 4:
+            continue
+
+        centered = pts - np.mean(pts, axis=0)
+        xy = centered[:, :2]
+        u = centered[:, 2]
+
+        # Vérification de la richesse transversale via valeurs singulières de (E, N)
+        svals = np.linalg.svd(xy, compute_uv=False)
+        if svals[0] < 1.5:
+            # Quasi immobile : normale verticale par défaut
+            continue
+
+        if svals[1] >= 0.8:
+            # Régression plane 2D complète U = p_E * E + p_N * N (avec légère régularisation Tikhonov)
+            gram = xy.T @ xy + 1e-2 * np.eye(2)
+            grad = np.linalg.solve(gram, xy.T @ u)
+            p_e, p_n = float(grad[0]), float(grad[1])
+        else:
+            # Trace purement rectiligne sans virage : pente le long de l'axe principal horizontal
+            horiz_dist_sq = float(np.sum(xy**2))
+            if horiz_dist_sq < 1.0:
+                continue
+            dir_xy = xy[-1] - xy[0]
+            norm_xy = float(np.linalg.norm(dir_xy))
+            if norm_xy < 0.5:
+                continue
+            dir_unit = dir_xy / norm_xy
+            s_coord = xy @ dir_unit
+            slope_along = float(np.sum(s_coord * u) / np.sum(s_coord**2))
+            p_e = slope_along * float(dir_unit[0])
+            p_n = slope_along * float(dir_unit[1])
+
+        n_vec = np.array([-p_e, -p_n, 1.0], dtype=np.float64)
+        normals[i] = n_vec / np.linalg.norm(n_vec)
+
+    return normals
+
+
 def compute_edge_angle(
     boot_forward_enu: NDArray[np.float64],
     boot_up_enu: NDArray[np.float64],
@@ -41,14 +109,6 @@ def compute_edge_angle(
         - 0.0 rad : semelle à plat sur la neige locale
         - > 0 rad : prise de carre droite (virage à droite)
         - < 0 rad : prise de carre gauche (virage à gauche)
-
-    Args:
-        boot_forward_enu: Axe longitudinal unitaire X_B dans ENU, forme (..., 3).
-        boot_up_enu: Axe vertical unitaire Z_B de la chaussure dans ENU, forme (..., 3).
-        slope_normal_enu: Normale unitaire sortante de la piste dans ENU, forme (..., 3) ou (3,).
-
-    Returns:
-        Angle(s) de carre signé(s) en radians.
     """
     u_b = np.asarray(boot_forward_enu, dtype=np.float64)
     z_b = np.asarray(boot_up_enu, dtype=np.float64)
@@ -58,12 +118,10 @@ def compute_edge_angle(
     z_b = z_b / np.linalg.norm(z_b, axis=-1, keepdims=True)
     n_p = n_p / np.linalg.norm(n_p, axis=-1, keepdims=True)
 
-    # Projection de la normale piste dans le plan orthogonal à l'axe longitudinal u_b
     dot_np_ub = np.sum(n_p * u_b, axis=-1, keepdims=True)
     n_perp = n_p - dot_np_ub * u_b
     n_perp = n_perp / np.linalg.norm(n_perp, axis=-1, keepdims=True)
 
-    # Projeté orthogonal de z_b par sécurité numérique
     dot_zb_ub = np.sum(z_b * u_b, axis=-1, keepdims=True)
     z_perp = z_b - dot_zb_ub * u_b
     z_perp = z_perp / np.linalg.norm(z_perp, axis=-1, keepdims=True)

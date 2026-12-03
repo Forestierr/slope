@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace slope {
@@ -7,26 +8,53 @@ namespace slope {
 // ============================================================================
 // 1. Constantes d'échantillonnage et échelles physiques (Invariants P1/V1/V2)
 // ============================================================================
-constexpr uint16_t kImuInternalOdrHz    = 416;   // Fréquence interne IMU (Nyquist > 200 Hz)
-constexpr uint8_t  kDecimationFactor    = 4;     // 416 Hz / 4 = 104 Hz
-constexpr uint16_t kStreamOdrHz         = kImuInternalOdrHz / kDecimationFactor; // 104 Hz
-constexpr uint16_t kStreamPeriodUs      = 9615;  // ~1e6 / 104 Hz en microsecondes
+constexpr uint16_t kImuInternalOdrHz  = 416;   // Fréquence interne IMU (Nyquist > 200 Hz)
+constexpr uint8_t  kDecimationFactor  = 4;     // 416 Hz / 4 = 104 Hz
+constexpr uint16_t kStreamOdrHz       = kImuInternalOdrHz / kDecimationFactor; // 104 Hz
+constexpr uint32_t kImuPeriodUs       = 2404;  // ~1e6 / 416 Hz en microsecondes
+constexpr uint16_t kStreamPeriodUs    = 9615;  // ~1e6 / 104 Hz en microsecondes
 
-constexpr uint8_t  kAccelRangeG         = 16;    // +/- 16 g
-constexpr uint16_t kGyroRangeDps        = 2000;  // +/- 2000 deg/s
+constexpr float    kAccelRangeG       = 16.0f;   // +/- 16 g
+constexpr float    kGyroRangeDps      = 2000.0f; // +/- 2000 deg/s
+constexpr float    kAccelLsbToG       = 0.000488f; // Sensibilité typique LSM6DS3 FS=+/-16g (0.488 mg/LSB)
+constexpr float    kGyroLsbToDps      = 0.070f;    // Sensibilité typique LSM6DS3 FS=+/-2000dps (70 mdps/LSB)
 
-constexpr uint32_t kSleepTimeoutMs      = 180000; // Veille après 3 min d'immobilité
-constexpr uint8_t  kLiveBatchSamples    = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
-constexpr uint8_t  kFlashBlockSamples   = 16;     // 16 échantillons par page Flash de 256 o
+// Échelle normalisée dans les structures binaires SlopeSample (pleine échelle int16)
+constexpr float    kSampleGToInt16    = 32767.0f / kAccelRangeG;
+constexpr float    kSampleDpsToInt16  = 32767.0f / kGyroRangeDps;
+
+constexpr uint32_t kSleepTimeoutMs    = 180000; // Veille après 3 min d'immobilité
+constexpr uint8_t  kLiveBatchSamples  = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
+constexpr uint8_t  kFlashBlockSamples = 16;     // 16 échantillons par page Flash de 256 o
 
 // ============================================================================
-// 2. Identifiants GATT BLE (Little-Endian / UUID 128-bit Slope)
-// Base : 534Cxxxx-4500-4000-8000-00805F9B34FB
+// 2. Identifiants GATT BLE (UUID 128-bit Slope — docs/protocol-ble.md)
 // ============================================================================
+constexpr const char* kUuidSlopeService  = "534c0001-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharConfig    = "534c0002-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharLiveData  = "534c0003-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharSync      = "534c0004-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharFlashDump = "534c0005-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharStatus    = "534c0006-4500-4000-8000-00805f9b34fb";
+
 enum class BootSide : uint8_t {
     Left         = 0,
     Right        = 1,
     Unconfigured = 2,
+};
+
+// Bits du champ `flags` (SlopeLivePacket & SlopeFlashBlock)
+constexpr uint8_t kFlagBootRight     = (1u << 0); // 0 = Left, 1 = Right
+constexpr uint8_t kFlagFlashActive   = (1u << 1); // Enregistrement Flash en cours
+constexpr uint8_t kFlagImuSimulated  = (1u << 3); // 1 = Mode synthétique (pas d'IMU physique détecté)
+
+// Commandes de contrôle pour la caractéristique `Config` (1er octet)
+enum class ConfigOpcode : uint8_t {
+    StopRecording  = 0x00,
+    StartRecording = 0x01,
+    EraseFlash     = 0x02,
+    SetBootLeft    = 0x10,
+    SetBootRight   = 0x11,
 };
 
 // ============================================================================
@@ -39,13 +67,13 @@ enum class BootSide : uint8_t {
  * Échantillon consolidé à 104 Hz (14 octets).
  */
 struct SlopeSample {
-    int16_t  ax;       // Accel X filtrée LP 30 Hz (LSB = 16g / 32768)
+    int16_t  ax;       // Accel X filtrée LP 30 Hz (LSB = 16g / 32767)
     int16_t  ay;       // Accel Y filtrée LP 30 Hz
     int16_t  az;       // Accel Z filtrée LP 30 Hz
-    int16_t  gx;       // Gyro X filtré LP 30 Hz (LSB = 2000 dps / 32768)
+    int16_t  gx;       // Gyro X filtré LP 30 Hz (LSB = 2000 dps / 32767)
     int16_t  gy;       // Gyro Y filtré LP 30 Hz
     int16_t  gz;       // Gyro Z filtré LP 30 Hz
-    uint16_t vib_rms;  // Énergie RMS 50-200 Hz en mg (1 LSB = 1 mg)
+    uint16_t vib_rms;  // Énergie RMS 50-190 Hz en mg (1 LSB = 1 mg)
 };
 static_assert(sizeof(SlopeSample) == 14, "SlopeSample must be exactly 14 bytes");
 
@@ -72,7 +100,22 @@ struct SlopeSyncFrame {
 static_assert(sizeof(SlopeSyncFrame) == 16, "SlopeSyncFrame must be exactly 16 bytes");
 
 /**
- * Bloc de page Flash QSPI NOR (256 octets exactement = 1 page standard).
+ * État capteur exposé sur la caractéristique `Status` (16 octets).
+ */
+struct SlopeStatusPayload {
+    uint8_t  fw_major;
+    uint8_t  fw_minor;
+    uint8_t  boot_side;
+    uint8_t  state_flags;      // kFlagBootRight | kFlagFlashActive | kFlagImuSimulated
+    uint16_t batt_mv;
+    int16_t  temp_c_x100;
+    uint32_t flash_blocks_used;
+    uint32_t sample_counter;
+};
+static_assert(sizeof(SlopeStatusPayload) == 16, "SlopeStatusPayload must be exactly 16 bytes");
+
+/**
+ * Bloc de page Flash NOR / LittleFS (256 octets exactement = 1 page standard).
  */
 constexpr uint32_t kFlashMagic = 0x504C5331; // "1SLP" en Little-Endian
 

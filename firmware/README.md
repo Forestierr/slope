@@ -1,31 +1,43 @@
-# Firmware Slope — Prototype Phase 1 (Seeed XIAO nRF52840 Sense)
+# Firmware Slope — XIAO ESP32C3 & XIAO nRF52840 Sense
 
-Ce dossier contient le firmware embarqué C++17 développé sous **PlatformIO** (core *Adafruit nRF52*) pour la carte **Seeed Studio XIAO nRF52840 Sense**.
+Ce dossier contient le firmware embarqué C++17 sous **PlatformIO**, conçu avec une couche d'abstraction matérielle (`hal_*`) permettant de compiler **exactement le même pipeline DSP et protocole BLE** sur :
+1. **Seeed Studio XIAO ESP32C3** + module **GY-LSM6DS3** externe (cible par défaut pour prototyper immédiatement).
+2. **Seeed Studio XIAO nRF52840 Sense** (cible ultra-basse consommation V0/V1 avec LSM6DS3 intégré).
 
-## Fonctionnalités cibles (P1)
+> **Mode test sans IMU soudé :** si tu flashes ton **XIAO ESP32C3 nu** avant d'avoir reçu les modules `GY-LSM6DS3`, le firmware le détecte automatiquement sur le bus I²C et active un **générateur de skieur synthétique à $416\text{ Hz}$** (virages $\pm 45^\circ$ alternant $10\text{ s}$ de carving et $10\text{ s}$ de dérapage). Tu peux ainsi tester le BLE et Python dès maintenant !
 
-1. **Acquisition IMU interne à $416\text{ Hz}$** (LSM6DS3TR-C intégré, $\pm 16\,g$, $\pm 2000\,^\circ/\text{s}$).
-2. **Traitement embarqué temps réel** :
-   - Filtre passe-bas anti-repliement ($30\text{ Hz}$) et décimation par $4 \to \mathbf{104\text{ Hz}}$.
-   - Extraction de l'énergie vibratoire RMS haute fréquence ($50\text{–}200\text{ Hz}$) pour qualifier le carving vs dérapage.
-3. **Stockage local anti-coupure** sur la mémoire **QSPI NOR Flash 2 Mo** intégrée (`P25Q16H`), par pages de $256\text{ octets}$ protégées par CRC-16.
-4. **Streaming BLE 5.0** via le service GATT Slope (`LiveData`, `Config`, `Sync`, `FlashDump`, `Status`) défini dans [`../docs/protocol-ble.md`](../docs/protocol-ble.md).
-5. **Gestion d'énergie** : mesure tension batterie LiPo (pont diviseur interne `PIN_VBAT`) et mise en veille *System OFF / Wake-on-Motion* après 3 minutes d'immobilité.
+---
 
-## Commandes utiles
+## Câblage `GY-LSM6DS3` $\leftrightarrow$ `Seeed XIAO ESP32C3` (Mode I²C $400\text{ kHz}$)
+
+| Broche `GY-LSM6DS3` | Broche `XIAO ESP32C3` | Rôle / Attention |
+| :--- | :--- | :--- |
+| `VCC` / `VIN` | **`3V3`** | Alimentation $3,3\text{ V}$ (**jamais sur `5V`**) |
+| `GND` | **`GND`** | Masse commune |
+| `SDA` | **`D4` (`GPIO6`)** | Données I²C natif |
+| `SCL` | **`D5` (`GPIO7`)** | Horloge I²C natif ($400\text{ kHz}$) |
+| `CS` | **`3V3`** *(souvent tiré par défaut sur le PCB GY)* | Force le mode I²C du LSM6DS3 |
+| `SDO` / `SA0` | **`GND`** (adresse `0x6A`) ou **`3V3`** (`0x6B`) | Le firmware scanne automatiquement `0x6A` et `0x6B` |
+| `INT1` *(optionnel)* | **`D1` (`GPIO3`)** | Interruption matérielle FIFO / Wake-on-Motion |
+
+*Conseil montage ski :* soude des broches rigides (header $2,54\text{ mm}$ ou fils courts soudés + colle chaude/gaine thermo) — évite les câbles Dupont femelles qui vibrent.
+
+---
+
+## Compilation & Flash (PlatformIO)
 
 ```bash
-# Compiler le projet
-pio run
+# 1. Compiler et flasher sur ton Seeed XIAO ESP32C3 (environnement par défaut)
+pio run -d firmware -e xiao_esp32c3 -t upload
 
-# Compiler et téléverser sur la carte XIAO en USB-C
-pio run -t upload
+# 2. Ouvrir le moniteur série interactif
+pio device monitor -d firmware
+# Touches interactives dans le moniteur :
+#   [i] Afficher statut (IMU réel/simulé, BLE, nb de blocs Flash, température)
+#   [s] Démarrer l'enregistrement Flash (/session.slp)
+#   [p] Mettre en pause l'enregistrement
+#   [e] Effacer la Flash
 
-# Ouvrir le moniteur série (115200 bauds)
-pio device monitor
+# 3. Compiler pour le Seeed XIAO nRF52840 Sense
+pio run -d firmware -e xiao_ble_sense
 ```
-
-## Câblage Batterie (XIAO nRF52840 Sense)
-
-- Souder la batterie **LiPo $350\text{–}500\text{ mAh}$ (avec PCM intégré)** sur les pads `BAT+` et `BAT-` au dos du XIAO, en insérant un micro-interrupteur glissière sur le fil `BAT+` pour le prototype P1.
-- Courant de charge configurable via `P0.13` (`LOW` = $100\text{ mA}$ haute vitesse, `HIGH` = $50\text{ mA}$ doux recommandé pour petites LiPo). **Ne jamais recharger à température négative ($< 0\,^\circ\text{C}$).**

@@ -1,14 +1,17 @@
-# Application Mobile Slope (Placeholder — Phases P3 & P4)
+# Application Mobile Slope — Architecture iOS & Écosystème Montres (Phases P3 & P4)
 
-Ce dossier accueillera l'application mobile compagnon (cible P3/P4 après validation terrain des algorithmes en Python lors des phases P1 et P2).
+Ce dossier accueillera l'application mobile compagnon destinée prioritairement à **iOS (iPhone)** et interfacée avec **Garmin, COROS et Apple Watch**.
 
-## Exigences architecturales à respecter lors de l'initialisation (P3)
+## Écosystème cible retenu
 
-1. **Connexion BLE double capteur en arrière-plan** (`SLOPE-L` + `SLOPE-R`) :
-   - Sur iOS : clés `UIBackgroundModes` obligatoires (`bluetooth-central`, `location`, `audio`) et restauration d'état CoreBluetooth (`CBCentralManagerOptionRestoreIdentifierKey`).
-   - Synchronisation d'horloge continue toutes les $10\text{ s}$ via la caractéristique `Sync` (voir [`../docs/protocol-ble.md`](../docs/protocol-ble.md)) et rattrapage automatique des blocs manqués via `FlashDump`.
-2. **Coaching audio temps réel** :
-   - Synthèse / bips vocaux basse latence en fin de virage ou en bas de piste sans couper la musique en cours (*audio ducking*).
-3. **Écosystème Montres & Export** :
-   - Fusion post-session avec les entraînements enregistrés sur montre via **Apple HealthKit** (`HKWorkout` + `HKWorkoutRoute`) ou import `.fit`/`.gpx`.
-   - Génération de fichiers binaires **`.fit`** enrichis (*Developer Fields* : angle de carre max, indice de carving, Score Slope) et upload vers l'API **Strava** (`POST /api/v3/uploads`).
+1. **Smartphone principal : iPhone (iOS)**
+   - **Choix technique privilégié (P3)** : **Swift / SwiftUI natif** (ou Flutter avec pont natif CoreBluetooth/HealthKit) pour bénéficier d'une fiabilité maximale en arrière-plan par grand froid :
+     - `UIBackgroundModes` : `bluetooth-central`, `location`, `audio`.
+     - Restauration d'état `CBCentralManagerOptionRestoreIdentifierKey` (survit si iOS suspend l'app en poche).
+     - Altimètre barométrique natif de l'iPhone (`CMAltimeter`) combiné à `CoreLocation` pour affiner la pente locale $\vec{n}_{\text{piste}}$.
+   - *Note P1/P2 (Tests rapides sans compiler d'app Xcode)* : sur iPhone, Safari bloque Web Bluetooth, mais l'application gratuite **Bluefy** (ou **nRF Connect**) sur l'App Store permet de tester immédiatement le capteur **XIAO ESP32C3** en BLE !
+
+2. **Compatibilité Montres : Garmin, COROS & Apple Watch**
+   - **Garmin & COROS** : import/fusion universel de leurs fichiers **`.fit`** standards ($1\text{ Hz}$ GPS + altitude barométrique + fréquence cardiaque) directement pris en charge par [`slope.io.load_gps_file`](../python/src/slope/io/__init__.py) (ou via export automatique Garmin Connect / COROS vers Apple Santé / fichier `.fit`).
+   - **Apple Watch** : lecture directe via **HealthKit** (`HKWorkout` + `HKWorkoutRoute`) à la fin de la session de ski.
+   - **Strava** : génération d'un fichier `.fit` enrichi (*Developer Fields* : Score Slope, Angle de carre max, % Carving, Symétrie G/D) envoyé sur `POST /api/v3/uploads`.
