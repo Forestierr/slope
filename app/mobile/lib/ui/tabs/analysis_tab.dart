@@ -211,44 +211,59 @@ class AnalysisTab extends StatelessWidget {
                       ),
                     ),
                   if (report.sourceTrack != null)
-                    ElevatedButton.icon(
-                      onPressed: controller.exportAndShareCurrentReportFit,
-                      icon: const Icon(Icons.ios_share, size: 15),
-                      label: const Text('Partager .fit'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF143044),
-                        foregroundColor: CorosColors.sky,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                    Builder(
+                      builder: (btnCtx) => ElevatedButton.icon(
+                        onPressed: () =>
+                            controller.exportAndShareCurrentReportFit(
+                          sharePositionOrigin: _rectFromContext(btnCtx),
+                        ),
+                        icon: const Icon(Icons.ios_share, size: 15),
+                        label: const Text('Partager .fit'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF143044),
+                          foregroundColor: CorosColors.sky,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                         ),
                       ),
                     ),
                   if (report.sourceTrack != null)
-                    ElevatedButton.icon(
-                      onPressed: controller.exportAndShareCurrentReportGpx,
-                      icon: const Icon(Icons.route, size: 15),
-                      label: const Text('.gpx'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: CorosColors.buttonBg,
-                        foregroundColor: CorosColors.text,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                    Builder(
+                      builder: (btnCtx) => ElevatedButton.icon(
+                        onPressed: () =>
+                            controller.exportAndShareCurrentReportGpx(
+                          sharePositionOrigin: _rectFromContext(btnCtx),
+                        ),
+                        icon: const Icon(Icons.route, size: 15),
+                        label: const Text('.gpx'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: CorosColors.buttonBg,
+                          foregroundColor: CorosColors.text,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                         ),
                       ),
                     ),
                   if (report.sourceSlpBytes != null)
-                    ElevatedButton.icon(
-                      onPressed: controller.exportAndShareCurrentReportSlp,
-                      icon: const Icon(Icons.memory, size: 15),
-                      label: const Text('.slp'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: CorosColors.buttonBg,
-                        foregroundColor: CorosColors.text,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                    Builder(
+                      builder: (btnCtx) => ElevatedButton.icon(
+                        onPressed: () =>
+                            controller.exportAndShareCurrentReportSlp(
+                          sharePositionOrigin: _rectFromContext(btnCtx),
+                        ),
+                        icon: const Icon(Icons.memory, size: 15),
+                        label: const Text('.slp'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: CorosColors.buttonBg,
+                          foregroundColor: CorosColors.text,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
                         ),
                       ),
                     ),
@@ -664,4 +679,12 @@ class _ChartCard extends StatelessWidget {
           ],
         ),
       );
+}
+
+Rect? _rectFromContext(BuildContext context) {
+  final box = context.findRenderObject() as RenderBox?;
+  if (box == null || !box.hasSize || box.size.isEmpty) {
+    return null;
+  }
+  return box.localToGlobal(Offset.zero) & box.size;
 }

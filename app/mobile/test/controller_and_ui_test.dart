@@ -240,7 +240,7 @@ void main() {
     expect(find.text('Capteurs'), findsOneWidget);
     expect(find.text('Analyse'), findsOneWidget);
     expect(find.text('Sessions'), findsOneWidget);
-    expect(find.text('+ Connecter SLOPE-R'), findsOneWidget);
+    expect(find.text('Connecter SLOPE-R'), findsOneWidget);
 
     // Switch to Sessions tab and verify Fusion + Simulation cards.
     await tester.tap(find.text('Sessions'));
@@ -256,6 +256,33 @@ void main() {
     expect(controller.selectedTabIndex, 1);
     expect(find.text('Score Slope'), findsOneWidget);
     expect(find.text('Coach Slope · Conseils Techniques'), findsOneWidget);
+
+    controller.dispose();
+  });
+
+  test(
+      'SlopeController auto-opens pending .fit file imported via iOS Share Sheet',
+      () async {
+    final storage = SessionStorageService(overrideDirectory: tempDir);
+    final sim = simulateSkiRun(durationSkiS: 6.0, staticStartS: 1.0);
+    final fitBytes = exportFitBytes(sim.gps1Hz);
+    await storage.saveFile('coros_run.fit', fitBytes);
+    final rootDir = await storage.getRootDirectory();
+    await File('${rootDir.path}/.pending_import')
+        .writeAsString('coros_run.fit');
+
+    final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:03', name: 'SLOPE-R');
+    final controller = SlopeController(
+      bleTransport: _FakeBleTransport(fakeDev),
+      storage: storage,
+      locationService: _FakeLocationService(),
+      fileShareService: FileShareService(),
+    );
+
+    await controller.initialize();
+    expect(controller.currentReport, isNotNull);
+    expect(controller.currentReport!.title, 'coros_run.fit');
+    expect(controller.selectedTabIndex, 1);
 
     controller.dispose();
   });

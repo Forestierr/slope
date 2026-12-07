@@ -128,6 +128,27 @@ class SessionStorageService {
     }
   }
 
+  /// Consumes a pending filename imported via iOS Share Sheet ("Open in Slope").
+  Future<String?> consumePendingImport() async {
+    final dir = await getRootDirectory();
+    final marker = File('${dir.path}/.pending_import');
+    if (!marker.existsSync()) {
+      return null;
+    }
+    try {
+      final raw = (await marker.readAsString()).trim();
+      await marker.delete();
+      if (raw.isEmpty) {
+        return null;
+      }
+      final safe = sanitizeFilename(raw);
+      final target = File('${dir.path}/$safe');
+      return target.existsSync() ? safe : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Writes a temporary export file (e.g. `.fit` or `.gpx`) ready for Share Sheet.
   Future<File> writeExportFile(String filename, Uint8List bytes) async {
     final dir = _overrideDirectory ?? await getTemporaryDirectory();

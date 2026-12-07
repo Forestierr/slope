@@ -215,14 +215,32 @@ abstract final class AnalysisEngine {
     );
   }
 
+  static List<double> _monotonicRelativeTime(List<double> rawT) {
+    if (rawT.isEmpty) {
+      return const [];
+    }
+    const nominalDt = 1.0 / SlopeProtocol.streamOdrHz;
+    final out = List<double>.filled(rawT.length, 0.0);
+    var acc = 0.0;
+    for (var i = 1; i < rawT.length; i++) {
+      final dt = rawT[i] - rawT[i - 1];
+      if (dt > 0.0 && dt < 2.0) {
+        acc += dt;
+      } else {
+        acc += nominalDt;
+      }
+      out[i] = acc;
+    }
+    return out;
+  }
+
   static AnalysisReport buildSlpReport(
     Uint8List rawBytes,
     String title, {
     DualSessionSummary? dual,
   }) {
     final stream = decodeSlpBytes(rawBytes);
-    final t0 = stream.tS.isNotEmpty ? stream.tS.first : 0.0;
-    final tRel = [for (final t in stream.tS) t - t0];
+    final tRel = _monotonicRelativeTime(stream.tS);
     final vibMg = [
       for (final v in stream.vibRmsMps2) v / SlopeProtocol.gravityMps2 * 1000.0,
     ];

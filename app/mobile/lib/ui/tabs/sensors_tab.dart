@@ -84,13 +84,10 @@ class SensorsTab extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: _ActionButton(
-                      label: sensorR != null
-                          ? '✕ Déconnecter R'
-                          : '+ Connecter SLOPE-R',
-                      bgColor: sensorR != null
-                          ? CorosColors.buttonBg
-                          : CorosColors.corosRed,
+                    child: _SensorConnectButton(
+                      sideLabel: 'SLOPE-R',
+                      isConnected: sensorR != null,
+                      isScanning: controller.isScanning,
                       onPressed: controller.isScanning
                           ? null
                           : () => controller.toggleSensorConnection(
@@ -100,10 +97,10 @@ class SensorsTab extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: _ActionButton(
-                      label: sensorL != null
-                          ? '✕ Déconnecter L'
-                          : '+ Connecter SLOPE-L',
+                    child: _SensorConnectButton(
+                      sideLabel: 'SLOPE-L',
+                      isConnected: sensorL != null,
+                      isScanning: controller.isScanning,
                       onPressed: controller.isScanning
                           ? null
                           : () => controller.toggleSensorConnection(
@@ -489,6 +486,75 @@ class _SensorRow extends StatelessWidget {
               fontWeight: FontWeight.w700,
               color: CorosColors.unit,
               fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SensorConnectButton extends StatelessWidget {
+  const _SensorConnectButton({
+    required this.sideLabel,
+    required this.isConnected,
+    required this.isScanning,
+    required this.onPressed,
+  });
+
+  final String sideLabel;
+  final bool isConnected;
+  final bool isScanning;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final bgColor =
+        isConnected ? CorosColors.pillRedBg : const Color(0xFF123247);
+    final fgColor = isConnected ? CorosColors.pillRedText : CorosColors.cyan;
+    final borderColor = isConnected
+        ? CorosColors.coral.withValues(alpha: 0.55)
+        : CorosColors.cyan.withValues(alpha: 0.5);
+
+    return ElevatedButton(
+      onPressed: onPressed,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: bgColor,
+        foregroundColor: fgColor,
+        disabledBackgroundColor: bgColor.withValues(alpha: 0.45),
+        disabledForegroundColor: fgColor.withValues(alpha: 0.55),
+        elevation: 0,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: borderColor),
+        ),
+        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (isScanning && !isConnected)
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: fgColor,
+              ),
+            )
+          else
+            Icon(
+              isConnected
+                  ? Icons.bluetooth_disabled
+                  : Icons.bluetooth_searching,
+              size: 16,
+            ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              isConnected ? 'Déconnecter $sideLabel' : 'Connecter $sideLabel',
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],

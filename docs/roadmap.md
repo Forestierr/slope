@@ -97,12 +97,12 @@ La fixation détermine la qualité du signal :
 ### 4.1 Architecture d'intégration (iPhone, Montre, Strava)
 Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bluetooth propriétaires. L'architecture retenue repose sur **trois modes complémentaires** :
 
-1. **Mode Temps Réel (App Slope sur iPhone + Capteurs BLE) :**
-   - L'iPhone maintient la connexion BLE avec `SLOPE-L` et `SLOPE-R`, enregistre le GPS haute précision et délivre le feedback audio dans les écouteurs.
-   - **Maintien en arrière-plan iOS :** déclaration obligatoire des clés `UIBackgroundModes` (`bluetooth-central` et `location`) et activation de la restauration d'état CoreBluetooth (`CBCentralManagerOptionRestoreIdentifierKey`).
-2. **Mode Autonome / Montre (Apple Watch / Garmin) :**
-   - Le skieur enregistre sa sortie avec sa montre (Apple Exercice, WorkOutDoors, Garmin) pendant que les capteurs Slope loggent en local sur leur mémoire flash.
-   - Après la session, l'app Slope importe l'entraînement via **Apple Santé (HealthKit : `HKWorkout` + `HKWorkoutRoute`)** ou fichier **`.fit`/`.gpx`**, recale les horloges et fusionne les données IMU avec la trace GPS et la fréquence cardiaque de la montre.
+1. **Mode Temps Réel (App Slope sur iPhone + Capteurs BLE — autonome sans montre de sport) :**
+   - L'iPhone maintient la connexion BLE avec `SLOPE-L` et `SLOPE-R`, enregistre le **GPS haute précision + baromètre intégré de l'iPhone (`CMAltimeter`)** *(option complète si l'utilisateur n'a pas de montre de sport)*, affiche les descentes sur une **vraie carte des pistes de ski (OpenSkiMap)** et délivre le **feedback vocal dans les écouteurs par-dessus la musique** (*audio ducking*, soit en temps réel, soit en résumé des statistiques automatiquement en fin de piste).
+   - **Maintien en arrière-plan iOS :** déclaration obligatoire des clés `UIBackgroundModes` (`bluetooth-central`, `location` et `audio`) et activation de la restauration d'état CoreBluetooth (`CBCentralManagerOptionRestoreIdentifierKey`).
+2. **Mode Autonome / Montre (COROS / Garmin / Apple Watch) :**
+   - Le skieur enregistre sa sortie avec sa montre (COROS, Garmin, Apple Exercice) pendant que les capteurs Slope loggent en local sur leur mémoire flash.
+   - Après la session, l'app Slope importe l'entraînement par **partage direct `.fit`/`.gpx`** depuis l'app montre (*Partager → Slope*, 100 % gratuit) ou via **Apple Santé (HealthKit : `HKWorkout` + `HKWorkoutRoute`)**, recale les horloges et fusionne les données IMU avec la trace GPS et la fréquence cardiaque de la montre.
    - *Évolution optionnelle :* mini-app compagnon sur Apple Watch agissant comme télécommande (start/stop, affichage du score du dernier virage) sans saturer la bande passante BLE de la montre.
 3. **Export vers Strava :**
    - Génération d'un fichier **`.fit`** (standard binaire) incluant la trace GPS, l'altitude, la vitesse et des champs développeur personnalisés (angle de carre max, score Slope, symétrie), puis envoi direct via l'**API Strava (`POST /api/v3/uploads`)**.
@@ -192,8 +192,8 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 | :--- | :--- | :--- |
 | **P1 – Prototype & Log Terrain** | 🟡 En cours | Firmware FIFO $416\text{ Hz}$ + DSP + FlashDump + auto-pause prêts (ESP32C3 & nRF52840). **Reste :** CAO clip 3D (`hardware/cad/`), Wake-on-Motion/deep sleep, premières descentes réelles filmées. |
 | **P2 – Algorithmes Python** | 🟡 Cœur prêt | Import `.slp`/`.fit`/`.gpx`, PCA, Mahony centripète, carre 3D, virages, sauts, chutes, coach & PWA codés (11 tests synthétiques OK). **Reste :** calibration de `carving_gamma` & du Score sur runs réels + fixtures terrain. |
-| **P3 – Dual-Sensor & App Native** | 🟡 En cours | App native **Flutter** (`app/mobile/`, 13 tests, BLE 5 dual-sensor, GPS arrière-plan, moteur 3D `Isolate`, `.fit`/`.gpx`/`.slp` + CI manuelle GitHub Actions) et métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) codés. **Reste :** 2ᵉ capteur matériel (XIAO nRF52840 Sense), signature iOS TestFlight sur Mac et validation terrain. |
-| **P4 – Coaching Audio, HealthKit & Strava** | ⬜ À faire | Feedback vocal temps réel dans les écouteurs (choix d'un *focus* + anti-répétition), parcours d'exercices, import Apple Santé / Health Connect, export `.fit` (champs dev) et upload OAuth Strava. |
+| **P3 – Dual-Sensor & App Native** | 🟡 En cours | App native **Flutter** (`app/mobile/`, 14 tests, BLE 5 dual-sensor, GPS arrière-plan, moteur 3D `Isolate`, partage `.fit` direct depuis COROS, export `.fit`/`.gpx`/`.slp` + CI manuelle `.ipa`/`.apk`) et métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) codés. **Reste :** 2ᵉ capteur matériel (XIAO nRF52840 Sense), **baromètre iPhone (`CMAltimeter`) + GPS + double BLE en arrière-plan** *(option autonome sans montre de sport)* et validation terrain. |
+| **P4 – Coaching Audio, Carte Pistes & Strava** | ⬜ À faire | **Coaching vocal dans les écouteurs par-dessus la musique** (*audio ducking*, temps réel ou **stats automatiques en fin de piste**), **vraie carte des pistes de ski (OpenSkiMap)**, parcours d'exercices, export `.fit` (champs dev) + upload OAuth Strava, et import Apple Santé / Health Connect *(compte Apple Developer requis pour HealthKit)*. |
 | **P5 – PCB Custom (V2)** | ⬜ À faire | Routage KiCad (`nRF52840` + `ICM-42688-P` + Flash $16\text{ Mo}$ + baromètre + NTC coupure $0\text{–}45\,^\circ\text{C}$ + Pogo pins), DFU OTA BLE. |
 | **P6 – Boîtier IP67 & ML** | ⬜ Continu | Boîtier étanche avec évent Gore, jeu de données vidéo étiqueté, modèle léger (CNN 1D) de classification technique et type de neige. |
 
@@ -205,7 +205,7 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 2. **Validation banc & neige :** vérifier au banc la bande $50\text{–}190\text{ Hz}$ du FIFO (v0.3.0), puis enregistrer 3 descentes filmées (dérapé, carving moyen, carving engagé) selon [`docs/validation-protocol.md`](validation-protocol.md) avec trace montre `.fit`.
 3. **Calibration terrain P2 :** créer des fixtures réelles anonymisées dans `python/tests/fixtures/`, calibrer `carving_gamma` et les pondérations du Score Slope sur données réelles.
 4. **Dual-Sensor P3 :** assembler le 2ᵉ capteur (sur **XIAO nRF52840 Sense**) et valider la synchro $< 5\text{ ms}$ sur neige.
-5. **Déploiement iOS P3/P4 :** configurer la signature Apple / TestFlight dans `.github/workflows/mobile-build.yml`, valider le BLE arrière-plan sur iPhone puis ajouter le coaching vocal temps réel (`flutter_tts` + ducking) et HealthKit.
+5. **App Mobile iOS P3/P4 (compatible sideloading gratuit) :** ajouter le **baromètre iPhone (`CMAltimeter`) + GPS + double BLE arrière-plan** (mode sans montre), le **coaching vocal par-dessus la musique / résumé fin de piste** (`flutter_tts` + `AVAudioSession` ducking), et une **vraie carte des pistes de ski (OpenSkiMap)** dans l'onglet `Analyse`.
 
 ---
 

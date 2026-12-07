@@ -230,7 +230,10 @@ class _SessionsTabState extends State<SessionsTab> {
                   _StoredFileRow(
                     file: allFiles[i],
                     onOpen: () => controller.openStoredFile(allFiles[i]),
-                    onShare: () => controller.shareStoredFile(allFiles[i]),
+                    onShare: (origin) => controller.shareStoredFile(
+                      allFiles[i],
+                      sharePositionOrigin: origin,
+                    ),
                     onDelete: () => _confirmDelete(context, allFiles[i]),
                   ),
                 ],
@@ -344,7 +347,7 @@ class _StoredFileRow extends StatelessWidget {
 
   final StoredSessionFile file;
   final VoidCallback onOpen;
-  final VoidCallback onShare;
+  final ValueChanged<Rect?> onShare;
   final VoidCallback onDelete;
 
   @override
@@ -376,11 +379,20 @@ class _StoredFileRow extends StatelessWidget {
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.ios_share, size: 18),
-                color: CorosColors.sky,
-                tooltip: 'Partager',
-                onPressed: onShare,
+              Builder(
+                builder: (btnCtx) => IconButton(
+                  icon: const Icon(Icons.ios_share, size: 18),
+                  color: CorosColors.sky,
+                  tooltip: 'Partager',
+                  onPressed: () {
+                    final box = btnCtx.findRenderObject() as RenderBox?;
+                    final origin =
+                        (box != null && box.hasSize && !box.size.isEmpty)
+                            ? (box.localToGlobal(Offset.zero) & box.size)
+                            : null;
+                    onShare(origin);
+                  },
+                ),
               ),
               IconButton(
                 icon: const Icon(Icons.close, size: 18),

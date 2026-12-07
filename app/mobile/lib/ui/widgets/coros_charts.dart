@@ -139,11 +139,13 @@ class VibrationSpectrumChart extends StatelessWidget {
   final double maxVal;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 52,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _SpectrumBarsPainter(values: values, maxVal: maxVal),
+  Widget build(BuildContext context) => ClipRect(
+        child: SizedBox(
+          height: 52,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _SpectrumBarsPainter(values: values, maxVal: maxVal),
+          ),
         ),
       );
 }
@@ -156,12 +158,19 @@ class _SpectrumBarsPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (values.isEmpty) {
+    if (values.isEmpty || size.width <= 0 || size.height <= 0) {
       return;
     }
-    final barW = math.max(2.0, size.width / 75.0 - 1.0);
-    for (var i = 0; i < values.length; i++) {
-      final v = values[i];
+    const maxSlots = 75;
+    final slotW = size.width / maxSlots;
+    final gap = slotW > 2.2 ? 0.8 : 0.3;
+    final barW = math.max(0.8, slotW - gap);
+    final startIdx = math.max(0, values.length - maxSlots);
+    final count = values.length - startIdx;
+    final xOffset = (maxSlots - count) * slotW;
+
+    for (var i = 0; i < count; i++) {
+      final v = values[startIdx + i];
       final frac = (v / maxVal).clamp(0.0, 1.0);
       final bh = math.max(3.0, frac * (size.height - 4));
       final color = v < 90
@@ -172,7 +181,7 @@ class _SpectrumBarsPainter extends CustomPainter {
                   ? CorosColors.orange
                   : CorosColors.coral;
       canvas.drawRect(
-        Rect.fromLTWH(i * (barW + 1.0), size.height - bh, barW, bh),
+        Rect.fromLTWH(xOffset + i * slotW, size.height - bh, barW, bh),
         Paint()..color = color,
       );
     }
@@ -314,15 +323,17 @@ class LoadSparkline extends StatelessWidget {
   final double maxV;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: 52,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _SparklinePainter(
-            values: values,
-            color: color,
-            minV: minV,
-            maxV: maxV,
+  Widget build(BuildContext context) => ClipRect(
+        child: SizedBox(
+          height: 52,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _SparklinePainter(
+              values: values,
+              color: color,
+              minV: minV,
+              maxV: maxV,
+            ),
           ),
         ),
       );
@@ -343,13 +354,15 @@ class _SparklinePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (values.length < 2) {
+    if (values.length < 2 || size.width <= 0 || size.height <= 0) {
       return;
     }
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
     final path = Path();
     for (var i = 0; i < values.length; i++) {
       final x = (i / (values.length - 1)) * size.width;
-      final norm = ((values[i].clamp(minV, maxV) - minV) / (maxV - minV));
+      final norm = (values[i].clamp(minV, maxV) - minV) / (maxV - minV);
       final y = size.height - 4.0 - norm * (size.height - 8.0);
       if (i == 0) {
         path.moveTo(x, y);
@@ -365,6 +378,7 @@ class _SparklinePainter extends CustomPainter {
         ..strokeWidth = 1.8
         ..strokeJoin = StrokeJoin.round,
     );
+    canvas.restore();
   }
 
   @override
@@ -383,10 +397,12 @@ class CorosLineChart extends StatelessWidget {
   final double height;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: height,
-        width: double.infinity,
-        child: CustomPaint(painter: _CorosLineChartPainter(series)),
+  Widget build(BuildContext context) => ClipRect(
+        child: SizedBox(
+          height: height,
+          width: double.infinity,
+          child: CustomPaint(painter: _CorosLineChartPainter(series)),
+        ),
       );
 }
 
@@ -399,22 +415,44 @@ class _CorosLineChartPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final xs = series.xs;
     final ys = series.ys;
-    if (xs.length < 2 || ys.length < 2) {
+    final len = math.min(xs.length, ys.length);
+    if (len < 2 || size.width <= 60 || size.height <= 40) {
       return;
     }
 
-    const padL = 38.0;
-    const padR = 10.0;
+    const padL = 42.0;
+    const padR = 12.0;
     const padT = 10.0;
     const padB = 22.0;
     final pw = size.width - padL - padR;
     final ph = size.height - padT - padB;
+    if (pw <= 1 || ph <= 1) {
+      return;
+    }
 
-    final xMin = xs.first;
-    final xMax = xs.last;
-    final yMin = series.yMin ?? ys.reduce(math.min);
-    final rawMax = ys.reduce(math.max);
-    final yMax = series.yMax ?? math.max(rawMax, yMin + 1.0);
+    var xMin = xs[0];
+    var xMax = xs[0];
+    var rawYMin = ys[0];
+    var rawYMax = ys[0];
+    for (var i = 1; i < len; i++) {
+      final xi = xs[i];
+      final yi = ys[i];
+      if (xi < xMin) {
+        xMin = xi;
+      }
+      if (xi > xMax) {
+        xMax = xi;
+      }
+      if (yi < rawYMin) {
+        rawYMin = yi;
+      }
+      if (yi > rawYMax) {
+        rawYMax = yi;
+      }
+    }
+
+    final yMin = series.yMin ?? rawYMin;
+    final yMax = series.yMax ?? math.max(rawYMax, yMin + 1.0);
     final dx = math.max(xMax - xMin, 1e-6);
     final dy = math.max(yMax - yMin, 1e-6);
 
@@ -437,20 +475,35 @@ class _CorosLineChartPainter extends CustomPainter {
       );
     }
 
-    // 3 X-axis ticks.
-    for (final f in const [0.0, 0.5, 1.0]) {
-      final x = padL + f * pw;
-      final val = xMin + f * dx;
-      _drawText(
-        canvas,
-        '${val.round()}${series.xUnit}',
-        Offset(x, size.height - 14),
-        center: true,
-      );
-    }
+    // 3 X-axis ticks (aligned safely inside chart width).
+    _drawText(
+      canvas,
+      '${xMin.round()}${series.xUnit}',
+      Offset(padL, size.height - 14),
+    );
+    _drawText(
+      canvas,
+      '${(xMin + 0.5 * dx).round()}${series.xUnit}',
+      Offset(padL + 0.5 * pw, size.height - 14),
+      center: true,
+    );
+    _drawText(
+      canvas,
+      '${xMax.round()}${series.xUnit}',
+      Offset(size.width - padR, size.height - 14),
+      alignRight: true,
+    );
+
+    // Clip plot content strictly inside the chart frame.
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(padL, padT, pw, ph));
 
     // Horizontal dashed red mean line (COROS signature).
-    final avg = ys.reduce((a, b) => a + b) / ys.length;
+    var sumY = 0.0;
+    for (var i = 0; i < len; i++) {
+      sumY += ys[i];
+    }
+    final avg = sumY / len;
     final yAvg = padT + (1.0 - ((avg - yMin) / dy).clamp(0.0, 1.0)) * ph;
     final meanPaint = Paint()
       ..color = CorosColors.corosRed.withValues(alpha: 0.72)
@@ -463,14 +516,17 @@ class _CorosLineChartPainter extends CustomPainter {
       );
     }
 
-    // Main curve.
+    // Main curve (breaks cleanly if X ever jumps backwards).
     final path = Path();
-    final len = math.min(xs.length, ys.length);
+    var penDown = false;
     for (var i = 0; i < len; i++) {
-      final x = padL + ((xs[i] - xMin) / dx) * pw;
-      final y = padT + (1.0 - ((ys[i] - yMin) / dy).clamp(0.0, 1.0)) * ph;
-      if (i == 0) {
+      final fracX = ((xs[i] - xMin) / dx).clamp(0.0, 1.0);
+      final fracY = ((ys[i] - yMin) / dy).clamp(0.0, 1.0);
+      final x = padL + fracX * pw;
+      final y = padT + (1.0 - fracY) * ph;
+      if (!penDown || (i > 0 && xs[i] < xs[i - 1])) {
         path.moveTo(x, y);
+        penDown = true;
       } else {
         path.lineTo(x, y);
       }
@@ -483,6 +539,7 @@ class _CorosLineChartPainter extends CustomPainter {
         ..strokeWidth = 1.8
         ..strokeJoin = StrokeJoin.round,
     );
+    canvas.restore();
   }
 
   void _drawText(

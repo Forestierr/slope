@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
@@ -16,18 +18,28 @@ class SlopeHomeScreen extends StatefulWidget {
   State<SlopeHomeScreen> createState() => _SlopeHomeScreenState();
 }
 
-class _SlopeHomeScreenState extends State<SlopeHomeScreen> {
+class _SlopeHomeScreenState extends State<SlopeHomeScreen>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_onStateChanged);
-    widget.controller.initialize();
+    unawaited(widget.controller.initialize());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_onStateChanged);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(widget.controller.checkPendingImports());
+    }
   }
 
   void _onStateChanged() {

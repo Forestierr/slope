@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
@@ -200,9 +201,29 @@ class SlopeController extends ChangeNotifier {
     return '${_sensors.length} capteur(s) BLE$recSuffix';
   }
 
-  /// Loads initial local files from device storage.
+  /// Loads initial local files and opens any file shared via iOS Open-In.
   Future<void> initialize() async {
     await refreshLocalFiles();
+    await checkPendingImports();
+  }
+
+  /// Checks if iOS SceneDelegate copied a shared `.fit`/`.gpx`/`.slp` file
+  /// (e.g. from COROS or Files) and automatically opens it for analysis.
+  Future<void> checkPendingImports() async {
+    try {
+      final pendingName = await _storage.consumePendingImport();
+      if (pendingName == null) {
+        return;
+      }
+      await refreshLocalFiles();
+      final match = _storedFiles.where((f) => f.name == pendingName).toList();
+      if (match.isNotEmpty) {
+        _addLog('Fichier reçu depuis iOS : $pendingName');
+        await openStoredFile(match.first);
+      }
+    } catch (err) {
+      _setError('Import iOS : $err');
+    }
   }
 
   void selectTab(int index) {
@@ -832,18 +853,24 @@ class SlopeController extends ChangeNotifier {
     }
   }
 
-  Future<void> shareStoredFile(StoredSessionFile file) async {
+  Future<void> shareStoredFile(
+    StoredSessionFile file, {
+    Rect? sharePositionOrigin,
+  }) async {
     try {
       await _fileShareService.shareFiles(
         [file.path],
         subject: 'Slope — ${file.name}',
+        sharePositionOrigin: sharePositionOrigin,
       );
     } catch (err) {
       _setError('Partage impossible : $err');
     }
   }
 
-  Future<void> exportAndShareCurrentReportFit() async {
+  Future<void> exportAndShareCurrentReportFit({
+    Rect? sharePositionOrigin,
+  }) async {
     final report = _currentReport;
     if (report == null || report.sourceTrack == null) {
       _setError('Aucune trace GPS disponible pour export .fit.');
@@ -859,13 +886,16 @@ class SlopeController extends ChangeNotifier {
         [file.path],
         subject: 'Slope FIT — ${report.title}',
         text: report.stravaSummary,
+        sharePositionOrigin: sharePositionOrigin,
       );
     } catch (err) {
       _setError('Export .fit : $err');
     }
   }
 
-  Future<void> exportAndShareCurrentReportGpx() async {
+  Future<void> exportAndShareCurrentReportGpx({
+    Rect? sharePositionOrigin,
+  }) async {
     final report = _currentReport;
     if (report == null || report.sourceTrack == null) {
       _setError('Aucune trace GPS disponible pour export .gpx.');
@@ -880,13 +910,16 @@ class SlopeController extends ChangeNotifier {
       await _fileShareService.shareFiles(
         [file.path],
         subject: 'Slope GPX — ${report.title}',
+        sharePositionOrigin: sharePositionOrigin,
       );
     } catch (err) {
       _setError('Export .gpx : $err');
     }
   }
 
-  Future<void> exportAndShareCurrentReportSlp() async {
+  Future<void> exportAndShareCurrentReportSlp({
+    Rect? sharePositionOrigin,
+  }) async {
     final report = _currentReport;
     if (report == null || report.sourceSlpBytes == null) {
       _setError('Aucun flux IMU brut disponible pour export .slp.');
@@ -900,13 +933,14 @@ class SlopeController extends ChangeNotifier {
       await _fileShareService.shareFiles(
         [file.path],
         subject: 'Slope IMU — ${report.title}',
+        sharePositionOrigin: sharePositionOrigin,
       );
     } catch (err) {
       _setError('Export .slp : $err');
     }
   }
 
-  Future<void> shareCurrentStravaSummary() async {
+  Future<void> shareCurrentStravaSummary({Rect? sharePositionOrigin}) async {
     final summary = _currentReport?.stravaSummary;
     if (summary == null || summary.isEmpty) {
       return;
@@ -915,6 +949,7 @@ class SlopeController extends ChangeNotifier {
       await _fileShareService.shareText(
         summary,
         subject: 'Analyse Slope',
+        sharePositionOrigin: sharePositionOrigin,
       );
     } catch (err) {
       _setError('Partage Strava : $err');
