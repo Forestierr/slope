@@ -37,6 +37,6 @@ flutter run -d linux
 
 Le workflow [`.github/workflows/mobile-build.yml`](../../.github/workflows/mobile-build.yml) se déclenche **manuellement** (`Actions → Build Slope Mobile (Manual) → Run workflow`) :
 
-- `ios-unsigned` : vérifie la compilation iOS sur `macos-latest` sans certificat Apple.
+- `ios-unsigned` : génère un vrai **`slope-ios-unsigned.ipa`** (`Payload/Runner.app`) sur `macos-latest` sans compte Apple payant — prêt à glisser-déposer dans **Sideloadly** (Windows 10), **SideStore** ou **AltStore** avec un Apple ID gratuit (7 jours, Mode Développeur iOS requis).
 - `ios-testflight` : compile, signe l'`.ipa` et l'envoie automatiquement sur **TestFlight** (nécessite les secrets Apple configurés une seule fois depuis le MacBook : `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`, `APPLE_PROVISION_PROFILE_BASE64`, `APPLE_KEYCHAIN_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_PROFILE_NAME`, `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, `APP_STORE_CONNECT_KEY_P8_BASE64`).
 - `android-apk` : génère un `.apk` release téléchargeable en artifact.

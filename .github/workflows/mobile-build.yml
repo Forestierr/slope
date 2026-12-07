@@ -120,18 +120,19 @@ jobs:
       - name: Build iOS (unsigned verification)
         run: flutter build ios --release --no-codesign --build-number=${{ inputs.build_number }}
 
-      - name: Package unsigned .app archive
+      - name: Package unsigned .ipa (Payload/Runner.app)
         run: |
-          mkdir -p build/ios/unsigned
-          cp -R build/ios/iphoneos/Runner.app build/ios/unsigned/Runner.app
-          cd build/ios/unsigned && zip -qr ../slope-ios-unsigned.zip Runner.app
+          rm -rf build/ios/unsigned
+          mkdir -p build/ios/unsigned/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/unsigned/Payload/Runner.app
+          cd build/ios/unsigned && zip -qry ../slope-ios-unsigned.ipa Payload
 
-      - name: Upload unsigned iOS artifact
+      - name: Upload unsigned iOS IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: slope-ios-unsigned-b${{ inputs.build_number }}
-          path: app/mobile/build/ios/slope-ios-unsigned.zip
-          retention-days: 7
+          path: app/mobile/build/ios/slope-ios-unsigned.ipa
+          retention-days: 14
 
   build-ios-testflight:
     name: Build & Upload iOS TestFlight
