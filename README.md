@@ -50,9 +50,11 @@ slope/
 │   │   └── simulator.py            # Jumeau numérique 3D d'un skieur sur piste inclinée
 │   ├── scripts/                    # demo_simulation, analyze_watch, plot_run, ble_monitor, dump_flash
 │   └── tests/                      # Suite de tests déterministes (unittest / pytest)
-├── app/                            # Application Web Progressive (PWA) — Design System COROS
-│   ├── server.py                   # Backend local Python zéro dépendance (API fusion + analyse)
-│   └── web/                        # Interface mobile Dark Mode (Web Bluetooth, carte fluo, Coach)
+├── app/                            # Applications mobiles — Design System COROS
+│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, .fit/.gpx/.slp, 13 tests)
+│   ├── server.py                   # Backend local Python zéro dépendance (API fusion + analyse PWA)
+│   └── web/                        # PWA Dark Mode (Web Bluetooth, carte fluo, Coach)
+├── .github/workflows/              # CI/CD manuelle mobile-build.yml (format/lint/tests, APK & iOS TestFlight)
 ├── hardware/                       # Électronique (pcb/) et mécanique 3D (cad/)
 ├── data/                           # Sessions terrain (raw/ et processed/, ignorés par Git)
 └── AGENTS.md                       # Invariants physiques et conventions pour les assistants IA
@@ -74,7 +76,21 @@ slope/
 
 ## Démarrage rapide
 
-### 1. Lancer la PWA mobile (Interface style COROS + Web Bluetooth)
+### 1. App native Flutter (iOS / Android / Linux Desktop)
+
+```bash
+# Prérequis Fedora (Linux Desktop) : sudo dnf install -y clang gtk3-devel
+cd app/mobile
+flutter pub get
+dart format --output=none --set-exit-if-changed lib test
+flutter analyze --fatal-infos
+flutter test --reporter expanded
+flutter run -d linux
+```
+
+> **Build iOS (sans Mac au quotidien) & Android :** déclencher manuellement le workflow GitHub Actions **Actions $\to$ Build Slope Mobile (Manual)** (`.github/workflows/mobile-build.yml`) pour compiler `ios-unsigned`, `ios-testflight` ou `android-apk`. Voir [`app/mobile/README.md`](app/mobile/README.md).
+
+### 2. Lancer la PWA mobile (Interface style COROS + Web Bluetooth)
 
 ```bash
 PYTHONPATH=python/src python3 app/server.py --host 0.0.0.0 --port 8080
@@ -82,7 +98,7 @@ PYTHONPATH=python/src python3 app/server.py --host 0.0.0.0 --port 8080
 # iPhone (Wi-Fi)    : http://<IP-DE-TON-PC>:8080 (Bluefy pour BLE, Safari pour analyse)
 ```
 
-### 2. Compiler & flasher le XIAO ESP32C3 (PlatformIO)
+### 3. Compiler & flasher le XIAO ESP32C3 (PlatformIO)
 
 ```bash
 pio run -d firmware -e xiao_esp32c3 -t upload
@@ -90,10 +106,10 @@ pio device monitor -d firmware
 # Touches : [i] info  [s] start rec  [p] stop rec  [v] verify CRC-16  [e] erase
 ```
 
-### 3. Tests unitaires & outils CLI Python
+### 4. Tests unitaires & outils CLI Python
 
 ```bash
-# Suite complète des 8 tests unitaires (aucune dépendance hors NumPy)
+# Suite complète des tests unitaires (pipeline + géométrie 3D + dual-boot)
 PYTHONPATH=python/src python3 -m unittest discover -s python/tests -v
 
 # Analyser une trace montre COROS / Garmin (.fit ou .gpx)

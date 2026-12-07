@@ -45,39 +45,39 @@ La fixation détermine la qualité du signal :
 
 ### 2.3 Choix techniques consolidés
 
-| Composant | Choix MVP (V0/V1) | Choix V2 (PCB custom) |
-| :--- | :--- | :--- |
-| **MCU + Radio** | Seeed XIAO nRF52840 Sense | Nordic nRF52840 (ou nRF52833) |
-| **IMU 6 axes** | LSM6DS3 (intégré XIAO) | TDK ICM-42688-P ou Bosch BMI270 |
-| **Mémoire locale** | Flash QSPI 2 Mo intégrée (XIAO) | Flash SPI NOR 16 Mo (ex. W25Q128) |
-| **Batterie** | LiPo 350–500 mAh avec PCM | LiPo 350–400 mAh + PCM + thermistance NTC |
-| **Recharge** | USB-C (au chaud uniquement) | Pogo pins magnétiques 2 ou 4 contacts |
-| **Communication** | BLE 5 (1M / 2M PHY) | BLE 5 (2M PHY + Coded PHY en secours) |
-| **Boîtier** | Impression 3D (PETG/PA12 + patin TPU) | Injection PC/ABS + joint silicone IP67 |
-| **Écosystème Mobile** | App de log + Python hors-ligne | App iOS/Android + API Strava + HealthKit |
+| Composant | Prototype P1 immédiat | Cible V1 (Autonomie 4 j) | Cible V2 (PCB custom) |
+| :--- | :--- | :--- | :--- |
+| **MCU + Radio** | Seeed XIAO ESP32C3 | Seeed XIAO nRF52840 Sense | Nordic nRF52840 (ou nRF52833) |
+| **IMU 6 axes** | Module externe `GY-LSM6DS3` (I²C) | LSM6DS3TR-C (intégré XIAO) | TDK ICM-42688-P ou Bosch BMI270 |
+| **Mémoire locale** | Flash interne 4 Mo (LittleFS) | Flash QSPI 2 Mo intégrée (pages 256 o) | Flash SPI NOR 16 Mo (ex. W25Q128) |
+| **Batterie** | LiPo 350–500 mAh avec PCM | LiPo 350–500 mAh avec PCM | LiPo 350–400 mAh + PCM + thermistance NTC |
+| **Recharge** | USB-C (au chaud uniquement) | USB-C (au chaud uniquement) | Pogo pins magnétiques 2 ou 4 contacts |
+| **Communication** | BLE 5 (1M / 2M PHY) | BLE 5 (1M / 2M PHY) | BLE 5 (2M PHY + Coded PHY en secours) |
+| **Boîtier** | Impression 3D (PETG/PA12 + patin TPU) | Impression 3D (PETG/PA12 + patin TPU) | Injection PC/ABS + joint silicone IP67 |
+| **Écosystème Mobile** | PWA locale + Python hors-ligne | App native Flutter/Swift + audio + Strava | App iOS/Android + API Strava + HealthKit |
 
 ---
 
 ## 3. Architecture Hardware
 
 ### 3.1 Microcontrôleur et radio
-- **Famille Nordic nRF52 :** très faible consommation en BLE actif, excellente pile radio (SoftDevice / Zephyr), support natif du mode arrière-plan iOS.
-- **Exclusion des ESP32** pour le capteur final en raison de la surconsommation en streaming BLE continu.
+- **Prototype P1 (banc & premiers tests) :** **Seeed XIAO ESP32C3** + module `GY-LSM6DS3` pour itérer rapidement sur le DSP, le protocole BLE et `FlashDump` avec la même couche d'abstraction `hal_*`.
+- **Cible V1 / V2 (produit terrain) :** **Famille Nordic nRF52** (*Seeed XIAO nRF52840 Sense* en V1, nRF52840/nRF52833 sur PCB custom en V2) — très faible consommation en BLE actif, pile SoftDevice/Bluefruit fiable et support natif du mode arrière-plan iOS. **L'ESP32 reste exclu pour le capteur final** en raison de sa surconsommation en streaming BLE continu.
 
 ### 3.2 Capteurs et fréquences d'échantillonnage
 
 | Capteur / Composant | Rôle | Configuration recommandée |
 | :--- | :--- | :--- |
-| **IMU 6 axes** *(obligatoire)* | Orientation 3D, angle de carre, accélérations, vibrations | Accel $\pm 16\,g$, Gyro $\pm 2000\,^\circ/\text{s}$, **échantillonnage interne à $416\text{ Hz}$** ($3,3\text{ V}$) |
+| **IMU 6 axes** *(obligatoire)* | Orientation 3D, angle de carre, accélérations, vibrations | Accel $\pm 16\,g$, Gyro $\pm 2000\,^\circ/\text{s}$, **FIFO matériel @ $416\text{ Hz}$**, $BW \ge 200\text{ Hz}$ (`CTRL1_XL = 0x65` sur LSM6DS3 / `0x64` sur LSM6DS3TR-C) |
 | **Baromètre** *(recommandé V1/V2, `BMP390` ou `DPS310`)* | Dénivelé fin ($\approx 3\text{ cm}$), **auto-pause Flash sur télésiège**, hauteur de saut | $10\text{–}25\text{ Hz}$, même bus I²C $3,3\text{ V}$ que l'IMU, conso $< 0,05\text{ mA}$ |
 | **LED RGB ou bicolore** *(recommandée dès P1)* | Retour visuel avec gants (*Vert* = prêt, *Rouge* = REC, *Bleu* = BLE, *Orange* = batterie faible) | **Basse tension $3,3\text{ V}$** (même rail que le MCU/IMU : LED RGB cathode/anode commune + résistances série $150\text{–}330\,\Omega$ ou LED bicolore R/V $V_f \approx 2,0\text{–}3,1\text{ V}$ pilotée par GPIO $3,3\text{ V}$, flash court $< 0,2\text{ mA}$ moy.) |
 | **Thermistance NTC** *(V2)* | Sécurité de charge batterie | Coupure stricte sous $0\,^\circ\text{C}$ et au-dessus de $45\,^\circ\text{C}$ |
 | ~~Magnétomètre~~ | **Exclu** : trop perturbé par les boucles métalliques et fixations | — |
 | ~~GPS embarqué~~ | **Exclu** : conso trop élevée ($25\text{–}45\text{ mA}$), mauvaise réception sous le pantalon ; le GPS vient de la montre (COROS/Garmin/Apple Watch) ou du smartphone | — |
 
-**Note critique sur la fréquence ($416\text{ Hz}$) :** pour analyser les vibrations de piste dans la bande $50\text{–}200\text{ Hz}$ (distinction carving vs dérapage) sans repliement spectral (théorème de Nyquist), l'IMU doit tourner à **au moins $416\text{ Hz}$**. Le firmware peut ensuite :
-1. Décimer à **$104\text{ Hz}$** pour le flux d'orientation transmis en BLE ;
-2. Calculer sur le MCU l'énergie vibratoire (RMS passe-bande $50\text{–}200\text{ Hz}$) sur des fenêtres de $100\text{ ms}$ et l'envoyer comme une métrique légère.
+**Note critique sur la fréquence ($416\text{ Hz}$) :** pour analyser les vibrations de piste dans la bande $50\text{–}190\text{ Hz}$ (distinction carving vs dérapage) sans repliement spectral (Nyquist $208\text{ Hz}$), l'IMU doit tourner à **au moins $416\text{ Hz}$** avec une bande passante analogique/LPF1 $\ge 200\text{ Hz}$. Le firmware :
+1. Décime à **$104\text{ Hz}$** (passe-bas Butterworth $30\text{ Hz}$) pour le flux d'orientation transmis en BLE ;
+2. Calcule sur le MCU l'énergie vibratoire (RMS passe-bande $50\text{–}190\text{ Hz}$ sur fenêtre glissante de $\approx 96\text{ ms}$) et l'inclut dans chaque échantillon.
 
 ### 3.3 Énergie, froid et autonomie réaliste
 - **Batterie :** LiPo $350\text{ mAh}$ minimum.
@@ -85,9 +85,10 @@ La fixation détermine la qualité du signal :
 - **Impact du froid :** à $-10\,^\circ\text{C}$, la capacité utile chute d'environ $40\,\%$ ($\approx 210\text{ mAh}$ exploitables), offrant **22 à 28 heures d'autonomie réelle** (soit 4 journées complètes de ski).
 - **Gestion d'énergie :** réveil sur interruption mouvement de l'IMU (*Wake-on-Motion*), mise en veille profonde après 3 minutes d'immobilité.
 
-### 3.4 Mémoire embarquée (Tampon anti-coupure)
+### 3.4 Mémoire embarquée (Tampon anti-coupure & Auto-pause)
 - Indispensable dès le MVP : le corps humain absorbe le signal $2,4\text{ GHz}$ (surtout si le téléphone est dans la poche arrière ou un sac à dos).
-- À $104\text{ Hz}$ (12 octets/échantillon = $1,25\text{ ko/s}$), les **2 Mo** de la XIAO stockent **~26 minutes** de ski brut, et une flash de **16 Mo** (V2) stocke **plus de 3,5 heures**. Les paquets manqués en temps réel sont re-synchronisés automatiquement dès le retour de la liaison BLE.
+- À $104\text{ Hz}$ ($16$ échantillons par page de $256\text{ o}$ $\Rightarrow 6,5\text{ pages/s} \approx 1,66\text{ ko/s}$), les **2 Mo** QSPI de la XIAO stockent **~21 minutes** de ski brut continu, et une flash de **16 Mo** (V2) stocke **~2 h 50 min** de descente pure.
+- **Auto-pause embarquée (obligatoire dès P1/V1) :** le firmware suspend l'écriture Flash après $5\text{ s}$ d'immobilité (files d'attente, télésiège calme — complété par le baromètre en V1/V2) afin de réserver la mémoire aux phases de descente réelle. Les paquets manqués en temps réel sont re-synchronisés automatiquement dès le retour de la liaison BLE.
 
 ---
 
@@ -157,13 +158,20 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
   - En traversée perpendiculaire à la pente, la pente s'ajoute ou se retranche au **roulis (roll)**.
 - **Formule exacte :** on calcule le vecteur normal à la surface de la piste $\vec{n}_{\text{piste}}$ (à partir du gradient d'altitude GPS/baro et du cap de la trajectoire) et on projette l'axe vertical de la boot $\vec{Z}_{\text{boot}}$ dans le plan normal à la direction d'avancement du ski. L'angle de carre $\theta_{\text{carre}}$ est l'angle entre $\vec{Z}_{\text{boot}}$ et $\vec{n}_{\text{piste}}$ dans ce plan transversal.
 
-### 6.5 Métriques par virage et Score Slope
+### 6.5 Métriques par virage, Parité Carv 2 & Score Slope
 - **Segmentation :** passages par zéro de $\theta_{\text{carre}}$ avec hystérésis ($\pm 5^\circ$) et durée minimale ($> 0,35\text{ s}$). Découpage en *Initiation*, *Apex*, *Finition*.
-- **Indicateurs clés :**
-  - **Angle de carre maximal** à l'apex ($^\circ$) et **vitesse de prise de carre** ($^\circ/\text{s}$).
-  - **Indice de Carving (pureté) :** ratio énergie haute fréquence ($50\text{–}200\text{ Hz}$) / force centrifuge. Un virage coupé génère peu de vibrations transversales à forte charge ; un virage dérapé génère un bruit vibratoire élevé.
-  - **Symétrie G/D :** comparaison des angles max et des durées entre virages gauche et droite.
-  - **Fluidité / Rythme :** régularité des durées de transition et accélération verticale d'allègement.
+- **Indicateurs 1 capteur (disponibles P2) :**
+  - **Angle de carre maximal** à l'apex ($^\circ$) et **prise de carre précoce (*Early Edging*)** : fraction du virage à $50\,\%$ de $\theta_{\max}$ et vitesse $d\theta/dt$ dans le premier tiers ($^\circ/\text{s}$).
+  - **Indice de Carving (pureté) :** ratio énergie haute fréquence ($50\text{–}190\text{ Hz}$) / force centrifuge. Avantage compétitif clé sur Carv grâce à l'échantillonnage à $416\text{ Hz}$.
+  - **Équilibre avant/arrière (*Fore/Aft*) :** tangage de la tige relatif au *forward lean* statique et accélération longitudinale en initiation.
+  - **Transition / Allègement :** minimum de $\|\vec{a}\|$ ($< 0,8\,g$) et temps de bascule entre $+5^\circ$ et $-5^\circ$.
+  - **Forme & rayon de virage (*Turn Shape*) :** rayon instantané $R \approx v_{\text{GPS}} / \omega_{\text{lacet,monde}}$ et régularité du « C ».
+  - **Symétrie G/D** et **Fluidité / Rythme** (régularité des durées de transition).
+- **Indicateurs 2 capteurs — Parité Carv 2 (P3) :**
+  - **Similarité des carres (*Edge Similarity*) :** corrélation et écart RMS entre $\theta_L(t)$ et $\theta_R(t)$ + ratio $\theta_{\text{int}} / \theta_{\text{ext}}$ à l'apex.
+  - **Skis parallèles / A-frame / Chasse-neige (*Parallel Turn*) :** différence de lacet relatif L/R intégrée sur la durée du virage (dérive gyro négligeable sur $1\text{–}2\text{ s}$) et signe de $\theta_{\text{int}} - \theta_{\text{ext}}$.
+  - **Appui ski extérieur (*Outside Ski Balance*) :** rapport des charges normales $\|\vec{a}\|_{\text{ext}} / \|\vec{a}\|_{\text{int}}$ autour de l'apex (proxy physique de la pression plantaire, calibrable terrain).
+  - **Classification terrain / neige :** spectre $50\text{–}190\text{ Hz}$ + kurtosis verticale (damée, glace, bosses, poudreuse) pour contextualiser le Score Slope.
 
 ---
 
@@ -175,28 +183,29 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 | :--- | :--- | :--- |
 | Détection des virages | Vidéo synchronisée (comptage manuel) | Précision et rappel $> 95\,\%$ |
 | Synchro G/D | Choc simultané des deux boots avant la descente | Décalage $< 5\text{ ms}$ |
-| Signature Carving vs Dérapage | Descente test alternant virages coupés et dérapés filmés | Séparation nette des distributions RMS $50\text{–}200\text{ Hz}$ |
+| Signature Carving vs Dérapage | Descente test alternant virages coupés et dérapés filmés | Séparation nette des distributions RMS $50\text{–}190\text{ Hz}$ |
 | Autonomie & Froid | Test en chambre froide / congélateur à $-15\,^\circ\text{C}$ | $> 20\text{ h}$ continues sans coupure |
 
-### 7.2 Planning par phases
+### 7.2 Planning par phases & Avancement
 
-| Phase | Durée | Objectifs et livrables |
+| Phase | Statut | Objectifs et livrables |
 | :--- | :--- | :--- |
-| **P1 – Prototype & Log Terrain** | 2–3 semaines | XIAO nRF52840 Sense à $416\text{ Hz}$, log local sur flash 2 Mo + BLE, fixation rigide sur boot. Collecte des premières descentes couplées au GPS d'une montre/iPhone + vidéo. |
-| **P2 – Algorithmes Python** | 3–4 semaines | Scripts d'import (IMU + `.fit`/`.gpx`), auto-alignement PCA, calcul géométrique de l'angle de carre sur pente, validation du détecteur de carving. |
-| **P3 – Dual-Sensor & App iOS** | 4–6 semaines | 2ᵉ capteur, synchronisation d'horloge continue, app iOS (Swift ou Flutter) avec mode arrière-plan (`bluetooth-central` + `location`). |
-| **P4 – Audio, HealthKit & Strava** | 3–4 semaines | Coaching vocal en direct dans les écouteurs, import Apple Santé, génération de fichiers `.fit` et upload automatique vers Strava. |
-| **P5 – PCB Custom (V2)** | 6–8 semaines | Routage KiCad (nRF52840 + ICM-42688-P + Flash 16 Mo + NTC + Pogo pins), assemblage petite série. |
-| **P6 – Boîtier IP67 & ML** | Continu | Boîtier étanche avec évent Gore, étiquetage vidéo des virages, entraînement d'un modèle léger (CNN 1D) de classification technique. |
+| **P1 – Prototype & Log Terrain** | 🟡 En cours | Firmware FIFO $416\text{ Hz}$ + DSP + FlashDump + auto-pause prêts (ESP32C3 & nRF52840). **Reste :** CAO clip 3D (`hardware/cad/`), Wake-on-Motion/deep sleep, premières descentes réelles filmées. |
+| **P2 – Algorithmes Python** | 🟡 Cœur prêt | Import `.slp`/`.fit`/`.gpx`, PCA, Mahony centripète, carre 3D, virages, sauts, chutes, coach & PWA codés (11 tests synthétiques OK). **Reste :** calibration de `carving_gamma` & du Score sur runs réels + fixtures terrain. |
+| **P3 – Dual-Sensor & App Native** | 🟡 En cours | App native **Flutter** (`app/mobile/`, 13 tests, BLE 5 dual-sensor, GPS arrière-plan, moteur 3D `Isolate`, `.fit`/`.gpx`/`.slp` + CI manuelle GitHub Actions) et métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) codés. **Reste :** 2ᵉ capteur matériel (XIAO nRF52840 Sense), signature iOS TestFlight sur Mac et validation terrain. |
+| **P4 – Coaching Audio, HealthKit & Strava** | ⬜ À faire | Feedback vocal temps réel dans les écouteurs (choix d'un *focus* + anti-répétition), parcours d'exercices, import Apple Santé / Health Connect, export `.fit` (champs dev) et upload OAuth Strava. |
+| **P5 – PCB Custom (V2)** | ⬜ À faire | Routage KiCad (`nRF52840` + `ICM-42688-P` + Flash $16\text{ Mo}$ + baromètre + NTC coupure $0\text{–}45\,^\circ\text{C}$ + Pogo pins), DFU OTA BLE. |
+| **P6 – Boîtier IP67 & ML** | ⬜ Continu | Boîtier étanche avec évent Gore, jeu de données vidéo étiqueté, modèle léger (CNN 1D) de classification technique et type de neige. |
 
 ---
 
-## 8. Prochaines actions immédiates (Semaine 1)
+## 8. Prochaines actions immédiates
 
-1. **Matériel :** commander 2 cartes *Seeed XIAO nRF52840 Sense*, 2 batteries LiPo $350\text{–}400\text{ mAh}$ avec circuit de protection (PCM) et un interrupteur miniature.
-2. **Firmware P1 :** développer sous PlatformIO / Zephyr un firmware minimaliste qui échantillonne l'IMU à $416\text{ Hz}$, écrit en continu dans la flash QSPI de 2 Mo (avec bouton/secousse de début et fin de run) et diffuse un flux décimé à $104\text{ Hz}$ en BLE.
-3. **Mécanique P1 :** modéliser et imprimer en 3D (PETG + patin TPU) un support rigide venant se bloquer sur la boucle/collier de ta chaussure de ski.
-4. **Premier test terrain :** enregistrer 3 descentes filmées (une en virages dérapés, une en carving moyen, une en carving engagé) en parallèle d'un enregistrement GPS sur iPhone ou montre.
+1. **Mécanique P1 (`hardware/cad/`) :** modéliser et imprimer en 3D (PETG + patin TPU) un clip rigide venant se bloquer sur la boucle/collier de la chaussure de ski.
+2. **Validation banc & neige :** vérifier au banc la bande $50\text{–}190\text{ Hz}$ du FIFO (v0.3.0), puis enregistrer 3 descentes filmées (dérapé, carving moyen, carving engagé) selon [`docs/validation-protocol.md`](validation-protocol.md) avec trace montre `.fit`.
+3. **Calibration terrain P2 :** créer des fixtures réelles anonymisées dans `python/tests/fixtures/`, calibrer `carving_gamma` et les pondérations du Score Slope sur données réelles.
+4. **Dual-Sensor P3 :** assembler le 2ᵉ capteur (sur **XIAO nRF52840 Sense**) et valider la synchro $< 5\text{ ms}$ sur neige.
+5. **Déploiement iOS P3/P4 :** configurer la signature Apple / TestFlight dans `.github/workflows/mobile-build.yml`, valider le BLE arrière-plan sur iPhone puis ajouter le coaching vocal temps réel (`flutter_tts` + ducking) et HealthKit.
 
 ---
 

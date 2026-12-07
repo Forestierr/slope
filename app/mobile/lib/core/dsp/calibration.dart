@@ -1,0 +1,377 @@
+import 'dart:math' as math;
+
+import 'package:slope_mobile/core/math/vec3.dart';
+import 'package:slope_mobile/core/protocol/slope_protocol.dart';
+
+/// Result of automatic sensor-to-boot calibration R_{B <- S} and initial gyro bias.
+class BootCalibration {
+  const BootCalibration({
+    required this.rBootFromSensor,
+    required this.gyroBiasRads,
+    required this.staticSamples,
+    required this.pcaExplainedRatio,
+  });
+
+  final Mat3 rBootFromSensor;
+  final Vec3 gyroBiasRads;
+  final int staticSamples;
+  final double pcaExplainedRatio;
+}
+
+/// Identifies quasi-static instants (skier stopped at top of run).
+List<bool> findStaticMask(
+  List<Vec3> accelMps2,
+  List<Vec3> gyroRads, {
+  double maxGyroNormRads = 0.08,
+  double maxAccelDevMps2 = 0.45,
+}) {
+  final n = accelMps2.length;
+  return List<bool>.generate(
+    n,
+    (i) =>
+        gyroRads[i].norm < maxGyroNormRads &&
+        (accelMps2[i].norm - SlopeProtocol.gravityMps2).abs() < maxAccelDevMps2,
+  );
+}
+
+/// Automatically calibrates `R_{B <- S}` without alignment constraints on the boot clip:
+/// 1. Vertical axis `Z_B` and gyro bias from static samples.
+/// 2. Longitudinal axis `+/- X_B` via PCA on angular velocity orthogonal to `Z_B`.
+/// 3. 180° sign disambiguation via the banked-turn kinematic invariant (`omega_Y < 0`).
+BootCalibration calibrateSensorToBoot(
+  List<Vec3> accelSMps2,
+  List<Vec3> gyroSRads, {
+  double minTurnRateRads = 0.35,
+}) {
+  final n = accelSMps2.length;
+  if (n == 0) {
+    return const BootCalibration(
+      rBootFromSensor: Mat3.identity,
+      gyroBiasRads: Vec3.zero,
+      staticSamples: 0,
+      pcaExplainedRatio: 1.0,
+    );
+  }
+
+  final staticMask = findStaticMask(accelSMps2, gyroSRads);
+  final staticIndices = <int>[
+    for (var i = 0; i < n; i++)
+      if (staticMask[i]) i,
+  ];
+
+  final List<int> calIndices;
+  if (staticIndices.length >= 10) {
+    calIndices = staticIndices;
+  } else {
+    final ordered = List<int>.generate(n, (i) => i)
+      ..sort((a, b) => gyroSRads[a].norm.compareTo(gyroSRads[b].norm));
+    final take = math.min(n, math.max(10, n ~/ 20));
+    calIndices = ordered.sublist(0, take);
+  }
+
+  var gyroBias = Vec3.zero;
+  var meanAcc = Vec3.zero;
+  for (final idx in calIndices) {
+    gyroBias += gyroSRads[idx];
+    meanAcc += accelSMps2[idx];
+  }
+  gyroBias = gyroBias / calIndices.length.toDouble();
+  meanAcc = meanAcc / calIndices.length.toDouble();
+
+  // 1. Vertical unit vector Z_B expressed in sensor frame R_S.
+  final zBInS = meanAcc.norm > 1e-6 ? meanAcc.normalized() : Vec3.unitZ;
+
+  // 2. Angular velocity projected orthogonally to Z_B.
+  final omegaCorr = List<Vec3>.generate(n, (i) => gyroSRads[i] - gyroBias);
+  final omegaZ = List<double>.generate(n, (i) => omegaCorr[i].dot(zBInS));
+  final omegaPerp = List<Vec3>.generate(
+    n,
+    (i) => omegaCorr[i] - zBInS * omegaZ[i],
+  );
+  final perpNorm = List<double>.generate(n, (i) => omegaPerp[i].norm);
+
+  var activeIndices = <int>[
+    for (var i = 0; i < n; i++)
+      if (perpNorm[i] >= minTurnRateRads) i,
+  ];
+  if (activeIndices.length < 20) {
+    final thresh = percentile(perpNorm, 60.0);
+    activeIndices = <int>[
+      for (var i = 0; i < n; i++)
+        if (perpNorm[i] >= thresh) i,
+    ];
+  }
+  if (activeIndices.isEmpty) {
+    activeIndices = List<int>.generate(n, (i) => i);
+  }
+
+  var c00 = 0.0;
+  var c01 = 0.0;
+  var c02 = 0.0;
+  var c11 = 0.0;
+  var c12 = 0.0;
+  var c22 = 0.0;
+  for (final idx in activeIndices) {
+    final w = omegaPerp[idx];
+    c00 += w.x * w.x;
+    c01 += w.x * w.y;
+    c02 += w.x * w.z;
+    c11 += w.y * w.y;
+    c12 += w.y * w.z;
+    c22 += w.z * w.z;
+  }
+  final invCount = 1.0 / math.max(1, activeIndices.length);
+  final cov = Mat3(
+    c00 * invCount,
+    c01 * invCount,
+    c02 * invCount,
+    c01 * invCount,
+    c11 * invCount,
+    c12 * invCount,
+    c02 * invCount,
+    c12 * invCount,
+    c22 * invCount,
+  );
+
+  final eig = symmetricEigen3x3(cov);
+  var xCand = eig.vectors[0] - zBInS * eig.vectors[0].dot(zBInS);
+  if (xCand.norm < 1e-6) {
+    // Fallback orthogonal vector if signal is completely static.
+    final ref = zBInS.x.abs() < 0.9 ? Vec3.unitX : Vec3.unitY;
+    xCand = ref - zBInS * ref.dot(zBInS);
+  }
+  xCand = xCand.normalized();
+  var yCand = zBInS.cross(xCand).normalized();
+
+  final denom = eig.values[0] + eig.values[1];
+  final pcaRatio = denom > 1e-12 ? eig.values[0] / denom : 1.0;
+
+  // 3. 180° disambiguation via banked-turn invariant:
+  // When +X points forward, mean(omega_Y) < 0 during banked turns.
+  final absOmegaZ = [for (final wz in omegaZ) wz.abs()];
+  final turnThresh = percentile(absOmegaZ, 65.0);
+  var sumOmegaY = 0.0;
+  var turnCount = 0;
+  for (var i = 0; i < n; i++) {
+    if (absOmegaZ[i] >= turnThresh) {
+      sumOmegaY += omegaCorr[i].dot(yCand);
+      turnCount++;
+    }
+  }
+  if (turnCount > 0 && (sumOmegaY / turnCount) > 0.0) {
+    xCand = -xCand;
+    yCand = -yCand;
+  }
+
+  return BootCalibration(
+    rBootFromSensor: Mat3.fromRows(xCand, yCand, zBInS),
+    gyroBiasRads: gyroBias,
+    staticSamples: calIndices.length,
+    pcaExplainedRatio: pcaRatio,
+  );
+}
+
+/// Applies [cal] to express accelerations and bias-free angular rates in boot frame R_B.
+(List<Vec3> accelB, List<Vec3> gyroB) applyBootCalibration(
+  List<Vec3> accelSMps2,
+  List<Vec3> gyroSRads,
+  BootCalibration cal,
+) {
+  final n = accelSMps2.length;
+  final accelB = List<Vec3>.generate(
+    n,
+    (i) => cal.rBootFromSensor.mulVec(accelSMps2[i]),
+  );
+  final gyroB = List<Vec3>.generate(
+    n,
+    (i) => cal.rBootFromSensor.mulVec(gyroSRads[i] - cal.gyroBiasRads),
+  );
+  return (accelB, gyroB);
+}
+
+/// Linear clock drift synchronizer `t_phone = alpha * t_sensor + beta`
+/// for BLE NTP-like `Sync` ping-pong exchanges (target < 5 ms alignment).
+class ClockSynchronizer {
+  ClockSynchronizer({this.maxRttS = 0.060});
+
+  final double maxRttS;
+  final List<double> _tSensor = <double>[];
+  final List<double> _tPhoneMid = <double>[];
+  double? _lastRttMs;
+
+  int get exchangeCount => _tSensor.length;
+  double? get lastRttMs => _lastRttMs;
+
+  /// Records a ping-pong exchange if its RTT is within `[0, maxRttS]`.
+  bool addExchange(double t1PhoneS, double t2SensorS, double t3PhoneS) {
+    final rtt = t3PhoneS - t1PhoneS;
+    if (rtt < 0.0 || rtt > maxRttS) {
+      return false;
+    }
+    _lastRttMs = rtt * 1000.0;
+    _tSensor.add(t2SensorS);
+    _tPhoneMid.add(0.5 * (t1PhoneS + t3PhoneS));
+    return true;
+  }
+
+  /// Maps a single sensor timestamp (seconds) to phone clock time (seconds).
+  double mapSingle(double tSensorS) => mapSensorToPhone([tSensorS]).first;
+
+  /// Maps sensor timestamps (seconds) into phone clock time (seconds).
+  List<double> mapSensorToPhone(List<double> tSensorS) {
+    if (_tSensor.isEmpty) {
+      return List<double>.from(tSensorS);
+    }
+    if (_tSensor.length == 1) {
+      final offset = _tPhoneMid.first - _tSensor.first;
+      return [for (final t in tSensorS) t + offset];
+    }
+
+    final ts0 = _tSensor.first;
+    final tp0 = _tPhoneMid.first;
+    var num = 0.0;
+    var denom = 0.0;
+    for (var i = 0; i < _tSensor.length; i++) {
+      final ds = _tSensor[i] - ts0;
+      final dp = _tPhoneMid[i] - tp0;
+      num += ds * dp;
+      denom += ds * ds;
+    }
+
+    if (denom < 1e-9) {
+      var sumOff = 0.0;
+      for (var i = 0; i < _tSensor.length; i++) {
+        sumOff += _tPhoneMid[i] - _tSensor[i];
+      }
+      final meanOff = sumOff / _tSensor.length;
+      return [for (final t in tSensorS) t + meanOff];
+    }
+
+    final alpha = num / denom;
+    var sumBeta = 0.0;
+    for (var i = 0; i < _tSensor.length; i++) {
+      sumBeta += (_tPhoneMid[i] - tp0) - alpha * (_tSensor[i] - ts0);
+    }
+    final beta = sumBeta / _tSensor.length;
+
+    return [for (final t in tSensorS) tp0 + alpha * (t - ts0) + beta];
+  }
+}
+
+/// Detects impulsive sync impacts (boot/pole taps >= [thresholdG]) for < 5 ms alignment.
+List<double> detectSyncImpacts(
+  List<double> tS,
+  List<Vec3> accelMps2, {
+  double thresholdG = 5.0,
+  double minGapS = 0.18,
+}) {
+  final n = tS.length;
+  final accG = List<double>.generate(
+    n,
+    (i) => accelMps2[i].norm / SlopeProtocol.gravityMps2,
+  );
+  final above = <int>[
+    for (var i = 0; i < n; i++)
+      if (accG[i] >= thresholdG) i,
+  ];
+  if (above.isEmpty) {
+    return const [];
+  }
+
+  final impacts = <double>[];
+  var i = 0;
+  while (i < above.length) {
+    var j = i;
+    while (
+        j + 1 < above.length && (tS[above[j + 1]] - tS[above[j]]) <= minGapS) {
+      j++;
+    }
+    var peakIdx = above[i];
+    for (var k = i + 1; k <= j; k++) {
+      if (accG[above[k]] > accG[peakIdx]) {
+        peakIdx = above[k];
+      }
+    }
+    impacts.add(tS[peakIdx]);
+    i = j + 1;
+  }
+  return impacts;
+}
+
+/// Estimates `offsetS` such that `t_gps ≈ t_imu + offsetS` via local Pearson cross-correlation.
+(double offsetS, double correlationScore) alignImuToGpsByActivity(
+  List<double> tImuS,
+  List<Vec3> gyroImuRads,
+  List<double> tGpsS,
+  List<Vec3> velGpsEnuMps, {
+  double gridDtS = 1.0,
+}) {
+  if (tImuS.length < 10 || tGpsS.length < 10) {
+    return (0.0, 0.0);
+  }
+
+  final tImuRel = [for (final t in tImuS) t - tImuS.first];
+  final nImu = math.max(2, (tImuRel.last / gridDtS).floor() + 1);
+  final tImuGrid = List<double>.generate(nImu, (i) => i * gridDtS);
+  final gyroActRaw = [
+    for (final g in gyroImuRads) (g.norm / 0.8).clamp(0.0, 1.5),
+  ];
+  final aRaw = linearInterp(tImuGrid, tImuRel, gyroActRaw);
+
+  final tGpsRel = [for (final t in tGpsS) t - tGpsS.first];
+  final nGps = math.max(2, (tGpsRel.last / gridDtS).floor() + 1);
+  final tGpsGrid = List<double>.generate(nGps, (i) => i * gridDtS);
+  final gpsActRaw = [
+    for (final v in velGpsEnuMps)
+      (math.sqrt(v.x * v.x + v.y * v.y) / 8.0).clamp(0.0, 1.5),
+  ];
+  final bRaw = linearInterp(tGpsGrid, tGpsRel, gpsActRaw);
+
+  var bestScore = -2.0;
+  var bestLag = 0;
+  final minOverlap = math.max(5, (0.5 * aRaw.length).floor());
+
+  for (var lag = -(aRaw.length - minOverlap);
+      lag <= bRaw.length - minOverlap;
+      lag++) {
+    final startB = math.max(0, lag);
+    final endB = math.min(bRaw.length, lag + aRaw.length);
+    final overlap = endB - startB;
+    if (overlap < minOverlap) {
+      continue;
+    }
+    final startA = startB - lag;
+
+    var meanA = 0.0;
+    var meanB = 0.0;
+    for (var k = 0; k < overlap; k++) {
+      meanA += aRaw[startA + k];
+      meanB += bRaw[startB + k];
+    }
+    meanA /= overlap;
+    meanB /= overlap;
+
+    var dot = 0.0;
+    var normA2 = 0.0;
+    var normB2 = 0.0;
+    for (var k = 0; k < overlap; k++) {
+      final da = aRaw[startA + k] - meanA;
+      final db = bRaw[startB + k] - meanB;
+      dot += da * db;
+      normA2 += da * da;
+      normB2 += db * db;
+    }
+    final denom = math.sqrt(normA2 * normB2);
+    if (denom < 1e-6) {
+      continue;
+    }
+    final score = dot / denom;
+    if (score > bestScore) {
+      bestScore = score;
+      bestLag = lag;
+    }
+  }
+
+  final offsetS = (tGpsS.first - tImuS.first) + bestLag * gridDtS;
+  return (offsetS, bestScore.clamp(-1.0, 1.0));
+}

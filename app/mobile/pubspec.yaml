@@ -1,0 +1,28 @@
+name: slope_mobile
+description: "Slope - Open-source 6-DoF ski boot telemetry & carving coach"
+publish_to: 'none'
+version: 0.4.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  cupertino_icons: ^1.0.8
+  file_picker: ^8.1.7
+  flutter:
+    sdk: flutter
+  flutter_blue_plus: ^1.35.3
+  geolocator: ^13.0.2
+  intl: ^0.20.2
+  material_ui: ^1.1.0
+  path_provider: ^2.1.5
+  share_plus: ^10.1.4
+  xml: ^6.5.0
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

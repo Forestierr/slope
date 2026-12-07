@@ -1,0 +1,640 @@
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:intl/intl.dart';
+import 'package:slope_mobile/core/dsp/calibration.dart';
+import 'package:slope_mobile/core/dsp/metrics.dart';
+import 'package:slope_mobile/core/dsp/simulator.dart';
+import 'package:slope_mobile/core/formats/gps_formats.dart';
+import 'package:slope_mobile/core/math/vec3.dart';
+import 'package:slope_mobile/core/protocol/slope_protocol.dart';
+
+/// Category of an analyzed Slope report (matches PWA `watch`, `imu`, `slp`).
+enum AnalysisKind { watch, imu, slp }
+
+/// Single cell rendered inside the COROS 3-column KPI grid.
+class KpiGridItem {
+  const KpiGridItem({
+    required this.value,
+    required this.label,
+    this.unit = '',
+    this.badgeText,
+    this.badgeTone,
+  });
+
+  final String value;
+  final String unit;
+  final String label;
+  final String? badgeText;
+  final String? badgeTone; // 'green' | 'amber' | 'red'
+}
+
+/// Series data for a COROS line chart.
+class ChartSeriesData {
+  const ChartSeriesData({
+    required this.title,
+    required this.statsLabel,
+    required this.xs,
+    required this.ys,
+    required this.xUnit,
+    required this.colorHex,
+    this.yMin,
+    this.yMax,
+  });
+
+  final String title;
+  final String statsLabel;
+  final List<double> xs;
+  final List<double> ys;
+  final String xUnit;
+  final int colorHex;
+  final double? yMin;
+  final double? yMax;
+}
+
+/// ENU map run polyline.
+class MapRunTrack {
+  const MapRunTrack({
+    required this.index,
+    required this.start,
+    required this.points,
+  });
+
+  final int index;
+  final (double, double) start;
+  final List<(double, double)> points;
+}
+
+/// Topographic ENU map payload (background lifts + neon yellow-green ski runs).
+class EnuMapData {
+  const EnuMapData({
+    required this.titlePill,
+    required this.altPill,
+    required this.background,
+    required this.runs,
+  });
+
+  final String titlePill;
+  final String altPill;
+  final List<(double, double)> background;
+  final List<MapRunTrack> runs;
+}
+
+/// Unified analysis payload displayed in the COROS Analysis tab.
+class AnalysisReport {
+  const AnalysisReport({
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    required this.heroValue,
+    required this.heroUnit,
+    required this.heroLabel,
+    required this.gridItems,
+    required this.chart1,
+    required this.chart2,
+    this.mapData,
+    this.coachTips = const [],
+    this.jumps = const [],
+    this.falls = const [],
+    this.turns = const [],
+    this.runs = const [],
+    this.stravaSummary,
+    this.sourceTrack,
+    this.sourceSlpBytes,
+  });
+
+  final AnalysisKind kind;
+  final String title;
+  final String subtitle;
+  final String heroValue;
+  final String heroUnit;
+  final String heroLabel;
+  final List<KpiGridItem> gridItems;
+  final ChartSeriesData chart1;
+  final ChartSeriesData chart2;
+  final EnuMapData? mapData;
+  final List<CoachTip> coachTips;
+  final List<JumpEvent> jumps;
+  final List<FallEvent> falls;
+  final List<TurnMetrics> turns;
+  final List<SkiRunSegment> runs;
+  final String? stravaSummary;
+  final GpsTrack? sourceTrack;
+  final Uint8List? sourceSlpBytes;
+}
+
+List<double> _downsample(List<double> values, {int maxPoints = 320}) {
+  final n = values.length;
+  if (n <= maxPoints) {
+    return [for (final v in values) v.isFinite ? v : 0.0];
+  }
+  final step = math.max(1, n ~/ maxPoints);
+  return <double>[
+    for (var i = 0; i < n; i += step) values[i].isFinite ? values[i] : 0.0,
+  ];
+}
+
+String formatDurationCompact(double seconds) {
+  final s = math.max(0, seconds.round());
+  final h = s ~/ 3600;
+  final m = (s % 3600) ~/ 60;
+  final r = s % 60;
+  final mm = m.toString().padLeft(2, '0');
+  final rr = r.toString().padLeft(2, '0');
+  return h > 0 ? '$h:$mm:$rr' : '$m:$rr';
+}
+
+/// High-level analysis engine executing DSP pipelines in background Dart Isolates.
+abstract final class AnalysisEngine {
+  static Future<AnalysisReport> runSimulation(String mode) =>
+      Isolate.run(() => buildSimulationReport(mode));
+
+  static Future<AnalysisReport> analyzeSlp(Uint8List rawBytes, String title) =>
+      Isolate.run(() => buildSlpReport(rawBytes, title));
+
+  static Future<AnalysisReport> analyzeWatchFile({
+    required Uint8List bytes,
+    required String filename,
+  }) =>
+      Isolate.run(() => buildWatchReportFromBytes(bytes, filename));
+
+  static Future<AnalysisReport> analyzeFused({
+    required Uint8List slpBytes,
+    required String slpName,
+    required Uint8List watchBytes,
+    required String watchName,
+  }) =>
+      Isolate.run(
+        () => buildFusedReport(
+          slpBytes: slpBytes,
+          slpName: slpName,
+          watchBytes: watchBytes,
+          watchName: watchName,
+        ),
+      );
+
+  static Future<AnalysisReport> analyzeDualSlp({
+    required Uint8List rightBytes,
+    required String rightName,
+    required Uint8List leftBytes,
+    Uint8List? watchBytes,
+    String? watchName,
+  }) =>
+      Isolate.run(
+        () => buildDualSlpReport(
+          rightBytes: rightBytes,
+          rightName: rightName,
+          leftBytes: leftBytes,
+          watchBytes: watchBytes,
+          watchName: watchName,
+        ),
+      );
+
+  static AnalysisReport buildSimulationReport(String mode) {
+    final safeMode =
+        (mode == 'carving' || mode == 'skidding' || mode == 'mixed')
+            ? mode
+            : 'mixed';
+    final sim = simulateSkiRun(mode: safeMode);
+    final out = runOfflinePipeline(sim.imu104, sim.gps1Hz);
+    final vGps = [
+      for (final v in sim.gps1Hz.velEnuMps) math.sqrt(v.x * v.x + v.y * v.y),
+    ];
+    final speed104 = linearInterp(sim.imu104.tS, sim.gps1Hz.tS, vGps);
+
+    return _buildImuReport(
+      title: 'Simulation 3D · ${safeMode.toUpperCase()}',
+      subtitle: 'Piste 22° · Auto-calibration PCA · 104 Hz',
+      imu: sim.imu104,
+      out: out,
+      speed104: speed104,
+      meanSlopeDeg: 22.0,
+      sourceTrack: sim.gps1Hz,
+      sourceSlpBytes: encodeSlpBlocks(sim.imu104),
+    );
+  }
+
+  static AnalysisReport buildSlpReport(
+    Uint8List rawBytes,
+    String title, {
+    DualSessionSummary? dual,
+  }) {
+    final stream = decodeSlpBytes(rawBytes);
+    final t0 = stream.tS.isNotEmpty ? stream.tS.first : 0.0;
+    final tRel = [for (final t in stream.tS) t - t0];
+    final vibMg = [
+      for (final v in stream.vibRmsMps2) v / SlopeProtocol.gravityMps2 * 1000.0,
+    ];
+    final loadG = [
+      for (final a in stream.accelMps2) a.norm / SlopeProtocol.gravityMps2,
+    ];
+    final gyroRollDps = [for (final g in stream.gyroRads) radToDeg(g.x)];
+
+    final carveCount = vibMg.where((v) => v < 120.0).length;
+    final carvePct =
+        vibMg.isEmpty ? 0 : (carveCount * 100.0 / vibMg.length).round();
+    final vibMin = vibMg.isEmpty ? 0 : vibMg.reduce(math.min).round();
+    final vibMax = vibMg.isEmpty ? 0 : vibMg.reduce(math.max).round();
+    final maxLoad = loadG.isEmpty ? 0.0 : loadG.reduce(math.max);
+    final durS = tRel.isEmpty ? 0.0 : tRel.last;
+
+    final grid = <KpiGridItem>[
+      KpiGridItem(value: '${rawBytes.length ~/ 256}', label: 'Blocs Flash'),
+      KpiGridItem(value: '${stream.length}', label: 'Échantillons'),
+      KpiGridItem(value: '$carvePct', unit: '%', label: 'Zone Carving'),
+      KpiGridItem(value: '$vibMin', unit: 'mg', label: 'Vib min'),
+      KpiGridItem(value: '$vibMax', unit: 'mg', label: 'Vib max'),
+      KpiGridItem(
+        value: maxLoad.toStringAsFixed(2),
+        unit: 'g',
+        label: 'Charge max',
+      ),
+    ];
+
+    if (dual != null) {
+      grid.addAll([
+        KpiGridItem(
+          value: dual.meanEdgeSimilarityPct.toStringAsFixed(1),
+          unit: '%',
+          label: 'Similarité carres',
+        ),
+        KpiGridItem(
+          value: dual.meanParallelScorePct.toStringAsFixed(1),
+          unit: '%',
+          label: 'Parallélisme',
+        ),
+        KpiGridItem(
+          value: dual.meanOutsideBalancePct.toStringAsFixed(1),
+          unit: '%',
+          label: 'Appui ski ext.',
+        ),
+      ]);
+    }
+
+    return AnalysisReport(
+      kind: AnalysisKind.slp,
+      title: title,
+      subtitle:
+          '${stream.length} éch. @ 104 Hz · Côté ${stream.bootSide.code} · '
+          '${stream.isSimulated ? 'SIM' : 'LSM6DS3'}',
+      heroValue: durS.toStringAsFixed(1),
+      heroUnit: 's',
+      heroLabel: 'Durée enregistrée (.slp CRC-16 OK)',
+      gridItems: grid,
+      chart1: ChartSeriesData(
+        title: 'Vibration Neige 50–190 Hz (mg)',
+        statsLabel: 'Min $vibMin · Max $vibMax',
+        xs: _downsample(tRel),
+        ys: _downsample(vibMg),
+        xUnit: 's',
+        colorHex: 0xFFFF9500,
+        yMin: 0,
+      ),
+      chart2: ChartSeriesData(
+        title: 'Vitesse de roulis Gyro X (°/s)',
+        statsLabel: 'Charge ${maxLoad.toStringAsFixed(2)} g',
+        xs: _downsample(tRel),
+        ys: _downsample(gyroRollDps),
+        xUnit: 's',
+        colorHex: 0xFF38BDF8,
+      ),
+      sourceSlpBytes: rawBytes,
+    );
+  }
+
+  static GpsTrack _parseWatchBytes(Uint8List bytes, String filename) {
+    final lower = filename.toLowerCase();
+    if (lower.endsWith('.fit')) {
+      return parseFitBytes(bytes);
+    }
+    if (lower.endsWith('.gpx')) {
+      return parseGpxString(String.fromCharCodes(bytes));
+    }
+    throw FormatException('Format montre non supporté ($filename).');
+  }
+
+  static AnalysisReport buildWatchReportFromBytes(
+    Uint8List bytes,
+    String filename,
+  ) {
+    final track = _parseWatchBytes(bytes, filename);
+    return buildWatchReport(track, filename);
+  }
+
+  static AnalysisReport buildWatchReport(GpsTrack trk, String displayName) {
+    final (runs, stats) = segmentWatchDay(trk);
+    final alt = trk.altM ?? [for (final p in trk.posEnuM) p.z];
+
+    final n = trk.length;
+    final vKmh = List<double>.filled(n, 0.0);
+    for (var i = 0; i < n; i++) {
+      if (trk.speedWatchMps != null && trk.speedWatchMps![i].isFinite) {
+        vKmh[i] = trk.speedWatchMps![i] * 3.6;
+      } else if (i > 0) {
+        final dt = trk.tS[i] - trk.tS[i - 1];
+        if (dt > 0 && dt <= 5.0) {
+          final dp = trk.posEnuM[i] - trk.posEnuM[i - 1];
+          vKmh[i] = math.sqrt(dp.x * dp.x + dp.y * dp.y) / dt * 3.6;
+        }
+      }
+    }
+
+    final hr = trk.hrBpm ?? List<double>.filled(n, 0.0);
+    final validHr = [
+      for (final h in hr)
+        if (h.isFinite && h > 30) h,
+    ];
+    final avgHr = validHr.isEmpty
+        ? 0
+        : (validHr.reduce((a, b) => a + b) / validHr.length).round();
+    final maxHr = validHr.isEmpty ? 0 : validHr.reduce(math.max).round();
+
+    final stepMap = math.max(1, n ~/ 550);
+    final mapBg = <(double, double)>[
+      for (var i = 0; i < n; i += stepMap) (trk.posEnuM[i].x, trk.posEnuM[i].y),
+    ];
+    final mapRuns = <MapRunTrack>[];
+    for (final r in runs) {
+      final len = r.iEnd - r.iStart + 1;
+      final st = math.max(1, len ~/ 90);
+      final pts = <(double, double)>[
+        for (var i = r.iStart; i <= r.iEnd; i += st)
+          (trk.posEnuM[i].x, trk.posEnuM[i].y),
+      ];
+      mapRuns.add(
+        MapRunTrack(
+          index: r.runIndex,
+          start: (trk.posEnuM[r.iStart].x, trk.posEnuM[r.iStart].y),
+          points: pts,
+        ),
+      );
+    }
+
+    final skiVAvg = runs.isEmpty
+        ? 0.0
+        : runs.fold<double>(0, (s, r) => s + r.avgSpeedKmh) / runs.length;
+    final skiVMax = runs.isEmpty
+        ? 0.0
+        : runs.fold<double>(0, (m, r) => math.max(m, r.maxSpeedKmh));
+    final meanSlope = runs.isEmpty
+        ? 0.0
+        : runs.fold<double>(0, (s, r) => s + r.meanSlopeDeg) / runs.length;
+    final altMin = alt.reduce(math.min).round();
+    final altMax = alt.reduce(math.max).round();
+
+    final startDt = DateTime.fromMillisecondsSinceEpoch(
+      (trk.startUnixS * 1000).round(),
+      isUtc: true,
+    );
+    final dateStr = DateFormat('dd MMM yyyy · HH:mm').format(startDt);
+
+    return AnalysisReport(
+      kind: AnalysisKind.watch,
+      title: displayName,
+      subtitle: dateStr,
+      heroValue: stats.totalSkiDistKm.toStringAsFixed(2),
+      heroUnit: 'km',
+      heroLabel: 'Distance de descente',
+      mapData: EnuMapData(
+        titlePill: '${runs.length} descentes détectées',
+        altPill: '$altMin m → $altMax m',
+        background: mapBg,
+        runs: mapRuns,
+      ),
+      gridItems: [
+        KpiGridItem(value: '${runs.length}', label: 'Descentes'),
+        KpiGridItem(
+          value: formatDurationCompact(stats.skiTimeS),
+          label: 'Temps descente',
+        ),
+        KpiGridItem(
+          value: skiVAvg.toStringAsFixed(1),
+          unit: 'km/h',
+          label: 'Vitesse moy',
+        ),
+        KpiGridItem(
+          value: skiVMax.toStringAsFixed(1),
+          unit: 'km/h',
+          label: 'Vitesse Max',
+        ),
+        KpiGridItem(
+          value: meanSlope.toStringAsFixed(1),
+          unit: '°',
+          label: 'Pente moy',
+        ),
+        KpiGridItem(
+          value: '${stats.totalDropM.round()}',
+          unit: 'm',
+          label: 'D-',
+        ),
+        KpiGridItem(value: '$avgHr', unit: 'bpm', label: 'FC moy'),
+        KpiGridItem(value: '$maxHr', unit: 'bpm', label: 'FC Max'),
+        KpiGridItem(
+          value: formatDurationCompact(stats.liftTimeS),
+          label: 'Remontées',
+        ),
+      ],
+      chart1: ChartSeriesData(
+        title: 'Vitesse (km/h)',
+        statsLabel:
+            'Max ${skiVMax.toStringAsFixed(1)} · Moy ${skiVAvg.toStringAsFixed(1)}',
+        xs: _downsample([for (final t in trk.tS) t / 60.0]),
+        ys: _downsample(vKmh),
+        xUnit: 'm',
+        colorHex: 0xFF4CE14C,
+        yMin: 0,
+      ),
+      chart2: ChartSeriesData(
+        title: 'Fréquence cardiaque (bpm)',
+        statsLabel: 'Max $maxHr · Moy $avgHr',
+        xs: _downsample([for (final t in trk.tS) t / 60.0]),
+        ys: _downsample(hr),
+        xUnit: 'm',
+        colorHex: 0xFF38BDF8,
+        yMin: 60,
+        yMax: math.max(185, maxHr + 10).toDouble(),
+      ),
+      runs: runs,
+      sourceTrack: trk,
+    );
+  }
+
+  static AnalysisReport buildFusedReport({
+    required Uint8List slpBytes,
+    required String slpName,
+    required Uint8List watchBytes,
+    required String watchName,
+  }) {
+    final imuRaw = decodeSlpBytes(slpBytes);
+    final gps = _parseWatchBytes(watchBytes, watchName);
+
+    final (offsetS, corrScore) = alignImuToGpsByActivity(
+      imuRaw.tS,
+      imuRaw.gyroRads,
+      gps.tS,
+      gps.velEnuMps,
+    );
+    final imuAligned = imuRaw.withTimeOffset(offsetS);
+    final out = runOfflinePipeline(imuAligned, gps);
+
+    final vGps = [
+      for (final v in gps.velEnuMps) math.sqrt(v.x * v.x + v.y * v.y),
+    ];
+    final speed104 = linearInterp(imuAligned.tS, gps.tS, vGps);
+    final slopesDeg = [
+      for (final n in out.slopeNormals104Enu)
+        radToDeg(math.acos(n.z.clamp(-1.0, 1.0))),
+    ];
+    final meanSlope =
+        slopesDeg.reduce((a, b) => a + b) / math.max(1, slopesDeg.length);
+
+    final sign = offsetS >= 0 ? '+' : '';
+    return _buildImuReport(
+      title: 'Fusion · $slpName + $watchName',
+      subtitle: 'Alignement Δt=$sign${offsetS.toStringAsFixed(1)}s '
+          '(corr ${corrScore.toStringAsFixed(2)}) · '
+          'Pente moy ${meanSlope.toStringAsFixed(1)}°',
+      imu: imuAligned,
+      out: out,
+      speed104: speed104,
+      meanSlopeDeg: meanSlope,
+      sourceTrack: gps,
+      sourceSlpBytes: slpBytes,
+    );
+  }
+
+  static AnalysisReport buildDualSlpReport({
+    required Uint8List rightBytes,
+    required String rightName,
+    required Uint8List leftBytes,
+    Uint8List? watchBytes,
+    String? watchName,
+  }) {
+    final imuR = decodeSlpBytes(rightBytes);
+    final imuL = decodeSlpBytes(leftBytes);
+    final gps = (watchBytes != null && watchName != null)
+        ? _parseWatchBytes(watchBytes, watchName)
+        : null;
+    final dual = analyzeDualBoot(imuL, imuR, gps: gps);
+    return buildSlpReport(
+      rightBytes,
+      'Bi-capteur R+L ($rightName)',
+      dual: dual,
+    );
+  }
+
+  static AnalysisReport _buildImuReport({
+    required String title,
+    required String subtitle,
+    required ImuStream imu,
+    required PipelineOutput out,
+    List<double>? speed104,
+    double? meanSlopeDeg,
+    GpsTrack? sourceTrack,
+    Uint8List? sourceSlpBytes,
+  }) {
+    final (accelB, gyroB) = applyBootCalibration(
+      imu.accelMps2,
+      imu.gyroRads,
+      out.calibration,
+    );
+    final edgeDeg = [for (final r in out.edgeAngleRad) radToDeg(r)];
+    final vibMg = [
+      for (final v in imu.vibRmsMps2) v / SlopeProtocol.gravityMps2 * 1000.0,
+    ];
+    final t0 = imu.tS.isNotEmpty ? imu.tS.first : 0.0;
+    final tRel = [for (final t in imu.tS) t - t0];
+
+    final jumps = detectJumpsAndTricks(
+      tRel,
+      accelB,
+      gyroB,
+      speedMps: speed104,
+    );
+    final falls = detectFalls(
+      tRel,
+      accelB,
+      gyroB,
+      vibRmsMps2: imu.vibRmsMps2,
+      speedMps: speed104,
+    );
+    final tips = generateCoachTips(
+      out.summary,
+      jumps: jumps,
+      falls: falls,
+      meanSlopeDeg: meanSlopeDeg,
+    );
+    final stravaTxt = formatStravaSummary(
+      title,
+      out.summary,
+      jumps: jumps,
+      falls: falls,
+    );
+
+    final s = out.summary;
+    final carvePct = (s.meanCarvingIndex * 100.0).round();
+    final (carveBadge, carveTone) = carvePct >= 65
+        ? ('Pur', 'green')
+        : carvePct < 40
+            ? ('Dérapé', 'red')
+            : ('Mixte', 'amber');
+
+    return AnalysisReport(
+      kind: AnalysisKind.imu,
+      title: title,
+      subtitle: subtitle,
+      heroValue: s.slopeScore.toStringAsFixed(1),
+      heroUnit: '/100',
+      heroLabel: 'Score Slope',
+      gridItems: [
+        KpiGridItem(value: '${s.turns.length}', label: 'Virages'),
+        KpiGridItem(
+          value: s.meanMaxEdgeDeg.toStringAsFixed(1),
+          unit: '°',
+          label: 'Carre Max moy',
+        ),
+        KpiGridItem(
+          value: '$carvePct',
+          unit: '%',
+          label: 'Carving',
+          badgeText: carveBadge,
+          badgeTone: carveTone,
+        ),
+        KpiGridItem(
+          value: '${(s.symmetryScore * 100).round()}',
+          unit: '%',
+          label: 'Symétrie G/D',
+        ),
+        KpiGridItem(value: '${jumps.length}', label: 'Sauts'),
+        KpiGridItem(value: '${falls.length}', label: 'Chutes'),
+      ],
+      chart1: ChartSeriesData(
+        title: 'Angle de Carre 3D (°)',
+        statsLabel: 'Moy max ${s.meanMaxEdgeDeg.toStringAsFixed(1)}°',
+        xs: _downsample(tRel),
+        ys: _downsample(edgeDeg),
+        xUnit: 's',
+        colorHex: 0xFF38BDF8,
+        yMin: -80,
+        yMax: 80,
+      ),
+      chart2: ChartSeriesData(
+        title: 'Vibration Neige 50–190 Hz (mg)',
+        statsLabel: 'Carving $carvePct%',
+        xs: _downsample(tRel),
+        ys: _downsample(vibMg),
+        xUnit: 's',
+        colorHex: 0xFFFF9500,
+        yMin: 0,
+      ),
+      coachTips: tips,
+      jumps: jumps,
+      falls: falls,
+      turns: s.turns,
+      stravaSummary: stravaTxt,
+      sourceTrack: sourceTrack,
+      sourceSlpBytes: sourceSlpBytes,
+    );
+  }
+}

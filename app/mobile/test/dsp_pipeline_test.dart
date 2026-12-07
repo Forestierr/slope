@@ -1,0 +1,242 @@
+import 'dart:math' as math;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:slope_mobile/core/dsp/calibration.dart';
+import 'package:slope_mobile/core/dsp/geometry.dart';
+import 'package:slope_mobile/core/dsp/metrics.dart';
+import 'package:slope_mobile/core/dsp/simulator.dart';
+import 'package:slope_mobile/core/math/vec3.dart';
+import 'package:slope_mobile/core/protocol/slope_protocol.dart';
+
+void main() {
+  group('3D slope geometry invariants', () {
+    test('Exact 3D edge angle avoids the naive roll-minus-slope trap', () {
+      final alpha = degToRad(25.0);
+      final nPiste = slopeNormalFromAngles(alpha, 0.0);
+
+      // Straight down flat on 25° slope -> edge = 0° (slope is pure pitch).
+      final uDown = Vec3(0.0, math.cos(alpha), -math.sin(alpha));
+      expect(computeEdgeAngle(uDown, nPiste, nPiste), closeTo(0.0, 1e-9));
+
+      // Horizontal traverse flat on 25° slope -> edge = 0°.
+      const uTrav = Vec3(1.0, 0.0, 0.0);
+      expect(computeEdgeAngle(uTrav, nPiste, nPiste), closeTo(0.0, 1e-9));
+
+      // Horizontal traverse with vertical boot -> bites slope at exact +25°.
+      final edgeDeg = radToDeg(computeEdgeAngle(uTrav, Vec3.unitZ, nPiste));
+      expect(edgeDeg, closeTo(25.0, 1e-6));
+    });
+  });
+
+  group('Calibration, Mahony, Carving & Dual-Boot pipeline', () {
+    test(
+        'PCA auto-calibration and 180° disambiguation succeed for rotated clip',
+        () {
+      for (final yawDeg in const [22.0, -155.0]) {
+        final sim = simulateSkiRun(
+          durationSkiS: 16.0,
+          mountAnglesDeg: (yawDeg, -15.0, 12.0),
+          seed: 123,
+        );
+        final out = runOfflinePipeline(sim.imu104, sim.gps1Hz);
+        final rErr = out.calibration.rBootFromSensor.mulMat(
+          sim.trueRBootFromSensor.transposed,
+        );
+        final angErrDeg = radToDeg(
+          math.acos(((rErr.trace - 1.0) / 2.0).clamp(-1.0, 1.0)),
+        );
+        expect(
+          angErrDeg,
+          lessThan(2.5),
+          reason: 'Calibration failed for mount yaw=$yawDeg°',
+        );
+      }
+    });
+
+    test('Carving vs Skidding separation and edge angle RMSE < 5° under >1.8g',
+        () {
+      final simCarve = simulateSkiRun(durationSkiS: 20.0, seed: 7);
+      final simSkid = simulateSkiRun(
+        durationSkiS: 20.0,
+        mode: 'skidding',
+        seed: 7,
+      );
+
+      final outCarve = runOfflinePipeline(simCarve.imu104, simCarve.gps1Hz);
+      final outSkid = runOfflinePipeline(simSkid.imu104, simSkid.gps1Hz);
+
+      var sumSq = 0.0;
+      var count = 0;
+      for (var i = 0; i < simCarve.imu104.length; i++) {
+        if (simCarve.imu104.tS[i] > 8.0) {
+          final errDeg = radToDeg(
+            outCarve.edgeAngleRad[i] - simCarve.trueEdgeAngle104Rad[i],
+          );
+          sumSq += errDeg * errDeg;
+          count++;
+        }
+      }
+      final rmseDeg = math.sqrt(sumSq / count);
+      expect(rmseDeg, lessThan(5.0));
+      expect(outCarve.summary.turns.length, greaterThanOrEqualTo(10));
+      expect(outCarve.summary.meanCarvingIndex, greaterThan(0.80));
+      expect(outSkid.summary.meanCarvingIndex, lessThan(0.30));
+      expect(
+        outCarve.summary.slopeScore,
+        greaterThan(outSkid.summary.slopeScore + 15.0),
+      );
+    });
+
+    test('ClockSynchronizer compensates +40 ppm thermal drift under 1 ms', () {
+      final sync = ClockSynchronizer(maxRttS: 0.050);
+      const trueAlpha = 1.000040;
+      const trueBeta = 100.250;
+      for (var k = 0; k < 12; k++) {
+        final tSens = k * 10.0;
+        final tPhone = trueAlpha * tSens + trueBeta;
+        expect(sync.addExchange(tPhone - 0.008, tSens, tPhone + 0.008), isTrue);
+      }
+      expect(sync.addExchange(200.0, 99.75, 200.090), isFalse);
+
+      final mapped = sync.mapSensorToPhone(const [0.0, 600.0, 1800.0]);
+      for (var i = 0; i < mapped.length; i++) {
+        final expected = trueAlpha * [0.0, 600.0, 1800.0][i] + trueBeta;
+        expect((mapped[i] - expected).abs() * 1000.0, lessThan(1.0));
+      }
+    });
+
+    test('Sync impacts and IMU-to-GPS activity alignment recover exact offsets',
+        () {
+      const fs = 104.0;
+      final n = (5.0 * fs).round();
+      final t = List<double>.generate(n, (i) => i / fs);
+      final acc =
+          List<Vec3>.filled(n, const Vec3(0, 0, SlopeProtocol.gravityMps2));
+      for (final tap in const [1.0, 1.6, 2.2]) {
+        acc[(tap * fs).round()] =
+            const Vec3(0, 0, 9.5 * SlopeProtocol.gravityMps2);
+      }
+      final detected = detectSyncImpacts(t, acc);
+      expect(detected.length, 3);
+      expect(detected[0], closeTo(1.0, 0.02));
+      expect(detected[1], closeTo(1.6, 0.02));
+      expect(detected[2], closeTo(2.2, 0.02));
+
+      final tGps = List<double>.generate(600, (i) => i.toDouble());
+      final velGps = List<Vec3>.generate(
+        600,
+        (i) => (i >= 425 && i < 455) ? const Vec3(0, 12.0, 0) : Vec3.zero,
+      );
+      final tImu = List<double>.generate(400, (i) => i * 0.1);
+      final gyroImu = List<Vec3>.generate(
+        400,
+        (i) => (i >= 50 && i < 350) ? const Vec3(1.2, 0, 0) : Vec3.zero,
+      );
+      final (offsetS, corr) = alignImuToGpsByActivity(
+        tImu,
+        gyroImu,
+        tGps,
+        velGps,
+      );
+      expect(corr, greaterThan(0.85));
+      expect(offsetS, closeTo(420.0, 2.0));
+    });
+
+    test('Jumps, freestyle tricks, falls, and Coach Slope tips work accurately',
+        () {
+      const fs = 104.0;
+      final n = (12.0 * fs).round();
+      final t = List<double>.generate(n, (i) => i / fs);
+      final acc =
+          List<Vec3>.filled(n, const Vec3(0, 0, SlopeProtocol.gravityMps2));
+      final gyro = List<Vec3>.filled(n, Vec3.zero);
+      final speed = List<double>.filled(n, 12.0);
+
+      for (var i = 0; i < n; i++) {
+        if (t[i] >= 2.0 && t[i] < 2.70) {
+          acc[i] = const Vec3(0, 0, 0.05 * SlopeProtocol.gravityMps2);
+          gyro[i] = Vec3(0, 0, degToRad(360.0 / 0.70));
+        } else if (t[i] >= 2.70 && t[i] < 2.78) {
+          acc[i] = const Vec3(0, 0, 3.2 * SlopeProtocol.gravityMps2);
+        } else if (t[i] >= 6.0 && t[i] < 6.85) {
+          acc[i] = const Vec3(0, 0, 0.05 * SlopeProtocol.gravityMps2);
+          gyro[i] = Vec3(0, degToRad(-360.0 / 0.85), 0);
+        } else if (t[i] >= 6.85 && t[i] < 6.95) {
+          acc[i] = const Vec3(0, 0, 3.8 * SlopeProtocol.gravityMps2);
+        }
+      }
+
+      final jumps = detectJumpsAndTricks(t, acc, gyro, speedMps: speed);
+      expect(jumps.length, 2);
+      expect(jumps[0].trickLabel, '360');
+      expect(jumps[0].airtimeS, closeTo(0.70, 0.03));
+      expect(jumps[1].trickLabel, 'Backflip');
+      expect(jumps[1].airtimeS, closeTo(0.85, 0.03));
+
+      // Falls test: 7g landing (still skiing) ignored; 8.5g fall + stillness detected.
+      final nF = (15.0 * fs).round();
+      final tF = List<double>.generate(nF, (i) => i / fs);
+      final accF =
+          List<Vec3>.filled(nF, const Vec3(0, 0, SlopeProtocol.gravityMps2));
+      final gyrF = List<Vec3>.filled(nF, const Vec3(0.8, 0, 0));
+      final vibF = List<double>.filled(nF, 0.05 * SlopeProtocol.gravityMps2);
+
+      accF[(3.0 * fs).round()] =
+          const Vec3(0, 0, 7.0 * SlopeProtocol.gravityMps2);
+      for (var i = 0; i < nF; i++) {
+        if (tF[i] >= 7.0 && tF[i] < 8.0) {
+          vibF[i] = 0.35 * SlopeProtocol.gravityMps2;
+        }
+        if (tF[i] >= 8.5) {
+          gyrF[i] = const Vec3(0.02, 0, 0);
+        }
+      }
+      accF[(8.0 * fs).round()] =
+          const Vec3(0, 8.5 * SlopeProtocol.gravityMps2, 0);
+
+      final falls = detectFalls(tF, accF, gyrF, vibRmsMps2: vibF);
+      expect(falls.length, 1);
+      expect(falls.first.tImpactS, closeTo(8.0, 0.2));
+      expect(falls.first.causeHint.toLowerCase(), contains('broutement'));
+
+      final simSkid =
+          simulateSkiRun(durationSkiS: 16.0, mode: 'skidding', seed: 9);
+      final outSkid = runOfflinePipeline(simSkid.imu104, simSkid.gps1Hz);
+      final tips = generateCoachTips(
+        outSkid.summary,
+        falls: falls,
+        meanSlopeDeg: 22.0,
+      );
+      expect(tips.any((tip) => tip.category == 'carving'), isTrue);
+      expect(tips.any((tip) => tip.category == 'falls'), isTrue);
+
+      final strava = formatStravaSummary(
+        'Glacier 3000',
+        outSkid.summary,
+        falls: falls,
+      );
+      expect(strava, contains('Score Slope'));
+      expect(strava, contains('1 chute'));
+    });
+
+    test('Dual-boot alignment & Carv 2 metrics match ground truth', () {
+      final sim = simulateSkiRun(durationSkiS: 20.0, seed: 21);
+      final right = sim.imu104;
+      const trueOffset = 1.35;
+      final left = ImuStream(
+        tS: [for (final t in right.tS) t - trueOffset],
+        accelMps2: right.accelMps2,
+        gyroRads: right.gyroRads,
+        vibRmsMps2: right.vibRmsMps2,
+        bootSide: BootSide.left,
+      );
+
+      final dual = analyzeDualBoot(left, right, gps: sim.gps1Hz);
+      expect(dual.offsetLToRS, closeTo(trueOffset, 0.05));
+      expect(dual.dualTurns.length, greaterThanOrEqualTo(4));
+      expect(dual.meanEdgeSimilarityPct, greaterThan(90.0));
+      expect(dual.meanParallelScorePct, greaterThan(90.0));
+      expect(dual.meanOutsideBalancePct, closeTo(50.0, 3.0));
+    });
+  });
+}

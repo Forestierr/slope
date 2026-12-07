@@ -1,0 +1,234 @@
+name: Build Slope Mobile (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Cible à compiler'
+        type: choice
+        default: 'ios-unsigned'
+        options:
+          - ios-unsigned
+          - ios-testflight
+          - android-apk
+          - both-unsigned
+          - both-testflight
+      build_number:
+        description: 'Numéro de build (incrémental pour TestFlight, ex: 1, 2, 3...)'
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slope-mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Format, Lint & Tests (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app/mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Verify Dart formatting
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Run static analysis (lint)
+        run: flutter analyze --fatal-infos
+
+      - name: Run unit & widget tests
+        run: flutter test --reporter expanded
+
+  build-android:
+    name: Build Android APK
+    needs: quality
+    if: >-
+      inputs.target == 'android-apk' ||
+      inputs.target == 'both-unsigned' ||
+      inputs.target == 'both-testflight'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app/mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release --build-number=${{ inputs.build_number }}
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slope-android-apk-b${{ inputs.build_number }}
+          path: app/mobile/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+
+  build-ios-unsigned:
+    name: Build iOS (No-Codesign Check)
+    needs: quality
+    if: >-
+      inputs.target == 'ios-unsigned' ||
+      inputs.target == 'both-unsigned'
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app/mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build iOS (unsigned verification)
+        run: flutter build ios --release --no-codesign --build-number=${{ inputs.build_number }}
+
+      - name: Package unsigned .app archive
+        run: |
+          mkdir -p build/ios/unsigned
+          cp -R build/ios/iphoneos/Runner.app build/ios/unsigned/Runner.app
+          cd build/ios/unsigned && zip -qr ../slope-ios-unsigned.zip Runner.app
+
+      - name: Upload unsigned iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slope-ios-unsigned-b${{ inputs.build_number }}
+          path: app/mobile/build/ios/slope-ios-unsigned.zip
+          retention-days: 7
+
+  build-ios-testflight:
+    name: Build & Upload iOS TestFlight
+    needs: quality
+    if: >-
+      inputs.target == 'ios-testflight' ||
+      inputs.target == 'both-testflight'
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app/mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Apple signing certificate & provisioning profile
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.APPLE_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
+          if [ -z "$BUILD_CERTIFICATE_BASE64" ] || [ -z "$BUILD_PROVISION_PROFILE_BASE64" ]; then
+            echo "::error::Secrets Apple manquants (APPLE_CERT_P12_BASE64, APPLE_CERT_PASSWORD, APPLE_PROVISION_PROFILE_BASE64, APPLE_KEYCHAIN_PASSWORD)."
+            exit 1
+          fi
+          CERT_PATH=$RUNNER_TEMP/build_certificate.p12
+          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build signed IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_PROFILE_NAME: ${{ secrets.APPLE_PROFILE_NAME }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>dev.slope.slopeMobile</key>
+              <string>${APPLE_PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          flutter build ipa --release \
+            --build-number=${{ inputs.build_number }} \
+            --export-options-plist="$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: Upload IPA to TestFlight (App Store Connect API)
+        env:
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_P8_BASE64 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo -n "$ASC_KEY_BASE64" | base64 --decode -o ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          xcrun altool --upload-app \
+            -f build/ios/ipa/*.ipa \
+            -t ios \
+            --apiKey "$ASC_KEY_ID" \
+            --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slope-ios-ipa-b${{ inputs.build_number }}
+          path: app/mobile/build/ios/ipa/*.ipa
+          retention-days: 7
