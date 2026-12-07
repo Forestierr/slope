@@ -33,11 +33,18 @@ pio run -d firmware -e xiao_esp32c3 -t upload
 # 2. Ouvrir le moniteur série interactif
 pio device monitor -d firmware
 # Touches interactives dans le moniteur :
-#   [i] Afficher statut (IMU réel/simulé, BLE, nb de blocs Flash, température)
-#   [s] Démarrer l'enregistrement Flash (/session.slp)
-#   [p] Mettre en pause l'enregistrement
+#   [i] Afficher statut (IMU réel/simulé, FIFO, overruns, BLE, Flash, batterie, température)
+#   [s] Démarrer l'enregistrement Flash (auto-pause activée par défaut)
+#   [p] Arrêter l'enregistrement
+#   [a] Activer / désactiver l'auto-pause Flash (immobilité / télésiège)
+#   [v] Vérifier l'intégrité CRC-16 de tous les blocs enregistrés
 #   [e] Effacer la Flash
 
-# 3. Compiler pour le Seeed XIAO nRF52840 Sense
+# 3. Compiler pour le Seeed XIAO nRF52840 Sense (QSPI 2 Mo + BLE complet)
 pio run -d firmware -e xiao_ble_sense
 ```
+
+### Codes LED d'état (`LED_BUILTIN`)
+- **Clignotement rapide ($4\text{ Hz}$)** : enregistrement Flash actif en cours de descente.
+- **Allumée fixe** : connecté BLE (hors enregistrement actif).
+- **Flash court toutes les $2\text{ s}$** : prêt / advertising BLE / auto-pause (télésiège ou arrêt).

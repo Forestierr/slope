@@ -9,9 +9,9 @@ Ce document fournit le contexte architectural, les invariants physiques non nég
 Slope mesure la qualité technique du ski à l'aide d'**un IMU 6 axes (accéléromètre + gyroscope) fixé rigidement sur le collier de chaque chaussure de ski** (`SLOPE-L` et `SLOPE-R`), couplé aux données GPS/barométriques d'un smartphone ou d'une montre connectée.
 
 ### Phases actuelles prioritaires
-- **Phase 1 (Prototype & Acquisition)** : Firmware PlatformIO (Adafruit nRF52 / Arduino) sur **Seeed XIAO nRF52840 Sense** (LSM6DS3 + QSPI Flash 2 Mo + BLE 5).
+- **Phase 1 (Prototype & Acquisition)** : Firmware PlatformIO multi-cibles (`hal_*`) sur **Seeed XIAO ESP32C3** (+ module externe `GY-LSM6DS3`) pour prototyper immédiatement, avec parité complète sur **Seeed XIAO nRF52840 Sense** (LSM6DS3TR-C intégré + QSPI Flash 2 Mo + BLE 5, cible officielle V1 basse consommation).
 - **Phase 2 (Algorithmes hors-ligne)** : Package Python (`python/src/slope/`) pour ingérer les logs IMU + traces `.fit`/`.gpx`, calibrer automatiquement le repère chaussure, calculer l'angle de carre 3D exact et qualifier le carving.
-- **Phases ultérieures (P3–P6)** : Dual-sensor synchronisé $< 5\text{ ms}$, app mobile arrière-plan (`app/`), export `.fit` Strava / HealthKit, puis PCB custom KiCad + boîtier IP67 (`hardware/`).
+- **Phases ultérieures (P3–P6)** : Dual-sensor synchronisé $< 5\text{ ms}$ + métriques bi-pieds (parité Carv 2), app mobile native arrière-plan avec coaching audio (`app/`), export `.fit` Strava / HealthKit, puis PCB custom KiCad + boîtier IP67 (`hardware/`).
 
 ---
 
@@ -19,9 +19,9 @@ Slope mesure la qualité technique du ski à l'aide d'**un IMU 6 axes (accélér
 
 1. **Pas de magnétomètre (6-DoF uniquement)** :
    - Ne jamais utiliser de magnétomètre (9-DoF) pour le cap : les boucles métalliques des chaussures, les fixations et les télésièges faussent complètement le champ magnétique local.
-2. **Fréquence d'échantillonnage IMU interne à $416\text{ Hz}$** :
-   - La distinction *carving vs dérapage* repose sur l'énergie vibratoire dans la bande **$50\text{–}200\text{ Hz}$**. Par le théorème de Nyquist, l'IMU **doit** échantillonner à au moins $416\text{ Hz}$ ($\pm 16\,g$, $\pm 2000\,^\circ/\text{s}$).
-   - Le flux d'orientation transmis en BLE ou stocké au fil de l'eau est décimé à **$104\text{ Hz}$** après filtrage anti-repliement, accompagné de l'énergie vibratoire RMS ($50\text{–}200\text{ Hz}$) pré-calculée sur des fenêtres de $\approx 100\text{ ms}$ (ou ~10 échantillons à $416\text{ Hz}$ par pas de $104\text{ Hz}$).
+2. **Fréquence d'échantillonnage IMU interne à $416\text{ Hz}$ et bande passante analogique/LPF1 $\ge 200\text{ Hz}$** :
+   - La distinction *carving vs dérapage* repose sur l'énergie vibratoire dans la bande **$50\text{–}190\text{ Hz}$**. Par le théorème de Nyquist ($f_N = 208\text{ Hz}$), l'IMU **doit** échantillonner à au moins $416\text{ Hz}$ ($\pm 16\,g$, $\pm 2000\,^\circ/\text{s}$) **sans atténuer cette bande** : configurer `CTRL1_XL` selon le `WHO_AM_I` (`0x65` + `CTRL4_C=0x80` sur LSM6DS3 `0x69` pour $BW = 200\text{ Hz}$, et `0x64` sur LSM6DS3TR-C `0x6A` pour $LPF1 = \text{ODR}/2 = 208\text{ Hz}$).
+   - Le flux d'orientation transmis en BLE ou stocké au fil de l'eau est décimé à **$104\text{ Hz}$** après filtrage anti-repliement ($30\text{ Hz}$), accompagné de l'énergie vibratoire RMS ($50\text{–}190\text{ Hz}$) pré-calculée sur des fenêtres glissantes de $\approx 96\text{ ms}$ ($40$ échantillons à $416\text{ Hz}$).
 3. **Calcul géométrique 3D exact de l'angle de carre ($\theta_{\text{carre}}$)** :
    - **Interdit** : assimiler l'angle de carre au simple angle de roulis (*roll*) par rapport à l'horizontale ou soustraire naïvement l'angle de la pente au roulis. En trace directe, la pente est du tangage (*pitch*) ; en traversée, la pente s'ajoute au roulis.
    - **Obligatoire** : projeter l'axe vertical de la chaussure $\vec{Z}_{\text{boot}}$ et la normale locale à la piste $\vec{n}_{\text{piste}}$ dans le plan normal au vecteur vitesse d'avancement $\vec{v}$ (voir `docs/model.md`).

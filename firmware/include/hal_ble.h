@@ -128,6 +128,7 @@ public:
         return static_cast<bool>(adv.start());
 
 #elif defined(SLOPE_TARGET_NRF52840)
+        s_instance_ = this;
         Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
         Bluefruit.begin();
         Bluefruit.setTxPower(4); // +4 dBm
@@ -138,6 +139,7 @@ public:
         chr_config_.setProperties(CHR_PROPS_READ | CHR_PROPS_WRITE);
         chr_config_.setPermission(SECMODE_OPEN, SECMODE_OPEN);
         chr_config_.setMaxLen(8);
+        chr_config_.setWriteCallback(on_nrf_config_write);
         chr_config_.begin();
 
         chr_live_.setProperties(CHR_PROPS_NOTIFY);
@@ -147,8 +149,15 @@ public:
 
         chr_sync_.setProperties(CHR_PROPS_WRITE_WO_RESP | CHR_PROPS_WRITE | CHR_PROPS_NOTIFY);
         chr_sync_.setPermission(SECMODE_OPEN, SECMODE_OPEN);
-        chr_sync_.setFixedLen(sizeof(SlopeSyncFrame));
+        chr_sync_.setMaxLen(sizeof(SlopeSyncFrame));
+        chr_sync_.setWriteCallback(on_nrf_sync_write);
         chr_sync_.begin();
+
+        chr_dump_.setProperties(CHR_PROPS_WRITE | CHR_PROPS_NOTIFY);
+        chr_dump_.setPermission(SECMODE_OPEN, SECMODE_OPEN);
+        chr_dump_.setMaxLen(sizeof(SlopeDumpChunk));
+        chr_dump_.setWriteCallback(on_nrf_dump_write);
+        chr_dump_.begin();
 
         chr_status_.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
         chr_status_.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
@@ -198,6 +207,10 @@ public:
         if (chr_dump_ && chr_dump_.getSubscribedCount() > 0) {
             chr_dump_.notify(reinterpret_cast<const uint8_t*>(&chunk), sizeof(chunk));
         }
+#elif defined(SLOPE_TARGET_NRF52840)
+        if (chr_dump_.notifyEnabled()) {
+            chr_dump_.notify(&chunk, sizeof(chunk));
+        }
 #else
         (void)chunk;
 #endif
@@ -205,11 +218,17 @@ public:
 
     void notify_dump_eof() {
         if (!is_connected()) return;
+        const uint8_t eof[6] = {0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
 #if defined(SLOPE_TARGET_ESP32C3)
         if (chr_dump_ && chr_dump_.getSubscribedCount() > 0) {
-            const uint8_t eof[6] = {0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u};
             chr_dump_.notify(eof, sizeof(eof));
         }
+#elif defined(SLOPE_TARGET_NRF52840)
+        if (chr_dump_.notifyEnabled()) {
+            chr_dump_.notify(eof, sizeof(eof));
+        }
+#else
+        (void)eof;
 #endif
     }
 
@@ -243,10 +262,64 @@ private:
     bool              connected_ = false;
 
 #elif defined(SLOPE_TARGET_NRF52840)
+    static inline HalBle* s_instance_ = nullptr;
+
+    static uint64_t nrf_monotonic_us() {
+        static uint32_t prev_us = 0u;
+        static uint64_t high_us = 0u;
+        const uint32_t now_us = micros();
+        if (now_us < prev_us) {
+            high_us += (1ULL << 32);
+        }
+        prev_us = now_us;
+        return high_us | now_us;
+    }
+
+    static void on_nrf_config_write(uint16_t /*conn_hdl*/, BLECharacteristic* /*chr*/,
+                                    uint8_t* data, uint16_t len) {
+        if (s_instance_ != nullptr && s_instance_->cmd_handler_ != nullptr &&
+            data != nullptr && len >= 1u) {
+            s_instance_->cmd_handler_(static_cast<ConfigOpcode>(data[0]));
+        }
+    }
+
+    static void on_nrf_sync_write(uint16_t /*conn_hdl*/, BLECharacteristic* chr,
+                                  uint8_t* data, uint16_t len) {
+        const uint64_t t2_us = nrf_monotonic_us();
+        if (chr != nullptr && data != nullptr && len >= sizeof(uint64_t)) {
+            SlopeSyncFrame reply{};
+            memcpy(&reply.t1_phone_us, data, sizeof(uint64_t));
+            reply.t2_sensor_us = t2_us;
+            chr->write(&reply, sizeof(reply));
+            if (chr->notifyEnabled()) {
+                chr->notify(&reply, sizeof(reply));
+            }
+        }
+    }
+
+    static void on_nrf_dump_write(uint16_t /*conn_hdl*/, BLECharacteristic* /*chr*/,
+                                  uint8_t* data, uint16_t len) {
+        if (s_instance_ == nullptr || s_instance_->dump_handler_ == nullptr || data == nullptr) {
+            return;
+        }
+        uint32_t start_blk = 0u;
+        uint32_t blk_count = 0u;
+        if (len >= sizeof(SlopeDumpRequest)) {
+            SlopeDumpRequest req{};
+            memcpy(&req, data, sizeof(req));
+            start_blk = req.start_block;
+            blk_count = req.block_count;
+        } else if (len >= sizeof(uint32_t)) {
+            memcpy(&start_blk, data, sizeof(uint32_t));
+        }
+        s_instance_->dump_handler_(start_blk, blk_count);
+    }
+
     BLEService        svc_{kUuidSlopeService};
     BLECharacteristic chr_config_{kUuidCharConfig};
     BLECharacteristic chr_live_{kUuidCharLiveData};
     BLECharacteristic chr_sync_{kUuidCharSync};
+    BLECharacteristic chr_dump_{kUuidCharFlashDump};
     BLECharacteristic chr_status_{kUuidCharStatus};
 #endif
 };

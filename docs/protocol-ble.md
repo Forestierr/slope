@@ -48,7 +48,9 @@ L'IMU tourne en interne à **$416\text{ Hz}$** ($\pm 16\,g$, $\pm 2000\,^\circ/\
 | `6` | `gx` | `int16` | $1\text{ LSB} = \frac{2000\,^\circ/\text{s}}{32768} \approx 0,061035\,^\circ/\text{s}$ | Vitesse angulaire filtrée axe X |
 | `8` | `gy` | `int16` | idem | Vitesse angulaire filtrée axe Y |
 | `10` | `gz` | `int16` | idem | Vitesse angulaire filtrée axe Z |
-| `12` | `vib_rms` | `uint16` | $1\text{ LSB} = 1\text{ mg}$ ($0\text{ à }65,5\,g$) | Énergie RMS bande $50\text{–}200\text{ Hz}$ (fenêtre glissante) |
+| `12` | `vib_rms` | `uint16` | $1\text{ LSB} = 1\text{ mg}$ ($0\text{ à }65,5\,g$) | Énergie RMS bande $50\text{–}190\text{ Hz}$ (fenêtre glissante $40$ éch. $\approx 96\text{ ms}$) |
+
+> **Configuration matérielle IMU (v0.3.0+)** : pour ne pas atténuer la bande $50\text{–}190\text{ Hz}$, `CTRL1_XL` (`0x10`) est adapté au `WHO_AM_I` : `0x65` (+ `CTRL4_C = 0x80`) sur **LSM6DS3** (`0x69`, $BW = 200\text{ Hz}$), et `0x64` sur **LSM6DS3TR-C** (`0x6A`, $LPF1 = \text{ODR}/2 = 208\text{ Hz}$). Le FIFO matériel tourne en mode *Continuous* à $416\text{ Hz}$ (`FIFO_CTRL3 = 0x09`, `FIFO_CTRL5 = 0x36`, watermark $24$ mots sur `INT1`).
 
 ### 3.2 Paquet BLE `LiveData` ($150\text{ octets}$ pour 10 échantillons)
 
@@ -60,8 +62,13 @@ Pour minimiser l'overhead radio et la consommation BLE, les notifications `LiveD
 | `2` | `t0_us` | `uint32` | 4 o | Timestamp local MCU ($\mu\text{s}$) du 1ᵉʳ échantillon du lot |
 | `6` | `dt_us` | `uint16` | 2 o | Pas temporel nominal entre échantillons ($\approx 9615\,\mu\text{s}$) |
 | `8` | `count` | `uint8` | 1 o | Nombre d'échantillons valides dans le paquet ($1\text{ à }15$, défaut $10$) |
-| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : enregistrement Flash actif, Bit 2 : saturation IMU |
+| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : Flash actif, Bit 2 : saturation IMU, Bit 3 : IMU simulé, Bit 4 : auto-pause |
 | `10` | `samples` | `SlopeSample[K]` | $14 \times K$ | Tableau des échantillons décimés |
+
+**Commandes `Config` (1er octet écrit sur `534C0002-...`) :**
+- `0x00` : Stop Flash · `0x01` : Start Flash · `0x02` : Erase Flash
+- `0x10` : Set Boot Left (`SLOPE-L`) · `0x11` : Set Boot Right (`SLOPE-R`)
+- `0x20` : Auto-pause OFF · `0x21` : Auto-pause ON (défaut)
 
 ### 3.3 Protocole de synchronisation d'horloge (`Sync` — $16\text{ octets}$)
 

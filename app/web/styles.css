@@ -291,6 +291,44 @@ html, body {
 .btn-primary { background: var(--coros-red); color: #FFFFFF; }
 .btn-green   { background: #1A3F2B; color: var(--neon-green); }
 .btn-sky     { background: #143044; color: var(--sky); }
+.btn-rec-active {
+  background: var(--pill-red-bg);
+  color: #F87171;
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.45);
+}
+
+@keyframes recPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+.pill-rec-live { animation: recPulse 1.3s ease-in-out infinite; }
+
+.list-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-icon-del {
+  background: transparent;
+  border: 1px solid rgba(42, 49, 64, 0.9);
+  border-radius: 8px;
+  color: var(--muted);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 13px;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.btn-icon-del:hover {
+  color: #F87171;
+  border-color: rgba(248, 113, 113, 0.45);
+  background: var(--pill-red-bg);
+}
 
 /* Carte 2D topographique sombre */
 .map-card {

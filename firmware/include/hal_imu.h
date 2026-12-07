@@ -48,34 +48,108 @@ public:
     }
 
     bool is_simulated() const { return simulated_; }
+    bool uses_fifo() const { return fifo_enabled_; }
     uint8_t i2c_address() const { return addr_; }
+    uint8_t who_am_i() const { return who_am_i_; }
+    uint32_t fifo_overruns() const { return fifo_overruns_; }
 
     /**
-     * Lit un échantillon 6 axes (en g et deg/s) + température (en 0.01 °C).
+     * Retourne le nombre d'échantillons 6 axes complets (6 mots int16 = 12 o)
+     * disponibles dans le FIFO matériel LSM6DS3 / LSM6DS3TR-C.
+     */
+    uint16_t available_fifo_samples() {
+        if (simulated_ || !fifo_enabled_) {
+            return 0u;
+        }
+        uint8_t st[2] = {0u, 0u};
+        if (!read_regs(kRegFifoStatus1, st, 2u)) {
+            return 0u;
+        }
+        // FIFO_STATUS2 bit 6 = FIFO_OVER_RUN
+        if ((st[1] & 0x40u) != 0u) {
+            ++fifo_overruns_;
+        }
+        // DIFF_FIFO[11:0] = nombre de mots 16-bit non lus dans le FIFO
+        // Chaque échantillon 6 axes = 6 mots (Gx, Gy, Gz, Ax, Ay, Az)
+        const uint16_t words = static_cast<uint16_t>(((st[1] & 0x0Fu) << 8) | st[0]);
+        return static_cast<uint16_t>(words / 6u);
+    }
+
+    /**
+     * Lit un échantillon 6 axes depuis le FIFO matériel (Gx, Gy, Gz, Ax, Ay, Az).
+     * Met `*saturated` à true si au moins un axe atteint la pleine échelle int16.
+     */
+    bool read_fifo_sample(float* ax_g, float* ay_g, float* az_g,
+                          float* gx_dps, float* gy_dps, float* gz_dps,
+                          bool* saturated = nullptr) {
+        if (simulated_ || !fifo_enabled_) {
+            return false;
+        }
+        uint8_t buf[12];
+        if (!read_regs(kRegFifoDataOutL, buf, 12u)) {
+            return false;
+        }
+        const int16_t raw_gx = static_cast<int16_t>((buf[1] << 8) | buf[0]);
+        const int16_t raw_gy = static_cast<int16_t>((buf[3] << 8) | buf[2]);
+        const int16_t raw_gz = static_cast<int16_t>((buf[5] << 8) | buf[4]);
+        const int16_t raw_ax = static_cast<int16_t>((buf[7] << 8) | buf[6]);
+        const int16_t raw_ay = static_cast<int16_t>((buf[9] << 8) | buf[8]);
+        const int16_t raw_az = static_cast<int16_t>((buf[11] << 8) | buf[10]);
+
+        if (saturated != nullptr) {
+            *saturated = is_int16_saturated(raw_gx) || is_int16_saturated(raw_gy) ||
+                         is_int16_saturated(raw_gz) || is_int16_saturated(raw_ax) ||
+                         is_int16_saturated(raw_ay) || is_int16_saturated(raw_az);
+        }
+
+        *gx_dps = static_cast<float>(raw_gx) * kGyroLsbToDps;
+        *gy_dps = static_cast<float>(raw_gy) * kGyroLsbToDps;
+        *gz_dps = static_cast<float>(raw_gz) * kGyroLsbToDps;
+
+        *ax_g = static_cast<float>(raw_ax) * kAccelLsbToG;
+        *ay_g = static_cast<float>(raw_ay) * kAccelLsbToG;
+        *az_g = static_cast<float>(raw_az) * kAccelLsbToG;
+        return true;
+    }
+
+    /**
+     * Lit la température interne du die IMU en centièmes de °C (à appeler à ~1 Hz en mode FIFO).
+     */
+    bool read_temperature(int16_t* temp_c_x100) {
+        if (temp_c_x100 == nullptr) return false;
+        if (simulated_) {
+            *temp_c_x100 = -250;
+            return true;
+        }
+        uint8_t buf[2];
+        if (!read_regs(kRegOutTempL, buf, 2u)) {
+            return false;
+        }
+        const int16_t raw_temp = static_cast<int16_t>((buf[1] << 8) | buf[0]);
+        // LSM6DS3 (0x69) : 16 LSB/°C ; LSM6DS3TR-C (0x6A) & LSM6DSO (0x6C) : 256 LSB/°C
+        const float temp_scale = (who_am_i_ == 0x69u) ? (100.0f / 16.0f) : (100.0f / 256.0f);
+        *temp_c_x100 = static_cast<int16_t>(2500.0f + static_cast<float>(raw_temp) * temp_scale);
+        return true;
+    }
+
+    /**
+     * Lit un échantillon 6 axes direct (mode synthétique ou repli sans FIFO).
      */
     bool read_sample(float* ax_g, float* ay_g, float* az_g,
                      float* gx_dps, float* gy_dps, float* gz_dps,
-                     int16_t* temp_c_x100) {
+                     int16_t* temp_c_x100, bool* saturated = nullptr) {
+        if (saturated != nullptr) {
+            *saturated = false;
+        }
         if (simulated_) {
             generate_synthetic(ax_g, ay_g, az_g, gx_dps, gy_dps, gz_dps, temp_c_x100);
             return true;
         }
 
         // Lecture burst de 14 octets depuis OUT_TEMP_L (0x20) jusqu'à OUTZ_H_XL (0x2D)
-        bus_->beginTransmission(addr_);
-        bus_->write(0x20u);
-        if (bus_->endTransmission(false) != 0) {
-            return false;
-        }
-
-        const uint8_t requested = 14u;
-        if (bus_->requestFrom(addr_, requested) != requested) {
-            return false;
-        }
-
         uint8_t buf[14];
-        for (uint8_t i = 0; i < requested; ++i) {
-            buf[i] = static_cast<uint8_t>(bus_->read());
+        if (!read_regs(kRegOutTempL, buf, 14u)) {
+            return false;
         }
 
         const int16_t raw_temp = static_cast<int16_t>((buf[1] << 8) | buf[0]);
@@ -86,8 +160,13 @@ public:
         const int16_t raw_ay   = static_cast<int16_t>((buf[11] << 8) | buf[10]);
         const int16_t raw_az   = static_cast<int16_t>((buf[13] << 8) | buf[12]);
 
-        // LSM6DS3 : Temp (°C) = 25.0 + raw_temp / 16.0 (LSM6DS3) ou / 256.0 (LSM6DS3TR-C)
-        const float temp_scale = (who_am_i_ == 0x6Au) ? (100.0f / 256.0f) : (100.0f / 16.0f);
+        if (saturated != nullptr) {
+            *saturated = is_int16_saturated(raw_gx) || is_int16_saturated(raw_gy) ||
+                         is_int16_saturated(raw_gz) || is_int16_saturated(raw_ax) ||
+                         is_int16_saturated(raw_ay) || is_int16_saturated(raw_az);
+        }
+
+        const float temp_scale = (who_am_i_ == 0x69u) ? (100.0f / 16.0f) : (100.0f / 256.0f);
         *temp_c_x100 = static_cast<int16_t>(2500.0f + static_cast<float>(raw_temp) * temp_scale);
 
         *gx_dps = static_cast<float>(raw_gx) * kGyroLsbToDps;
@@ -101,16 +180,32 @@ public:
     }
 
 private:
-    static constexpr uint8_t kRegWhoAmI  = 0x0Fu;
-    static constexpr uint8_t kRegCtrl1Xl = 0x10u;
-    static constexpr uint8_t kRegCtrl2G  = 0x11u;
-    static constexpr uint8_t kRegCtrl3C  = 0x12u;
+    static constexpr uint8_t kRegFifoCtrl1   = 0x06u;
+    static constexpr uint8_t kRegFifoCtrl2   = 0x07u;
+    static constexpr uint8_t kRegFifoCtrl3   = 0x08u;
+    static constexpr uint8_t kRegFifoCtrl4   = 0x09u;
+    static constexpr uint8_t kRegFifoCtrl5   = 0x0Au;
+    static constexpr uint8_t kRegInt1Ctrl    = 0x0Du;
+    static constexpr uint8_t kRegWhoAmI      = 0x0Fu;
+    static constexpr uint8_t kRegCtrl1Xl     = 0x10u;
+    static constexpr uint8_t kRegCtrl2G      = 0x11u;
+    static constexpr uint8_t kRegCtrl3C      = 0x12u;
+    static constexpr uint8_t kRegCtrl4C      = 0x13u;
+    static constexpr uint8_t kRegOutTempL    = 0x20u;
+    static constexpr uint8_t kRegFifoStatus1 = 0x3Au;
+    static constexpr uint8_t kRegFifoDataOutL = 0x3Eu;
 
-    TwoWire* bus_       = &Wire;
-    uint8_t  addr_      = 0x6Au;
-    uint8_t  who_am_i_  = 0x00u;
-    bool     simulated_ = true;
-    uint32_t sim_step_  = 0u;
+    TwoWire* bus_           = &Wire;
+    uint8_t  addr_          = 0x6Au;
+    uint8_t  who_am_i_      = 0x00u;
+    bool     simulated_     = true;
+    bool     fifo_enabled_  = false;
+    uint32_t sim_step_      = 0u;
+    uint32_t fifo_overruns_ = 0u;
+
+    static inline bool is_int16_saturated(int16_t raw) {
+        return (raw == 32767) || (raw == -32768);
+    }
 
     bool probe_bus(TwoWire* candidate, uint8_t addr) {
         candidate->beginTransmission(addr);
@@ -139,13 +234,61 @@ private:
         return bus_->endTransmission() == 0;
     }
 
+    bool read_regs(uint8_t start_reg, uint8_t* out, uint8_t len) {
+        bus_->beginTransmission(addr_);
+        bus_->write(start_reg);
+        if (bus_->endTransmission(false) != 0) {
+            return false;
+        }
+        if (bus_->requestFrom(addr_, len) != len) {
+            return false;
+        }
+        for (uint8_t i = 0u; i < len; ++i) {
+            out[i] = static_cast<uint8_t>(bus_->read());
+        }
+        return true;
+    }
+
     bool configure_lsm6ds3() {
         // BDU = 1 (Block Data Update), IF_INC = 1 (auto-increment burst read)
         if (!write_reg(kRegCtrl3C, 0x44u)) return false;
-        // CTRL1_XL : ODR_XL = 0110b (416 Hz), FS_XL = 01b (+/-16g), BW_XL = 10b (100 Hz AA) -> 0x66
-        if (!write_reg(kRegCtrl1Xl, 0x66u)) return false;
-        // CTRL2_G  : ODR_G  = 0110b (416 Hz), FS_G  = 11b (+/-2000 dps) -> 0x6C
+
+        // Configuration passe-bas accéléromètre adaptée au WHO_AM_I pour préserver
+        // intégralement la bande vibratoire 50-190 Hz (Nyquist 208 Hz @ 416 Hz) :
+        // - LSM6DS3 (0x69) : ODR=416Hz (0110), FS=+/-16g (01), BW_XL=200Hz (01) -> 0x65
+        //   + CTRL4_C.XL_BW_SCAL_ODR = 1 (0x80) pour activer la sélection manuelle BW_XL.
+        // - LSM6DS3TR-C / LSM6DSL (0x6A) : ODR=416Hz (0110), FS=+/-16g (01),
+        //   LPF1_BW_SEL=0 (ODR/2 = 208 Hz), BW0_XL=0 -> 0x64.
+        // - LSM6DSO (0x6C) : ODR=416Hz (0110), FS=+/-16g (01), LPF2_XL_EN=0 (ODR/2) -> 0x64.
+        if (who_am_i_ == 0x69u) {
+            if (!write_reg(kRegCtrl4C, 0x80u)) return false;
+            if (!write_reg(kRegCtrl1Xl, 0x65u)) return false;
+        } else {
+            if (!write_reg(kRegCtrl1Xl, 0x64u)) return false;
+        }
+
+        // CTRL2_G : ODR_G = 0110b (416 Hz), FS_G = 11b (+/-2000 dps) -> 0x6C
         if (!write_reg(kRegCtrl2G, 0x6Cu)) return false;
+
+        // Activation du FIFO matériel en mode Continuous @ 416 Hz sur LSM6DS3 (0x69)
+        // et LSM6DS3TR-C (0x6A) pour éliminer tout jitter temporel lié au BLE / Flash.
+        if (who_am_i_ == 0x69u || who_am_i_ == 0x6Au) {
+            // Reset FIFO en mode Bypass puis configuration
+            if (!write_reg(kRegFifoCtrl5, 0x00u)) return false;
+            // Watermark = 24 mots (4 échantillons 6 axes = 1 pas décimé à 104 Hz)
+            if (!write_reg(kRegFifoCtrl1, 24u)) return false;
+            if (!write_reg(kRegFifoCtrl2, 0x00u)) return false;
+            // DEC_FIFO_GYRO = 001 (x1), DEC_FIFO_XL = 001 (x1) -> 0x09
+            if (!write_reg(kRegFifoCtrl3, 0x09u)) return false;
+            if (!write_reg(kRegFifoCtrl4, 0x00u)) return false;
+            // Route FIFO Threshold sur INT1 (bit 3 = INT1_FTH) si broche INT1 câblée
+            (void)write_reg(kRegInt1Ctrl, 0x08u);
+            // ODR_FIFO = 0110b (416 Hz), FIFO_MODE = 110b (Continuous) -> 0x36
+            if (!write_reg(kRegFifoCtrl5, 0x36u)) return false;
+            fifo_enabled_ = true;
+        } else {
+            fifo_enabled_ = false;
+        }
         return true;
     }
 

@@ -333,11 +333,14 @@ class SlopeHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/files":
             DATA_RAW_DIR.mkdir(parents=True, exist_ok=True)
             files = []
-            for p in sorted(DATA_RAW_DIR.iterdir()):
-                if p.is_file() and p.suffix.lower() in {".fit", ".gpx", ".slp"}:
-                    files.append(
-                        {"name": p.name, "ext": p.suffix.lower(), "size_kb": round(p.stat().st_size / 1024.0, 1)}
-                    )
+            raw_paths = [
+                p for p in DATA_RAW_DIR.iterdir()
+                if p.is_file() and p.suffix.lower() in {".fit", ".gpx", ".slp"}
+            ]
+            for p in sorted(raw_paths, key=lambda x: x.stat().st_mtime, reverse=True):
+                files.append(
+                    {"name": p.name, "ext": p.suffix.lower(), "size_kb": round(p.stat().st_size / 1024.0, 1)}
+                )
             self._send_json({"files": files})
             return
 
@@ -367,6 +370,46 @@ class SlopeHandler(SimpleHTTPRequestHandler):
                 self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
 
+        if parsed.path == "/api/analyze/dual":
+            r_name = qs.get("r", [""])[0]
+            l_name = qs.get("l", [""])[0]
+            watch_name = qs.get("watch", [""])[0]
+            r_target = (DATA_RAW_DIR / Path(r_name).name).resolve()
+            l_target = (DATA_RAW_DIR / Path(l_name).name).resolve()
+            if (
+                not r_target.is_file()
+                or not l_target.is_file()
+                or r_target.parent != DATA_RAW_DIR.resolve()
+                or l_target.parent != DATA_RAW_DIR.resolve()
+            ):
+                self._send_json({"error": "Fichiers SLOPE-R ou SLOPE-L introuvables dans data/raw/"}, HTTPStatus.NOT_FOUND)
+                return
+            try:
+                from slope.metrics.dual import analyze_dual_boot
+
+                imu_r = decode_slp_bytes(r_target.read_bytes(), verify_crc=True)
+                imu_l = decode_slp_bytes(l_target.read_bytes(), verify_crc=True)
+                gps = None
+                if watch_name:
+                    w_target = (DATA_RAW_DIR / Path(watch_name).name).resolve()
+                    if w_target.is_file() and w_target.parent == DATA_RAW_DIR.resolve():
+                        gps = load_gps_file(w_target)
+                dual = analyze_dual_boot(imu_l, imu_r, gps=gps)
+                payload = _build_slp_payload(r_target.read_bytes(), f"Bi-capteur R+L ({r_target.name})")
+                payload["dual_metrics"] = {
+                    "sync_method": dual.sync_method,
+                    "offset_ms": round(dual.offset_l_to_r_s * 1000.0, 1),
+                    "edge_similarity_pct": round(dual.mean_edge_similarity_pct, 1),
+                    "parallel_score_pct": round(dual.mean_parallel_score_pct, 1),
+                    "outside_balance_pct": round(dual.mean_outside_balance_pct, 1),
+                    "early_edging_pct": round(dual.mean_early_edging_pct, 1),
+                    "a_frame_deg": round(dual.mean_a_frame_deg, 1),
+                }
+                self._send_json(payload)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+
         if parsed.path == "/api/analyze/local":
             name = qs.get("file", [""])[0]
             target = (DATA_RAW_DIR / Path(name).name).resolve()
@@ -383,6 +426,28 @@ class SlopeHandler(SimpleHTTPRequestHandler):
             return
 
         super().do_GET()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query)
+        if parsed.path == "/api/files":
+            name = qs.get("file", [""])[0]
+            target = (DATA_RAW_DIR / Path(name).name).resolve()
+            if (
+                not name
+                or not target.is_file()
+                or target.parent != DATA_RAW_DIR.resolve()
+                or target.suffix.lower() not in {".fit", ".gpx", ".slp"}
+            ):
+                self._send_json({"error": "Fichier introuvable dans data/raw/"}, HTTPStatus.NOT_FOUND)
+                return
+            try:
+                target.unlink()
+                self._send_json({"deleted": target.name})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+        self._send_json({"error": "Endpoint inconnu"}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)

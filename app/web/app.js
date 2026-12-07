@@ -1,6 +1,13 @@
 /* ============================================================================
    SLOPE PWA — Web Bluetooth (1-2 capteurs), FlashDump 134o & Graphes COROS
    ============================================================================ */
+(() => {
+"use strict";
+
+window.addEventListener("error", (ev) => {
+  const box = document.getElementById("bleLog");
+  if (box) box.textContent = `[JS ERR] ${ev.message}\n` + box.textContent;
+});
 
 const UUID = {
   SERVICE:    "534c0001-4500-4000-8000-00805f9b34fb",
@@ -17,6 +24,7 @@ const state = {
   loadHistory: [],
   dumpChunks: new Map(),
   dumpResolve: null,
+  dumpActiveSide: null,
   syncTimer: null,
   syncT0Ms: performance.now(),
 };
@@ -56,27 +64,116 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 /* ============================================================================
    Web Bluetooth : Connexion 1 ou 2 capteurs (SLOPE-R / SLOPE-L)
    ============================================================================ */
+function formatSessionStamp() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}h${pad(d.getMinutes())}m${pad(d.getSeconds())}`;
+}
+
+function formatSlpFilename(side, stamp = formatSessionStamp()) {
+  return `slope_${side}_${stamp}.slp`;
+}
+
 function updateBleButtons() {
-  const anyConnected = Boolean(state.sensors.R || state.sensors.L);
-  ["btnStartRec", "btnStopRec", "btnEraseFlash", "btnDumpFlash"].forEach((id) => {
-    $(id).disabled = !anyConnected;
+  const active = [state.sensors.R, state.sensors.L].filter(Boolean);
+  const anyConnected = active.length > 0;
+  const anyRec = active.some((s) => s.isRecording);
+  const allAutoPaused = anyRec && active.filter((s) => s.isRecording).every((s) => s.isAutoPaused);
+  const totalBlocks = active.reduce((acc, s) => acc + (s.blocks || 0), 0);
+  const isDumping = Boolean(state.dumpResolve);
+
+  // Boutons connexion R / L (bascule Connecter / Déconnecter)
+  ["R", "L"].forEach((side) => {
+    const btn = $(`btnConnect${side}`);
+    if (state.sensors[side]) {
+      btn.textContent = `✕ Déconnecter SLOPE-${side}`;
+    } else {
+      btn.textContent = `+ Connecter SLOPE-${side}`;
+    }
   });
-  const count = (state.sensors.R ? 1 : 0) + (state.sensors.L ? 1 : 0);
-  $("topbarStatus").textContent = count > 0 ? `${count} capteur(s) BLE connecté(s)` : "Prêt · BLE / Analyse";
+
+  // États explicites des boutons Start / Stop / Effacer / Dump
+  const btnStart = $("btnStartRec");
+  const btnStop = $("btnStopRec");
+  const btnErase = $("btnEraseFlash");
+  const btnDump = $("btnDumpFlash");
+  const recPill = $("recStatePill");
+
+  btnStart.disabled = !anyConnected || anyRec || isDumping;
+  btnStop.disabled = !anyConnected || !anyRec || isDumping;
+  btnErase.disabled = !anyConnected || anyRec || isDumping;
+  btnDump.disabled = !anyConnected || isDumping;
+
+  btnStart.classList.toggle("btn-rec-active", anyRec && !allAutoPaused);
+  btnStart.textContent = anyRec ? (allAutoPaused ? "⏸ Auto-pause" : "● En cours...") : "● Start Rec";
+  btnStop.classList.toggle("btn-primary", anyRec);
+  if (!isDumping) {
+    btnDump.textContent = totalBlocks > 0
+      ? `↓ Télécharger & Analyser Flash (${totalBlocks} blocs)`
+      : "↓ Télécharger & Analyser Flash (.slp)";
+  }
+
+  if (!anyConnected) {
+    recPill.className = "pill pill-muted";
+    recPill.textContent = "Hors ligne";
+  } else if (isDumping) {
+    recPill.className = "pill pill-amber";
+    recPill.textContent = "↓ Transfert...";
+  } else if (anyRec && allAutoPaused) {
+    recPill.className = "pill pill-amber";
+    recPill.textContent = "⏸ Auto-pause";
+  } else if (anyRec) {
+    recPill.className = "pill pill-red pill-rec-live";
+    recPill.textContent = "● REC actif";
+  } else {
+    recPill.className = "pill pill-green";
+    recPill.textContent = "À l'arrêt";
+  }
+
+  $("topbarStatus").textContent = anyConnected
+    ? `${active.length} capteur(s) BLE${anyRec ? (allAutoPaused ? " · Auto-pause" : " · ● REC") : " · Connecté"}`
+    : "Prêt · BLE / Analyse";
 }
 
 async function connectSensor(side) {
+  // Si déjà connecté sur ce côté -> déconnexion propre
+  if (state.sensors[side]) {
+    try {
+      state.sensors[side].device.gatt.disconnect();
+    } catch (_) {}
+    return;
+  }
+
   if (!navigator.bluetooth) {
     logBle("Web Bluetooth indisponible ici. Utilise Chrome/Edge sur PC ou Bluefy sur iPhone.");
     return;
   }
   const targetName = side === "L" ? "SLOPE-L" : "SLOPE-R";
+  const otherSide = side === "L" ? "R" : "L";
   try {
     logBle(`Recherche de ${targetName}...`);
-    const device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: "SLOPE-" }],
-      optionalServices: [UUID.SERVICE],
-    });
+    const isIosOrBluefy = /iPad|iPhone|iPod|Bluefy/i.test(navigator.userAgent);
+    const requestOptions = isIosOrBluefy
+      ? {
+          acceptAllDevices: true,
+          optionalServices: [UUID.SERVICE],
+        }
+      : {
+          filters: [
+            { services: [UUID.SERVICE] },
+            { name: targetName },
+            { name: "SLOPE-U" },
+          ],
+          optionalServices: [UUID.SERVICE],
+        };
+    const device = await navigator.bluetooth.requestDevice(requestOptions);
+
+    // Empêcher de connecter deux fois le même capteur physique sur R et L
+    if (state.sensors[otherSide] && state.sensors[otherSide].device.id === device.id) {
+      logBle(`Refusé : ${device.name || targetName} est déjà connecté sur SLOPE-${otherSide}.`);
+      return;
+    }
+
     const server = await device.gatt.connect();
     const service = await server.getPrimaryService(UUID.SERVICE);
 
@@ -86,15 +183,28 @@ async function connectSensor(side) {
     const chrDump   = await service.getCharacteristic(UUID.FLASH_DUMP);
     const chrStatus = await service.getCharacteristic(UUID.STATUS);
 
-    const conn = { side, device, server, chrConfig, chrLive, chrSync, chrDump, chrStatus };
+    const conn = {
+      side,
+      device,
+      server,
+      chrConfig,
+      chrLive,
+      chrSync,
+      chrDump,
+      chrStatus,
+      isRecording: false,
+      isAutoPaused: false,
+      blocks: 0,
+    };
     state.sensors[side] = conn;
 
     device.addEventListener("gattserverdisconnected", () => {
       state.sensors[side] = null;
       $(`pill${side}`).className = "pill pill-muted";
       $(`pill${side}`).textContent = "Déconnecté";
-      $(`meta${side}`).textContent = "Connexion perdue.";
-      logBle(`${device.name} déconnecté.`);
+      $(`meta${side}`).textContent = side === "L" ? "Optionnel (mode bi-capteur)" : "En attente de connexion BLE...";
+      $(`batt${side}`).textContent = "-- V";
+      logBle(`${device.name || targetName} déconnecté.`);
       updateBleButtons();
     });
 
@@ -109,10 +219,25 @@ async function connectSensor(side) {
       const blocks = dv.getUint32(8, true);
       const isRec = Boolean(flags & 2);
       const isSim = Boolean(flags & 8);
-      $(`pill${side}`).className = isRec ? "pill pill-red" : "pill pill-green";
-      $(`pill${side}`).textContent = isRec ? "● REC" : "Connecté";
+      const isAutoPaused = Boolean(flags & 16);
+
+      conn.isRecording = isRec;
+      conn.isAutoPaused = isAutoPaused;
+      conn.blocks = blocks;
+
+      if (isRec && isAutoPaused) {
+        $(`pill${side}`).className = "pill pill-amber";
+        $(`pill${side}`).textContent = "⏸ Pause auto";
+      } else if (isRec) {
+        $(`pill${side}`).className = "pill pill-red pill-rec-live";
+        $(`pill${side}`).textContent = "● REC";
+      } else {
+        $(`pill${side}`).className = "pill pill-green";
+        $(`pill${side}`).textContent = "Connecté";
+      }
       $(`meta${side}`).textContent = `FW v${fwMaj}.${fwMin} · ${isSim ? "SIM" : "LSM6DS3"} · ${tempC.toFixed(1)}°C · Flash: ${blocks} blocs`;
-      $(`batt${side}`).textContent = `${(battMv / 1000).toFixed(2)} V`;
+      $(`batt${side}`).textContent = battMv > 0 ? `${(battMv / 1000).toFixed(2)} V` : "USB";
+      updateBleButtons();
     };
 
     const stVal = await chrStatus.readValue();
@@ -178,6 +303,7 @@ async function connectSensor(side) {
     // FlashDump notifications (134 octets)
     await chrDump.startNotifications();
     chrDump.addEventListener("characteristicvaluechanged", (e) => {
+      if (state.dumpActiveSide && state.dumpActiveSide !== side) return;
       const dv = e.target.value;
       if (dv.byteLength < 6) return;
       const blkIdx = dv.getUint32(0, true);
@@ -190,23 +316,27 @@ async function connectSensor(side) {
         const chunkBytes = new Uint8Array(dv.buffer, dv.byteOffset + 6, 128).slice();
         if (!state.dumpChunks.has(blkIdx)) state.dumpChunks.set(blkIdx, {});
         state.dumpChunks.get(blkIdx)[chunkId] = chunkBytes;
+        if (state.dumpResolve) {
+          $("btnDumpFlash").textContent = `↓ Transfert SLOPE-${side} (${state.dumpChunks.size} blocs)...`;
+        }
       }
     });
 
-    // Lancer le ping Sync toutes les 10 s
+    // Lancer le ping Sync toutes les 10 s sur tous les capteurs connectés
     if (!state.syncTimer) {
       state.syncTimer = setInterval(async () => {
-        const active = state.sensors.R || state.sensors.L;
-        if (!active) return;
-        const buf = new ArrayBuffer(8);
-        new DataView(buf).setBigUint64(0, BigInt(Math.round((performance.now() - state.syncT0Ms) * 1000)), true);
-        try {
-          await active.chrSync.writeValueWithoutResponse(buf);
-        } catch (_) {}
+        const connected = [state.sensors.R, state.sensors.L].filter(Boolean);
+        for (const sensor of connected) {
+          const buf = new ArrayBuffer(8);
+          new DataView(buf).setBigUint64(0, BigInt(Math.round((performance.now() - state.syncT0Ms) * 1000)), true);
+          try {
+            await sensor.chrSync.writeValueWithoutResponse(buf);
+          } catch (_) {}
+        }
       }, 10000);
     }
 
-    logBle(`Connecté à ${device.name} (${side}). Flux 104 Hz actif.`);
+    logBle(`Connecté à ${device.name || targetName} (${side}). Flux 104 Hz actif.`);
     updateBleButtons();
   } catch (err) {
     logBle(`Erreur BLE : ${err.message}`);
@@ -215,23 +345,39 @@ async function connectSensor(side) {
 
 async function sendConfigOpcode(opcode, label) {
   const active = [state.sensors.R, state.sensors.L].filter(Boolean);
+  if (!active.length) return;
+  if (opcode === 0x02 && !confirm("Effacer toute la mémoire Flash du capteur ?")) {
+    return;
+  }
   for (const s of active) {
     await s.chrConfig.writeValue(new Uint8Array([opcode]));
+    if (opcode === 0x01) {
+      s.isRecording = true;
+      s.isAutoPaused = false;
+    } else if (opcode === 0x00) {
+      s.isRecording = false;
+      s.isAutoPaused = false;
+    } else if (opcode === 0x02) {
+      s.isRecording = false;
+      s.isAutoPaused = false;
+      s.blocks = 0;
+    }
   }
   logBle(`Commande envoyée (${active.length} capteur) : ${label}`);
+  updateBleButtons();
 }
 
-async function runFlashDumpBle() {
-  const s = state.sensors.R || state.sensors.L;
-  if (!s) return;
+async function dumpSingleSensor(s, stamp, idxLabel) {
   state.dumpChunks.clear();
-  logBle("Téléchargement FlashDump BLE en cours...");
-  $("btnDumpFlash").disabled = true;
+  state.dumpActiveSide = s.side;
+  logBle(`Téléchargement FlashDump BLE SLOPE-${s.side} ${idxLabel}...`);
 
   const done = new Promise((resolve) => {
     state.dumpResolve = resolve;
     setTimeout(resolve, 60000);
   });
+  updateBleButtons();
+  $("btnDumpFlash").textContent = `↓ Transfert SLOPE-${s.side} ${idxLabel}...`;
 
   const req = new ArrayBuffer(8);
   const dv = new DataView(req);
@@ -240,13 +386,13 @@ async function runFlashDumpBle() {
   await s.chrDump.writeValue(req);
   await done;
   state.dumpResolve = null;
-  $("btnDumpFlash").disabled = false;
+  state.dumpActiveSide = null;
 
   const sorted = [...state.dumpChunks.keys()].sort((a, b) => a - b);
   const complete = sorted.filter((k) => state.dumpChunks.get(k)[0] && state.dumpChunks.get(k)[1]);
   if (complete.length === 0) {
-    logBle("Aucun bloc reçu (Flash vide ?).");
-    return;
+    logBle(`SLOPE-${s.side} : aucun bloc reçu (Flash vide ?).`);
+    return null;
   }
 
   const out = new Uint8Array(complete.length * 256);
@@ -255,20 +401,53 @@ async function runFlashDumpBle() {
     out.set(state.dumpChunks.get(blkIdx)[1], i * 256 + 128);
   });
 
-  logBle(`FlashDump OK : ${complete.length} blocs (${out.byteLength} o). Analyse...`);
-  const fname = `ble_${s.side}_${Date.now()}.slp`;
+  const fname = formatSlpFilename(s.side, stamp);
+  logBle(`FlashDump SLOPE-${s.side} OK : ${complete.length} blocs (${out.byteLength} o) → ${fname}`);
   const resp = await fetch(`/api/analyze/upload?name=${encodeURIComponent(fname)}&save=1`, {
     method: "POST",
     body: out,
   });
   const payload = await resp.json();
   if (payload.error) {
-    logBle(`Erreur décodage : ${payload.error}`);
-    return;
+    logBle(`Erreur décodage SLOPE-${s.side} : ${payload.error}`);
+    return null;
   }
-  renderAnalysis(payload);
-  switchTab("analysis");
+  return { side: s.side, fname, payload };
+}
+
+async function runFlashDumpBle() {
+  const targets = [state.sensors.R, state.sensors.L].filter(Boolean);
+  if (!targets.length) return;
+
+  const stamp = formatSessionStamp();
+  const dumped = {};
+  for (let i = 0; i < targets.length; i++) {
+    const label = targets.length > 1 ? `(${i + 1}/${targets.length})` : "";
+    const res = await dumpSingleSensor(targets[i], stamp, label);
+    if (res) dumped[res.side] = res;
+  }
+  updateBleButtons();
   refreshLocalFiles();
+
+  if (dumped.R && dumped.L) {
+    logBle("Analyse bi-capteur SLOPE-R + SLOPE-L...");
+    const resp = await fetch(
+      `/api/analyze/dual?r=${encodeURIComponent(dumped.R.fname)}&l=${encodeURIComponent(dumped.L.fname)}`
+    );
+    const dualPayload = await resp.json();
+    if (!dualPayload.error) {
+      renderAnalysis(dualPayload);
+      switchTab("analysis");
+      return;
+    }
+    logBle(`Repli mono-capteur : ${dualPayload.error}`);
+  }
+
+  const single = dumped.R || dumped.L;
+  if (single) {
+    renderAnalysis(single.payload);
+    switchTab("analysis");
+  }
 }
 
 /* ============================================================================
@@ -647,14 +826,23 @@ function renderAnalysis(data) {
   } else if (data.kind === "slp") {
     const m = data.metrics;
     mapCard.style.display = "none";
-    grid.innerHTML = [
+    const cells = [
       makeGridCell(m.blocks, "", "Blocs Flash"),
       makeGridCell(m.samples, "", "Échantillons"),
       makeGridCell(m.carving_pct, "%", "Zone Carving"),
       makeGridCell(m.vib_min_mg, "mg", "Vib min"),
       makeGridCell(m.vib_max_mg, "mg", "Vib max"),
       makeGridCell(m.max_load_g, "g", "Charge max"),
-    ].join("");
+    ];
+    if (data.dual_metrics) {
+      const dm = data.dual_metrics;
+      cells.push(
+        makeGridCell(dm.edge_similarity_pct, "%", "Similarité carres"),
+        makeGridCell(dm.parallel_score_pct, "%", "Parallélisme"),
+        makeGridCell(dm.outside_balance_pct, "%", "Appui ski ext.")
+      );
+    }
+    grid.innerHTML = cells.join("");
 
     c1.style.display = "block";
     $("chartTitle1").textContent = "Vibration Neige 50–190 Hz (mg)";
@@ -711,7 +899,10 @@ async function refreshLocalFiles() {
           <div class="list-title">${f.name}</div>
           <div class="list-sub">${f.size_kb} Ko · ${f.ext.toUpperCase()}</div>
         </div>
-        <span class="pill pill-green">Ouvrir →</span>
+        <div class="list-actions">
+          <span class="pill pill-green">Ouvrir →</span>
+          <button class="btn-icon-del" data-del="${f.name}" title="Supprimer ${f.name}" aria-label="Supprimer ${f.name}">✕</button>
+        </div>
       </div>`
       )
       .join("");
@@ -723,6 +914,20 @@ async function refreshLocalFiles() {
           renderAnalysis(payload);
           switchTab("analysis");
         }
+      });
+    });
+    list.querySelectorAll(".btn-icon-del").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const fname = btn.dataset.del;
+        if (!confirm(`Supprimer définitivement "${fname}" ?`)) return;
+        const resp = await fetch(`/api/files?file=${encodeURIComponent(fname)}`, { method: "DELETE" });
+        const payload = await resp.json();
+        if (payload.error) {
+          alert(payload.error);
+          return;
+        }
+        refreshLocalFiles();
       });
     });
   } catch (_) {}
@@ -806,3 +1011,4 @@ if ("serviceWorker" in navigator) {
 }
 
 refreshLocalFiles();
+})();

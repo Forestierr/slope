@@ -23,9 +23,10 @@ constexpr float    kGyroLsbToDps      = 0.070f;    // Sensibilité typique LSM6D
 constexpr float    kSampleGToInt16    = 32767.0f / kAccelRangeG;
 constexpr float    kSampleDpsToInt16  = 32767.0f / kGyroRangeDps;
 
-constexpr uint32_t kSleepTimeoutMs    = 180000; // Veille après 3 min d'immobilité
-constexpr uint8_t  kLiveBatchSamples  = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
-constexpr uint8_t  kFlashBlockSamples = 16;     // 16 échantillons par page Flash de 256 o
+constexpr uint32_t kSleepTimeoutMs     = 180000; // Veille après 3 min d'immobilité
+constexpr uint32_t kAutoPauseTimeoutMs = 5000;   // Auto-pause Flash après 5 s d'immobilité / télésiège
+constexpr uint8_t  kLiveBatchSamples   = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
+constexpr uint8_t  kFlashBlockSamples  = 16;     // 16 échantillons par page Flash de 256 o
 
 // ============================================================================
 // 2. Identifiants GATT BLE (UUID 128-bit Slope — docs/protocol-ble.md)
@@ -43,18 +44,22 @@ enum class BootSide : uint8_t {
     Unconfigured = 2,
 };
 
-// Bits du champ `flags` (SlopeLivePacket & SlopeFlashBlock)
+// Bits du champ `flags` (SlopeLivePacket, SlopeStatusPayload & SlopeFlashBlock)
 constexpr uint8_t kFlagBootRight     = (1u << 0); // 0 = Left, 1 = Right
-constexpr uint8_t kFlagFlashActive   = (1u << 1); // Enregistrement Flash en cours
+constexpr uint8_t kFlagFlashActive   = (1u << 1); // Enregistrement Flash armé / actif
+constexpr uint8_t kFlagImuSaturated  = (1u << 2); // Saturation accel (+/-16g) ou gyro (+/-2000 dps)
 constexpr uint8_t kFlagImuSimulated  = (1u << 3); // 1 = Mode synthétique (pas d'IMU physique détecté)
+constexpr uint8_t kFlagAutoPaused    = (1u << 4); // 1 = Enregistrement Flash en pause auto (immobile)
 
 // Commandes de contrôle pour la caractéristique `Config` (1er octet)
 enum class ConfigOpcode : uint8_t {
-    StopRecording  = 0x00,
-    StartRecording = 0x01,
-    EraseFlash     = 0x02,
-    SetBootLeft    = 0x10,
-    SetBootRight   = 0x11,
+    StopRecording   = 0x00,
+    StartRecording  = 0x01,
+    EraseFlash      = 0x02,
+    SetBootLeft     = 0x10,
+    SetBootRight    = 0x11,
+    SetAutoPauseOff = 0x20,
+    SetAutoPauseOn  = 0x21,
 };
 
 // ============================================================================

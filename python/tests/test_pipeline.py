@@ -211,6 +211,28 @@ class TestSlopePipeline(unittest.TestCase):
         self.assertIn("Score Slope", strava_txt)
         self.assertIn("1 chute", strava_txt)
 
+    def test_dual_boot_alignment_and_carv_metrics(self) -> None:
+        from slope.io import ImuStream
+        from slope.metrics.dual import analyze_dual_boot
+
+        sim = simulate_ski_run(duration_ski_s=20.0, mode="carving", seed=21)
+        right = sim.imu_104
+        # Simuler un capteur gauche décalé de +1.35 s dans son horloge locale
+        true_offset = 1.35
+        left = ImuStream(
+            t_s=right.t_s - true_offset,
+            accel_mps2=right.accel_mps2.copy(),
+            gyro_rads=right.gyro_rads.copy(),
+            vib_rms_mps2=right.vib_rms_mps2.copy(),
+            boot_side="L",
+        )
+        dual = analyze_dual_boot(left, right, gps=sim.gps_1hz)
+        self.assertAlmostEqual(dual.offset_l_to_r_s, true_offset, delta=0.05)
+        self.assertGreaterEqual(len(dual.dual_turns), 4)
+        self.assertGreater(dual.mean_edge_similarity_pct, 90.0)
+        self.assertGreater(dual.mean_parallel_score_pct, 90.0)
+        self.assertAlmostEqual(dual.mean_outside_balance_pct, 50.0, delta=3.0)
+
 
 if __name__ == "__main__":
     unittest.main()
