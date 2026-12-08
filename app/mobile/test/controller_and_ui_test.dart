@@ -372,6 +372,20 @@ void main() {
 
       expect(find.text('Score Slope'), findsOneWidget);
       expect(find.text('Copier Strava'), findsOneWidget);
+      expect(controller.currentReport?.geoMapData, isNotNull);
+      expect(find.text('Pistes Dark'), findsOneWidget);
+
+      // Open interactive FullscreenMapScreen, toggle style & verify piste legend.
+      await tester.tap(find.text('Carte'));
+      await tester.pumpAndSettle();
+      expect(find.text('Topo Neige'), findsOneWidget);
+      expect(find.text('Satellite'), findsOneWidget);
+      expect(find.text('Verte'), findsOneWidget);
+      expect(find.text('Noire'), findsOneWidget);
+      await tester.tap(find.text('Satellite'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
       // Scroll down to first interactive chart card and tap to open FullscreenChartScreen.
       final chartFinder = find.text('Angle de Carre 3D (°)');

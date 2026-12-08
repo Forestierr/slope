@@ -792,11 +792,11 @@ class _ProfileTabState extends State<ProfileTab> {
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
-                      'Carte des pistes OpenSkiMap',
+                      'Carte des pistes (OpenSnowMap)',
                       style: TextStyle(fontSize: 13.5),
                     ),
                     subtitle: const Text(
-                      'Afficher les pistes & remontées (Lot 3)',
+                      'Pistes vertes/bleues/rouges/noires & remontées mécaniques',
                       style: CorosText.subLabel,
                     ),
                     value: s.useOpenSkiMap,

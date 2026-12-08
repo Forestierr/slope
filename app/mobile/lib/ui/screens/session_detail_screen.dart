@@ -8,7 +8,9 @@ import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/screens/fullscreen_chart_screen.dart';
+import 'package:slope_mobile/ui/screens/fullscreen_map_screen.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/ski_trail_map.dart';
 
 /// Full-page COROS session inspection screen:
 /// - Sources & 1-click fusion bar (`SLOPE-R` / `SLOPE-L` / `GPS .fit`)
@@ -116,8 +118,20 @@ class SessionDetailScreen extends StatelessWidget {
           const SizedBox(height: 12),
         ],
 
-        // 1. Topographic ENU Map
-        if (report.mapData != null) ...[
+        // 1. OpenSnowMap Ski Trail Map (with offline ENU fallback)
+        if (report.geoMapData != null && controller.settings.useOpenSkiMap) ...[
+          CorosSkiTrailMap(
+            geoData: report.geoMapData!,
+            fallbackEnuData: report.mapData,
+            onExpandFullscreen: (style) => _openFullscreenMap(
+              context,
+              geoData: report.geoMapData!,
+              title: session?.title ?? report.title,
+              initialStyle: style,
+            ),
+          ),
+          const SizedBox(height: 12),
+        ] else if (report.mapData != null) ...[
           CorosEnuMap(mapData: report.mapData!),
           const SizedBox(height: 12),
         ],
@@ -606,66 +620,106 @@ class SessionDetailScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Détail des ${report.runs.length} descentes',
-                  style: CorosText.cardTitle,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Détail des ${report.runs.length} descentes',
+                        style: CorosText.cardTitle,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (report.geoMapData != null) ...[
+                      const SizedBox(width: 8),
+                      const Text('Taper = carte ⤢', style: CorosText.subLabel),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 8),
                 for (var i = 0; i < report.runs.length; i++) ...[
                   if (i > 0) const Divider(height: 12, color: CorosColors.grid),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: report.geoMapData == null
+                        ? null
+                        : () => _openFullscreenMap(
+                              context,
+                              geoData: report.geoMapData!,
+                              title: session?.title ?? report.title,
+                              initialRunIndex: report.runs[i].runIndex,
+                            ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  'Run #${report.runs[i].runIndex}',
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                                Row(
+                                  children: [
+                                    Text(
+                                      'Run #${report.runs[i].runIndex}',
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    CorosPill(
+                                      label:
+                                          '${report.runs[i].meanSlopeDeg.toStringAsFixed(1)}°',
+                                      tone: PillTone.green,
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(width: 8),
-                                CorosPill(
-                                  label:
-                                      '${report.runs[i].meanSlopeDeg.toStringAsFixed(1)}°',
-                                  tone: PillTone.green,
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${(report.runs[i].distanceM / 1000.0).toStringAsFixed(2)} km · '
+                                  'D- ${report.runs[i].verticalDropM.round()} m · '
+                                  '${report.runs[i].durationS.round()} s',
+                                  style: CorosText.subLabel,
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${(report.runs[i].distanceM / 1000.0).toStringAsFixed(2)} km · '
-                              'D- ${report.runs[i].verticalDropM.round()} m · '
-                              '${report.runs[i].durationS.round()} s',
-                              style: CorosText.subLabel,
-                            ),
-                          ],
-                        ),
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            '${report.runs[i].maxSpeedKmh.toStringAsFixed(1)} km/h',
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              color: CorosColors.neonGreen,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
                           ),
-                          Text(
-                            'moy ${report.runs[i].avgSpeedKmh.toStringAsFixed(1)}',
-                            style: CorosText.subLabel,
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '${report.runs[i].maxSpeedKmh.toStringAsFixed(1)} km/h',
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                      color: CorosColors.neonGreen,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    'moy ${report.runs[i].avgSpeedKmh.toStringAsFixed(1)}',
+                                    style: CorosText.subLabel,
+                                  ),
+                                ],
+                              ),
+                              if (report.geoMapData != null) ...[
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.chevron_right,
+                                  size: 16,
+                                  color: CorosColors.muted,
+                                ),
+                              ],
+                            ],
                           ),
                         ],
                       ),
-                    ],
+                    ),
                   ),
                 ],
               ],
@@ -673,6 +727,27 @@ class SessionDetailScreen extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+
+  void _openFullscreenMap(
+    BuildContext context, {
+    required GeoMapData geoData,
+    required String title,
+    SkiMapStyle initialStyle = SkiMapStyle.darkPistes,
+    int? initialRunIndex,
+  }) {
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => FullscreenMapScreen(
+            geoData: geoData,
+            title: title,
+            initialStyle: initialStyle,
+            initialRunIndex: initialRunIndex,
+          ),
+        ),
+      ),
     );
   }
 

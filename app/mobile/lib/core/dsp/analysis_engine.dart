@@ -84,6 +84,52 @@ class EnuMapData {
   final List<MapRunTrack> runs;
 }
 
+/// WGS84 ski run polyline & summary for OpenSnowMap / OpenSkiMap rendering.
+class GeoRunTrack {
+  const GeoRunTrack({
+    required this.index,
+    required this.startLat,
+    required this.startLon,
+    required this.points,
+    this.maxSpeedKmh = 0.0,
+    this.verticalDropM = 0.0,
+    this.distanceM = 0.0,
+    this.meanSlopeDeg = 0.0,
+  });
+
+  final int index;
+  final double startLat;
+  final double startLon;
+  final List<(double lat, double lon)> points;
+  final double maxSpeedKmh;
+  final double verticalDropM;
+  final double distanceM;
+  final double meanSlopeDeg;
+}
+
+/// WGS84 geodetic map payload for interactive OpenSnowMap / OpenSkiMap views.
+class GeoMapData {
+  const GeoMapData({
+    required this.titlePill,
+    required this.altPill,
+    required this.background,
+    required this.runs,
+    required this.minLat,
+    required this.maxLat,
+    required this.minLon,
+    required this.maxLon,
+  });
+
+  final String titlePill;
+  final String altPill;
+  final List<(double lat, double lon)> background;
+  final List<GeoRunTrack> runs;
+  final double minLat;
+  final double maxLat;
+  final double minLon;
+  final double maxLon;
+}
+
 /// Unified analysis payload displayed in the COROS Session Detail view.
 class AnalysisReport {
   const AnalysisReport({
@@ -98,6 +144,7 @@ class AnalysisReport {
     required this.chart2,
     this.extraSeries = const [],
     this.mapData,
+    this.geoMapData,
     this.coachTips = const [],
     this.jumps = const [],
     this.falls = const [],
@@ -121,6 +168,7 @@ class AnalysisReport {
   final ChartSeriesData chart2;
   final List<ChartSeriesData> extraSeries;
   final EnuMapData? mapData;
+  final GeoMapData? geoMapData;
   final List<CoachTip> coachTips;
   final List<JumpEvent> jumps;
   final List<FallEvent> falls;
@@ -399,26 +447,7 @@ abstract final class AnalysisEngine {
         : (validHr.reduce((a, b) => a + b) / validHr.length).round();
     final maxHr = validHr.isEmpty ? 0 : validHr.reduce(math.max).round();
 
-    final stepMap = math.max(1, n ~/ 550);
-    final mapBg = <(double, double)>[
-      for (var i = 0; i < n; i += stepMap) (trk.posEnuM[i].x, trk.posEnuM[i].y),
-    ];
-    final mapRuns = <MapRunTrack>[];
-    for (final r in runs) {
-      final len = r.iEnd - r.iStart + 1;
-      final st = math.max(1, len ~/ 90);
-      final pts = <(double, double)>[
-        for (var i = r.iStart; i <= r.iEnd; i += st)
-          (trk.posEnuM[i].x, trk.posEnuM[i].y),
-      ];
-      mapRuns.add(
-        MapRunTrack(
-          index: r.runIndex,
-          start: (trk.posEnuM[r.iStart].x, trk.posEnuM[r.iStart].y),
-          points: pts,
-        ),
-      );
-    }
+    final (enuMap, geoMap) = _buildMapsFromTrack(trk, runs);
 
     final skiVAvg = runs.isEmpty
         ? 0.0
@@ -445,12 +474,8 @@ abstract final class AnalysisEngine {
       heroValue: stats.totalSkiDistKm.toStringAsFixed(2),
       heroUnit: 'km',
       heroLabel: 'Distance de descente',
-      mapData: EnuMapData(
-        titlePill: '${runs.length} descentes détectées',
-        altPill: '$altMin m → $altMax m',
-        background: mapBg,
-        runs: mapRuns,
-      ),
+      mapData: enuMap,
+      geoMapData: geoMap,
       gridItems: [
         KpiGridItem(value: '${runs.length}', label: 'Descentes'),
         KpiGridItem(
@@ -660,6 +685,15 @@ abstract final class AnalysisEngine {
         ? speedKmh.reduce(math.max)
         : 0.0;
 
+    EnuMapData? enuMap;
+    GeoMapData? geoMap;
+    if (sourceTrack != null && sourceTrack.length >= 2) {
+      final (detectedRuns, _) = segmentWatchDay(sourceTrack);
+      final (eMap, gMap) = _buildMapsFromTrack(sourceTrack, detectedRuns);
+      enuMap = eMap;
+      geoMap = gMap;
+    }
+
     return AnalysisReport(
       kind: AnalysisKind.imu,
       title: title,
@@ -667,6 +701,8 @@ abstract final class AnalysisEngine {
       heroValue: s.slopeScore.toStringAsFixed(1),
       heroUnit: '/100',
       heroLabel: 'Score Slope',
+      mapData: enuMap,
+      geoMapData: geoMap,
       gridItems: [
         KpiGridItem(value: '${s.turns.length}', label: 'Virages'),
         KpiGridItem(
@@ -754,5 +790,141 @@ abstract final class AnalysisEngine {
         durationS: tRel.isNotEmpty ? tRel.last : 0.0,
       ),
     );
+  }
+
+  static (EnuMapData, GeoMapData?) _buildMapsFromTrack(
+    GpsTrack trk,
+    List<SkiRunSegment> runs,
+  ) {
+    final n = trk.length;
+    final alt = trk.altM ?? [for (final p in trk.posEnuM) p.z];
+    final altMin = alt.isEmpty ? 0 : alt.reduce(math.min).round();
+    final altMax = alt.isEmpty ? 0 : alt.reduce(math.max).round();
+    final titlePill = runs.isNotEmpty
+        ? '${runs.length} descente${runs.length > 1 ? 's' : ''}'
+        : 'Trace GPS ($n pts)';
+    final altPill = '$altMin m → $altMax m';
+
+    final stepBg = math.max(1, n ~/ 550);
+    final enuBg = <(double, double)>[
+      for (var i = 0; i < n; i += stepBg) (trk.posEnuM[i].x, trk.posEnuM[i].y),
+    ];
+    final enuRuns = <MapRunTrack>[];
+    for (final r in runs) {
+      final len = r.iEnd - r.iStart + 1;
+      final st = math.max(1, len ~/ 90);
+      final pts = <(double, double)>[
+        for (var i = r.iStart; i <= r.iEnd; i += st)
+          (trk.posEnuM[i].x, trk.posEnuM[i].y),
+      ];
+      enuRuns.add(
+        MapRunTrack(
+          index: r.runIndex,
+          start: (trk.posEnuM[r.iStart].x, trk.posEnuM[r.iStart].y),
+          points: pts,
+        ),
+      );
+    }
+    if (enuRuns.isEmpty && enuBg.length >= 2) {
+      enuRuns.add(MapRunTrack(index: 1, start: enuBg.first, points: enuBg));
+    }
+
+    final enuMap = EnuMapData(
+      titlePill: titlePill,
+      altPill: altPill,
+      background: enuBg,
+      runs: enuRuns,
+    );
+
+    final lats = trk.latDeg;
+    final lons = trk.lonDeg;
+    if (lats == null ||
+        lons == null ||
+        lats.length < 2 ||
+        lons.length < 2 ||
+        lats.length != lons.length) {
+      return (enuMap, null);
+    }
+
+    var minLat = double.infinity;
+    var maxLat = double.negativeInfinity;
+    var minLon = double.infinity;
+    var maxLon = double.negativeInfinity;
+    final geoBg = <(double, double)>[];
+    for (var i = 0; i < lats.length; i += stepBg) {
+      final lat = lats[i];
+      final lon = lons[i];
+      if (!lat.isFinite || !lon.isFinite) {
+        continue;
+      }
+      if (lat < minLat) {
+        minLat = lat;
+      }
+      if (lat > maxLat) {
+        maxLat = lat;
+      }
+      if (lon < minLon) {
+        minLon = lon;
+      }
+      if (lon > maxLon) {
+        maxLon = lon;
+      }
+      geoBg.add((lat, lon));
+    }
+    if (geoBg.length < 2 || !minLat.isFinite || !minLon.isFinite) {
+      return (enuMap, null);
+    }
+
+    final geoRuns = <GeoRunTrack>[];
+    for (final r in runs) {
+      final iStart = r.iStart.clamp(0, lats.length - 1);
+      final iEnd = r.iEnd.clamp(iStart, lats.length - 1);
+      final len = iEnd - iStart + 1;
+      final st = math.max(1, len ~/ 120);
+      final pts = <(double, double)>[];
+      for (var i = iStart; i <= iEnd; i += st) {
+        final lat = lats[i];
+        final lon = lons[i];
+        if (lat.isFinite && lon.isFinite) {
+          pts.add((lat, lon));
+        }
+      }
+      if (pts.length >= 2) {
+        geoRuns.add(
+          GeoRunTrack(
+            index: r.runIndex,
+            startLat: pts.first.$1,
+            startLon: pts.first.$2,
+            points: pts,
+            maxSpeedKmh: r.maxSpeedKmh,
+            verticalDropM: r.verticalDropM,
+            distanceM: r.distanceM,
+            meanSlopeDeg: r.meanSlopeDeg,
+          ),
+        );
+      }
+    }
+    if (geoRuns.isEmpty && geoBg.length >= 2) {
+      geoRuns.add(
+        GeoRunTrack(
+          index: 1,
+          startLat: geoBg.first.$1,
+          startLon: geoBg.first.$2,
+          points: geoBg,
+        ),
+      );
+    }
+
+    final geoMap = GeoMapData(
+      titlePill: titlePill,
+      altPill: altPill,
+      background: geoBg,
+      runs: geoRuns,
+      minLat: minLat,
+      maxLat: maxLat,
+      minLon: minLon,
+      maxLon: maxLon,
+    );
+    return (enuMap, geoMap);
   }
 }
