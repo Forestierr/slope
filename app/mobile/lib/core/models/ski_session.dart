@@ -1,0 +1,553 @@
+/// Core domain models for unified Slope sessions, user profile, ski gear,
+/// app settings, and personal records (JSON-serializable, pure Dart).
+library;
+
+/// Supported snow sports disciplines (aligned with `docs/roadmap.md` § 9).
+enum SkiDiscipline {
+  alpine('alpine', 'Ski Alpin'),
+  freeride('freeride', 'Freeride'),
+  touring('touring', 'Ski de rando'),
+  crossCountry('cross_country', 'Ski de fond');
+
+  const SkiDiscipline(this.id, this.label);
+
+  final String id;
+  final String label;
+
+  static SkiDiscipline fromId(String? raw) => SkiDiscipline.values.firstWhere(
+        (d) => d.id == raw,
+        orElse: () => SkiDiscipline.alpine,
+      );
+}
+
+/// Audio coaching trigger mode (Phase P4).
+enum AudioCoachMode {
+  off('off', 'Désactivé'),
+  endOfRun('end_of_run', 'Stats en fin de piste'),
+  realtime('realtime', 'Temps réel (virages)');
+
+  const AudioCoachMode(this.id, this.label);
+
+  final String id;
+  final String label;
+
+  static AudioCoachMode fromId(String? raw) => AudioCoachMode.values.firstWhere(
+        (m) => m.id == raw,
+        orElse: () => AudioCoachMode.endOfRun,
+      );
+}
+
+/// Primary biomechanical coaching focus.
+enum AudioCoachFocus {
+  edgeAngle('edge_angle', 'Angle de carre'),
+  carving('carving', 'Pureté Carving'),
+  symmetry('symmetry', 'Symétrie G/D');
+
+  const AudioCoachFocus(this.id, this.label);
+
+  final String id;
+  final String label;
+
+  static AudioCoachFocus fromId(String? raw) =>
+      AudioCoachFocus.values.firstWhere(
+        (f) => f.id == raw,
+        orElse: () => AudioCoachFocus.carving,
+      );
+}
+
+/// A pair of skis + boots tracked in the user's gear quiver.
+class SkiGear {
+  const SkiGear({
+    required this.id,
+    required this.name,
+    required this.category,
+    this.lengthCm = 175,
+    this.radiusM = 15.0,
+    this.bootModel = '',
+  });
+
+  factory SkiGear.fromJson(Map<String, Object?> json) => SkiGear(
+        id: (json['id'] as String?) ?? 'gear_default',
+        name: (json['name'] as String?) ?? 'Skis Piste',
+        category: (json['category'] as String?) ?? 'Piste / Carving',
+        lengthCm: (json['lengthCm'] as num?)?.toInt() ?? 175,
+        radiusM: (json['radiusM'] as num?)?.toDouble() ?? 15.0,
+        bootModel: (json['bootModel'] as String?) ?? '',
+      );
+
+  final String id;
+  final String name;
+  final String category;
+  final int lengthCm;
+  final double radiusM;
+  final String bootModel;
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'name': name,
+        'category': category,
+        'lengthCm': lengthCm,
+        'radiusM': radiusM,
+        'bootModel': bootModel,
+      };
+}
+
+/// Skier profile persisted locally on device.
+class UserProfile {
+  const UserProfile({
+    this.displayName = 'Skieur Slope',
+    this.skiLevel = 'Confirmé',
+    this.heightCm = 178,
+    this.weightKg = 74,
+    this.gear = const [
+      SkiGear(
+        id: 'gear_default',
+        name: 'Skis Alpin Principaux',
+        category: 'Piste / Carving',
+        radiusM: 15.5,
+      ),
+    ],
+    this.defaultGearId = 'gear_default',
+  });
+
+  factory UserProfile.fromJson(Map<String, Object?> json) {
+    final rawGear = json['gear'];
+    final gearList = <SkiGear>[];
+    if (rawGear is List) {
+      for (final item in rawGear) {
+        if (item is Map) {
+          gearList.add(SkiGear.fromJson(item.cast<String, Object?>()));
+        }
+      }
+    }
+    return UserProfile(
+      displayName: (json['displayName'] as String?) ?? 'Skieur Slope',
+      skiLevel: (json['skiLevel'] as String?) ?? 'Confirmé',
+      heightCm: (json['heightCm'] as num?)?.toInt() ?? 178,
+      weightKg: (json['weightKg'] as num?)?.toInt() ?? 74,
+      gear: gearList.isNotEmpty ? gearList : const UserProfile().gear,
+      defaultGearId: (json['defaultGearId'] as String?) ?? 'gear_default',
+    );
+  }
+
+  final String displayName;
+  final String skiLevel;
+  final int heightCm;
+  final int weightKg;
+  final List<SkiGear> gear;
+  final String? defaultGearId;
+
+  String get initials {
+    final parts = displayName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) {
+      return 'SL';
+    }
+    if (parts.length == 1) {
+      return parts.first
+          .substring(0, parts.first.length >= 2 ? 2 : 1)
+          .toUpperCase();
+    }
+    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  UserProfile copyWith({
+    String? displayName,
+    String? skiLevel,
+    int? heightCm,
+    int? weightKg,
+    List<SkiGear>? gear,
+    String? defaultGearId,
+  }) =>
+      UserProfile(
+        displayName: displayName ?? this.displayName,
+        skiLevel: skiLevel ?? this.skiLevel,
+        heightCm: heightCm ?? this.heightCm,
+        weightKg: weightKg ?? this.weightKg,
+        gear: gear ?? this.gear,
+        defaultGearId: defaultGearId ?? this.defaultGearId,
+      );
+
+  Map<String, Object?> toJson() => {
+        'displayName': displayName,
+        'skiLevel': skiLevel,
+        'heightCm': heightCm,
+        'weightKg': weightKg,
+        'gear': [for (final g in gear) g.toJson()],
+        'defaultGearId': defaultGearId,
+      };
+}
+
+/// Application preferences persisted locally on device.
+class AppSettings {
+  const AppSettings({
+    this.recordPhoneGps = true,
+    this.useIphoneBarometer = true,
+    this.audioCoachMode = AudioCoachMode.endOfRun,
+    this.audioCoachFocus = AudioCoachFocus.carving,
+    this.audioDuckMusic = true,
+    this.autoPauseSensors = true,
+    this.useOpenSkiMap = true,
+  });
+
+  factory AppSettings.fromJson(Map<String, Object?> json) => AppSettings(
+        recordPhoneGps: (json['recordPhoneGps'] as bool?) ?? true,
+        useIphoneBarometer: (json['useIphoneBarometer'] as bool?) ?? true,
+        audioCoachMode:
+            AudioCoachMode.fromId(json['audioCoachMode'] as String?),
+        audioCoachFocus:
+            AudioCoachFocus.fromId(json['audioCoachFocus'] as String?),
+        audioDuckMusic: (json['audioDuckMusic'] as bool?) ?? true,
+        autoPauseSensors: (json['autoPauseSensors'] as bool?) ?? true,
+        useOpenSkiMap: (json['useOpenSkiMap'] as bool?) ?? true,
+      );
+
+  final bool recordPhoneGps;
+  final bool useIphoneBarometer;
+  final AudioCoachMode audioCoachMode;
+  final AudioCoachFocus audioCoachFocus;
+  final bool audioDuckMusic;
+  final bool autoPauseSensors;
+  final bool useOpenSkiMap;
+
+  AppSettings copyWith({
+    bool? recordPhoneGps,
+    bool? useIphoneBarometer,
+    AudioCoachMode? audioCoachMode,
+    AudioCoachFocus? audioCoachFocus,
+    bool? audioDuckMusic,
+    bool? autoPauseSensors,
+    bool? useOpenSkiMap,
+  }) =>
+      AppSettings(
+        recordPhoneGps: recordPhoneGps ?? this.recordPhoneGps,
+        useIphoneBarometer: useIphoneBarometer ?? this.useIphoneBarometer,
+        audioCoachMode: audioCoachMode ?? this.audioCoachMode,
+        audioCoachFocus: audioCoachFocus ?? this.audioCoachFocus,
+        audioDuckMusic: audioDuckMusic ?? this.audioDuckMusic,
+        autoPauseSensors: autoPauseSensors ?? this.autoPauseSensors,
+        useOpenSkiMap: useOpenSkiMap ?? this.useOpenSkiMap,
+      );
+
+  Map<String, Object?> toJson() => {
+        'recordPhoneGps': recordPhoneGps,
+        'useIphoneBarometer': useIphoneBarometer,
+        'audioCoachMode': audioCoachMode.id,
+        'audioCoachFocus': audioCoachFocus.id,
+        'audioDuckMusic': audioDuckMusic,
+        'autoPauseSensors': autoPauseSensors,
+        'useOpenSkiMap': useOpenSkiMap,
+      };
+}
+
+/// References to raw files attached to a single [SkiSession].
+class SessionSources {
+  const SessionSources({this.slpRightFile, this.slpLeftFile, this.gpsFile});
+
+  factory SessionSources.fromJson(Map<String, Object?> json) => SessionSources(
+        slpRightFile: json['slpRightFile'] as String?,
+        slpLeftFile: json['slpLeftFile'] as String?,
+        gpsFile: json['gpsFile'] as String?,
+      );
+
+  final String? slpRightFile;
+  final String? slpLeftFile;
+  final String? gpsFile;
+
+  bool get hasRightSlp => slpRightFile != null && slpRightFile!.isNotEmpty;
+  bool get hasLeftSlp => slpLeftFile != null && slpLeftFile!.isNotEmpty;
+  bool get hasAnySlp => hasRightSlp || hasLeftSlp;
+  bool get hasGps => gpsFile != null && gpsFile!.isNotEmpty;
+  bool get isDualBoot => hasRightSlp && hasLeftSlp;
+  bool get isFused => hasAnySlp && hasGps;
+
+  String? get primarySlpFile => hasRightSlp ? slpRightFile : slpLeftFile;
+
+  List<String> get allFilenames => [
+        if (hasRightSlp) slpRightFile!,
+        if (hasLeftSlp) slpLeftFile!,
+        if (hasGps) gpsFile!,
+      ];
+
+  SessionSources copyWith({
+    String? slpRightFile,
+    String? slpLeftFile,
+    String? gpsFile,
+  }) =>
+      SessionSources(
+        slpRightFile: slpRightFile ?? this.slpRightFile,
+        slpLeftFile: slpLeftFile ?? this.slpLeftFile,
+        gpsFile: gpsFile ?? this.gpsFile,
+      );
+
+  Map<String, Object?> toJson() => {
+        if (hasRightSlp) 'slpRightFile': slpRightFile,
+        if (hasLeftSlp) 'slpLeftFile': slpLeftFile,
+        if (hasGps) 'gpsFile': gpsFile,
+      };
+}
+
+/// Cached lightweight KPIs for fast rendering in Progression & Activities tabs.
+class SessionSummaryCache {
+  const SessionSummaryCache({
+    required this.kind,
+    this.slopeScore,
+    this.meanMaxEdgeDeg,
+    this.carvingPct,
+    this.symmetryPct,
+    this.turnsCount = 0,
+    this.runsCount = 0,
+    this.dropM = 0,
+    this.distKm = 0,
+    this.maxSpeedKmh = 0,
+    this.jumpsCount = 0,
+    this.fallsCount = 0,
+    this.durationS = 0,
+  });
+
+  factory SessionSummaryCache.fromJson(Map<String, Object?> json) =>
+      SessionSummaryCache(
+        kind: (json['kind'] as String?) ?? 'slp',
+        slopeScore: (json['slopeScore'] as num?)?.toDouble(),
+        meanMaxEdgeDeg: (json['meanMaxEdgeDeg'] as num?)?.toDouble(),
+        carvingPct: (json['carvingPct'] as num?)?.toDouble(),
+        symmetryPct: (json['symmetryPct'] as num?)?.toDouble(),
+        turnsCount: (json['turnsCount'] as num?)?.toInt() ?? 0,
+        runsCount: (json['runsCount'] as num?)?.toInt() ?? 0,
+        dropM: (json['dropM'] as num?)?.toDouble() ?? 0,
+        distKm: (json['distKm'] as num?)?.toDouble() ?? 0,
+        maxSpeedKmh: (json['maxSpeedKmh'] as num?)?.toDouble() ?? 0,
+        jumpsCount: (json['jumpsCount'] as num?)?.toInt() ?? 0,
+        fallsCount: (json['fallsCount'] as num?)?.toInt() ?? 0,
+        durationS: (json['durationS'] as num?)?.toDouble() ?? 0,
+      );
+
+  final String kind; // 'watch' | 'imu' | 'slp'
+  final double? slopeScore;
+  final double? meanMaxEdgeDeg;
+  final double? carvingPct;
+  final double? symmetryPct;
+  final int turnsCount;
+  final int runsCount;
+  final double dropM;
+  final double distKm;
+  final double maxSpeedKmh;
+  final int jumpsCount;
+  final int fallsCount;
+  final double durationS;
+
+  Map<String, Object?> toJson() => {
+        'kind': kind,
+        if (slopeScore != null) 'slopeScore': slopeScore,
+        if (meanMaxEdgeDeg != null) 'meanMaxEdgeDeg': meanMaxEdgeDeg,
+        if (carvingPct != null) 'carvingPct': carvingPct,
+        if (symmetryPct != null) 'symmetryPct': symmetryPct,
+        'turnsCount': turnsCount,
+        'runsCount': runsCount,
+        'dropM': dropM,
+        'distKm': distKm,
+        'maxSpeedKmh': maxSpeedKmh,
+        'jumpsCount': jumpsCount,
+        'fallsCount': fallsCount,
+        'durationS': durationS,
+      };
+}
+
+/// Unified ski outing uniting 1-2 IMU `.slp` logs and/or a `.fit`/`.gpx` track.
+class SkiSession {
+  const SkiSession({
+    required this.id,
+    required this.title,
+    required this.createdAtUtc,
+    required this.sources,
+    this.discipline = SkiDiscipline.alpine,
+    this.gearId,
+    this.summaryCache,
+  });
+
+  factory SkiSession.fromJson(Map<String, Object?> json) {
+    final rawSources = json['sources'];
+    final rawSummary = json['summaryCache'];
+    return SkiSession(
+      id: (json['id'] as String?) ?? 'session_unknown',
+      title: (json['title'] as String?) ?? 'Sortie Ski',
+      createdAtUtc:
+          DateTime.tryParse((json['createdAtUtc'] as String?) ?? '')?.toUtc() ??
+              DateTime.now().toUtc(),
+      discipline: SkiDiscipline.fromId(json['discipline'] as String?),
+      gearId: json['gearId'] as String?,
+      sources: rawSources is Map
+          ? SessionSources.fromJson(rawSources.cast<String, Object?>())
+          : const SessionSources(),
+      summaryCache: rawSummary is Map
+          ? SessionSummaryCache.fromJson(rawSummary.cast<String, Object?>())
+          : null,
+    );
+  }
+
+  final String id;
+  final String title;
+  final DateTime createdAtUtc;
+  final SkiDiscipline discipline;
+  final String? gearId;
+  final SessionSources sources;
+  final SessionSummaryCache? summaryCache;
+
+  SkiSession copyWith({
+    String? title,
+    DateTime? createdAtUtc,
+    SkiDiscipline? discipline,
+    String? gearId,
+    SessionSources? sources,
+    SessionSummaryCache? summaryCache,
+  }) =>
+      SkiSession(
+        id: id,
+        title: title ?? this.title,
+        createdAtUtc: createdAtUtc ?? this.createdAtUtc,
+        discipline: discipline ?? this.discipline,
+        gearId: gearId ?? this.gearId,
+        sources: sources ?? this.sources,
+        summaryCache: summaryCache ?? this.summaryCache,
+      );
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'title': title,
+        'createdAtUtc': createdAtUtc.toIso8601String(),
+        'discipline': discipline.id,
+        if (gearId != null) 'gearId': gearId,
+        'sources': sources.toJson(),
+        if (summaryCache != null) 'summaryCache': summaryCache!.toJson(),
+      };
+}
+
+/// Aggregated season statistics and personal records computed across sessions.
+class PersonalRecords {
+  const PersonalRecords({
+    this.totalSessions = 0,
+    this.meanSlopeScore = 0,
+    this.bestSlopeScore = 0,
+    this.meanMaxEdgeDeg = 0,
+    this.bestMaxEdgeDeg = 0,
+    this.meanCarvingPct = 0,
+    this.meanSymmetryPct = 0,
+    this.totalDropM = 0,
+    this.totalDistKm = 0,
+    this.maxSpeedKmh = 0,
+    this.totalTurns = 0,
+    this.totalJumps = 0,
+    this.recentCarvingPcts = const [],
+  });
+
+  factory PersonalRecords.fromSessions(List<SkiSession> sessions) {
+    if (sessions.isEmpty) {
+      return const PersonalRecords();
+    }
+    var scoreSum = 0.0;
+    var scoreCount = 0;
+    var bestScore = 0.0;
+
+    var edgeSum = 0.0;
+    var edgeCount = 0;
+    var bestEdge = 0.0;
+
+    var carveSum = 0.0;
+    var carveCount = 0;
+    var symSum = 0.0;
+    var symCount = 0;
+
+    var totalDrop = 0.0;
+    var totalDist = 0.0;
+    var maxSpeed = 0.0;
+    var totalTurns = 0;
+    var totalJumps = 0;
+    final recentCarving = <double>[];
+
+    for (final s in sessions) {
+      final c = s.summaryCache;
+      if (c == null) {
+        continue;
+      }
+      if (c.slopeScore != null && c.slopeScore! > 0) {
+        scoreSum += c.slopeScore!;
+        scoreCount++;
+        if (c.slopeScore! > bestScore) {
+          bestScore = c.slopeScore!;
+        }
+      }
+      if (c.meanMaxEdgeDeg != null && c.meanMaxEdgeDeg! > 0) {
+        edgeSum += c.meanMaxEdgeDeg!;
+        edgeCount++;
+        if (c.meanMaxEdgeDeg! > bestEdge) {
+          bestEdge = c.meanMaxEdgeDeg!;
+        }
+      }
+      if (c.carvingPct != null) {
+        carveSum += c.carvingPct!;
+        carveCount++;
+        if (recentCarving.length < 7) {
+          recentCarving.add(c.carvingPct!);
+        }
+      }
+      if (c.symmetryPct != null && c.symmetryPct! > 0) {
+        symSum += c.symmetryPct!;
+        symCount++;
+      }
+      totalDrop += c.dropM;
+      totalDist += c.distKm;
+      if (c.maxSpeedKmh > maxSpeed) {
+        maxSpeed = c.maxSpeedKmh;
+      }
+      totalTurns += c.turnsCount;
+      totalJumps += c.jumpsCount;
+    }
+
+    return PersonalRecords(
+      totalSessions: sessions.length,
+      meanSlopeScore: scoreCount > 0 ? scoreSum / scoreCount : 0.0,
+      bestSlopeScore: bestScore,
+      meanMaxEdgeDeg: edgeCount > 0 ? edgeSum / edgeCount : 0.0,
+      bestMaxEdgeDeg: bestEdge,
+      meanCarvingPct: carveCount > 0 ? carveSum / carveCount : 0.0,
+      meanSymmetryPct: symCount > 0 ? symSum / symCount : 0.0,
+      totalDropM: totalDrop,
+      totalDistKm: totalDist,
+      maxSpeedKmh: maxSpeed,
+      totalTurns: totalTurns,
+      totalJumps: totalJumps,
+      recentCarvingPcts: recentCarving.reversed.toList(),
+    );
+  }
+
+  final int totalSessions;
+  final double meanSlopeScore;
+  final double bestSlopeScore;
+  final double meanMaxEdgeDeg;
+  final double bestMaxEdgeDeg;
+  final double meanCarvingPct;
+  final double meanSymmetryPct;
+  final double totalDropM;
+  final double totalDistKm;
+  final double maxSpeedKmh;
+  final int totalTurns;
+  final int totalJumps;
+  final List<double> recentCarvingPcts;
+}
+
+/// Smart merge proposal triggered when importing a `.fit`/`.gpx` or `.slp` file
+/// that matches an existing same-day session.
+class PendingMergeSuggestion {
+  const PendingMergeSuggestion({
+    required this.importedFileName,
+    required this.importedExtension,
+    required this.candidateSession,
+  });
+
+  final String importedFileName;
+  final String importedExtension;
+  final SkiSession candidateSession;
+}

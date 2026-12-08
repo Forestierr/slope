@@ -8,6 +8,7 @@ import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
+import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 
 /// Category of an analyzed Slope report (matches PWA `watch`, `imu`, `slp`).
@@ -30,7 +31,7 @@ class KpiGridItem {
   final String? badgeTone; // 'green' | 'amber' | 'red'
 }
 
-/// Series data for a COROS line chart.
+/// Series data for a COROS line chart (supports fullscreen inspection & overlay).
 class ChartSeriesData {
   const ChartSeriesData({
     required this.title,
@@ -39,6 +40,7 @@ class ChartSeriesData {
     required this.ys,
     required this.xUnit,
     required this.colorHex,
+    this.yUnit = '',
     this.yMin,
     this.yMax,
   });
@@ -48,6 +50,7 @@ class ChartSeriesData {
   final List<double> xs;
   final List<double> ys;
   final String xUnit;
+  final String yUnit;
   final int colorHex;
   final double? yMin;
   final double? yMax;
@@ -81,7 +84,7 @@ class EnuMapData {
   final List<MapRunTrack> runs;
 }
 
-/// Unified analysis payload displayed in the COROS Analysis tab.
+/// Unified analysis payload displayed in the COROS Session Detail view.
 class AnalysisReport {
   const AnalysisReport({
     required this.kind,
@@ -93,6 +96,7 @@ class AnalysisReport {
     required this.gridItems,
     required this.chart1,
     required this.chart2,
+    this.extraSeries = const [],
     this.mapData,
     this.coachTips = const [],
     this.jumps = const [],
@@ -102,6 +106,8 @@ class AnalysisReport {
     this.stravaSummary,
     this.sourceTrack,
     this.sourceSlpBytes,
+    this.summaryCache,
+    this.timeOriginS = 0.0,
   });
 
   final AnalysisKind kind;
@@ -113,6 +119,7 @@ class AnalysisReport {
   final List<KpiGridItem> gridItems;
   final ChartSeriesData chart1;
   final ChartSeriesData chart2;
+  final List<ChartSeriesData> extraSeries;
   final EnuMapData? mapData;
   final List<CoachTip> coachTips;
   final List<JumpEvent> jumps;
@@ -122,6 +129,11 @@ class AnalysisReport {
   final String? stravaSummary;
   final GpsTrack? sourceTrack;
   final Uint8List? sourceSlpBytes;
+  final SessionSummaryCache? summaryCache;
+  final double timeOriginS;
+
+  /// All aligned time series available for overlay comparison in fullscreen chart.
+  List<ChartSeriesData> get allSeries => [chart1, chart2, ...extraSeries];
 }
 
 List<double> _downsample(List<double> values, {int maxPoints = 320}) {
@@ -306,6 +318,7 @@ abstract final class AnalysisEngine {
         xs: _downsample(tRel),
         ys: _downsample(vibMg),
         xUnit: 's',
+        yUnit: 'mg',
         colorHex: 0xFFFF9500,
         yMin: 0,
       ),
@@ -315,9 +328,27 @@ abstract final class AnalysisEngine {
         xs: _downsample(tRel),
         ys: _downsample(gyroRollDps),
         xUnit: 's',
+        yUnit: '°/s',
         colorHex: 0xFF38BDF8,
       ),
+      extraSeries: [
+        ChartSeriesData(
+          title: 'Charge centrifuge (g)',
+          statsLabel: 'Max ${maxLoad.toStringAsFixed(2)} g',
+          xs: _downsample(tRel),
+          ys: _downsample(loadG),
+          xUnit: 's',
+          yUnit: 'g',
+          colorHex: 0xFFE93B77,
+          yMin: 0,
+        ),
+      ],
       sourceSlpBytes: rawBytes,
+      summaryCache: SessionSummaryCache(
+        kind: 'slp',
+        carvingPct: carvePct.toDouble(),
+        durationS: durS,
+      ),
     );
   }
 
@@ -460,6 +491,7 @@ abstract final class AnalysisEngine {
         xs: _downsample([for (final t in trk.tS) t / 60.0]),
         ys: _downsample(vKmh),
         xUnit: 'm',
+        yUnit: 'km/h',
         colorHex: 0xFF4CE14C,
         yMin: 0,
       ),
@@ -469,12 +501,32 @@ abstract final class AnalysisEngine {
         xs: _downsample([for (final t in trk.tS) t / 60.0]),
         ys: _downsample(hr),
         xUnit: 'm',
+        yUnit: 'bpm',
         colorHex: 0xFF38BDF8,
         yMin: 60,
         yMax: math.max(185, maxHr + 10).toDouble(),
       ),
+      extraSeries: [
+        ChartSeriesData(
+          title: 'Altitude (m)',
+          statsLabel: '$altMin m → $altMax m',
+          xs: _downsample([for (final t in trk.tS) t / 60.0]),
+          ys: _downsample(alt),
+          xUnit: 'm',
+          yUnit: 'm',
+          colorHex: 0xFFD4FF00,
+        ),
+      ],
       runs: runs,
       sourceTrack: trk,
+      summaryCache: SessionSummaryCache(
+        kind: 'watch',
+        runsCount: runs.length,
+        dropM: stats.totalDropM,
+        distKm: stats.totalSkiDistKm,
+        maxSpeedKmh: skiVMax,
+        durationS: stats.skiTimeS,
+      ),
     );
   }
 
@@ -598,6 +650,16 @@ abstract final class AnalysisEngine {
             ? ('Dérapé', 'red')
             : ('Mixte', 'amber');
 
+    final loadG = [
+      for (final a in accelB) a.norm / SlopeProtocol.gravityMps2,
+    ];
+    final maxLoadG = loadG.isEmpty ? 0.0 : loadG.reduce(math.max);
+    final speedKmh =
+        speed104 != null ? [for (final v in speed104) v * 3.6] : null;
+    final maxSpdKmh = (speedKmh != null && speedKmh.isNotEmpty)
+        ? speedKmh.reduce(math.max)
+        : 0.0;
+
     return AnalysisReport(
       kind: AnalysisKind.imu,
       title: title,
@@ -633,6 +695,7 @@ abstract final class AnalysisEngine {
         xs: _downsample(tRel),
         ys: _downsample(edgeDeg),
         xUnit: 's',
+        yUnit: '°',
         colorHex: 0xFF38BDF8,
         yMin: -80,
         yMax: 80,
@@ -643,9 +706,33 @@ abstract final class AnalysisEngine {
         xs: _downsample(tRel),
         ys: _downsample(vibMg),
         xUnit: 's',
+        yUnit: 'mg',
         colorHex: 0xFFFF9500,
         yMin: 0,
       ),
+      extraSeries: [
+        ChartSeriesData(
+          title: 'Charge centrifuge (g)',
+          statsLabel: 'Max ${maxLoadG.toStringAsFixed(2)} g',
+          xs: _downsample(tRel),
+          ys: _downsample(loadG),
+          xUnit: 's',
+          yUnit: 'g',
+          colorHex: 0xFFE93B77,
+          yMin: 0,
+        ),
+        if (speedKmh != null)
+          ChartSeriesData(
+            title: 'Vitesse (km/h)',
+            statsLabel: 'Max ${maxSpdKmh.toStringAsFixed(1)} km/h',
+            xs: _downsample(tRel),
+            ys: _downsample(speedKmh),
+            xUnit: 's',
+            yUnit: 'km/h',
+            colorHex: 0xFF4CE14C,
+            yMin: 0,
+          ),
+      ],
       coachTips: tips,
       jumps: jumps,
       falls: falls,
@@ -653,6 +740,19 @@ abstract final class AnalysisEngine {
       stravaSummary: stravaTxt,
       sourceTrack: sourceTrack,
       sourceSlpBytes: sourceSlpBytes,
+      timeOriginS: t0,
+      summaryCache: SessionSummaryCache(
+        kind: 'imu',
+        slopeScore: s.slopeScore,
+        meanMaxEdgeDeg: s.meanMaxEdgeDeg,
+        carvingPct: s.meanCarvingIndex * 100.0,
+        symmetryPct: s.symmetryScore * 100.0,
+        turnsCount: s.turns.length,
+        maxSpeedKmh: maxSpdKmh,
+        jumpsCount: jumps.length,
+        fallsCount: falls.length,
+        durationS: tRel.isNotEmpty ? tRel.last : 0.0,
+      ),
     );
   }
 }

@@ -385,31 +385,90 @@ class _SparklinePainter extends CustomPainter {
   bool shouldRepaint(covariant _SparklinePainter old) => old.values != values;
 }
 
-/// COROS telemetry line chart: crisp curve, discrete left Y labels, dashed red mean.
+/// Linearly samples [series] at abscissa [x] (clamped to data bounds).
+double sampleSeriesAtX(ChartSeriesData series, double x) {
+  final xs = series.xs;
+  final ys = series.ys;
+  final len = math.min(xs.length, ys.length);
+  if (len == 0) {
+    return 0.0;
+  }
+  if (len == 1 || x <= xs.first) {
+    return ys.first;
+  }
+  if (x >= xs[len - 1]) {
+    return ys[len - 1];
+  }
+  var lo = 0;
+  var hi = len - 1;
+  while (hi - lo > 1) {
+    final mid = (lo + hi) >> 1;
+    if (xs[mid] <= x) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  final span = xs[hi] - xs[lo];
+  if (span.abs() < 1e-9) {
+    return ys[lo];
+  }
+  final t = ((x - xs[lo]) / span).clamp(0.0, 1.0);
+  return ys[lo] + t * (ys[hi] - ys[lo]);
+}
+
+/// COROS telemetry line chart: crisp curve, discrete left Y labels, dashed red
+/// mean, optional 2nd overlay metric (right Y axis), zoom window, and crosshair.
 class CorosLineChart extends StatelessWidget {
   const CorosLineChart({
     required this.series,
+    this.overlaySeries,
     this.height = 175,
+    this.viewStartFrac = 0.0,
+    this.viewEndFrac = 1.0,
+    this.crosshairFrac,
     super.key,
   });
 
   final ChartSeriesData series;
+  final ChartSeriesData? overlaySeries;
   final double height;
+  final double viewStartFrac;
+  final double viewEndFrac;
+  final double? crosshairFrac;
 
   @override
   Widget build(BuildContext context) => ClipRect(
         child: SizedBox(
           height: height,
           width: double.infinity,
-          child: CustomPaint(painter: _CorosLineChartPainter(series)),
+          child: CustomPaint(
+            painter: _CorosLineChartPainter(
+              series: series,
+              overlaySeries: overlaySeries,
+              viewStartFrac: viewStartFrac,
+              viewEndFrac: viewEndFrac,
+              crosshairFrac: crosshairFrac,
+            ),
+          ),
         ),
       );
 }
 
 class _CorosLineChartPainter extends CustomPainter {
-  const _CorosLineChartPainter(this.series);
+  const _CorosLineChartPainter({
+    required this.series,
+    this.overlaySeries,
+    this.viewStartFrac = 0.0,
+    this.viewEndFrac = 1.0,
+    this.crosshairFrac,
+  });
 
   final ChartSeriesData series;
+  final ChartSeriesData? overlaySeries;
+  final double viewStartFrac;
+  final double viewEndFrac;
+  final double? crosshairFrac;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -421,7 +480,7 @@ class _CorosLineChartPainter extends CustomPainter {
     }
 
     const padL = 42.0;
-    const padR = 12.0;
+    final padR = overlaySeries != null ? 42.0 : 12.0;
     const padT = 10.0;
     const padB = 22.0;
     final pw = size.width - padL - padR;
@@ -430,18 +489,18 @@ class _CorosLineChartPainter extends CustomPainter {
       return;
     }
 
-    var xMin = xs[0];
-    var xMax = xs[0];
+    var fullXMin = xs[0];
+    var fullXMax = xs[0];
     var rawYMin = ys[0];
     var rawYMax = ys[0];
     for (var i = 1; i < len; i++) {
       final xi = xs[i];
       final yi = ys[i];
-      if (xi < xMin) {
-        xMin = xi;
+      if (xi < fullXMin) {
+        fullXMin = xi;
       }
-      if (xi > xMax) {
-        xMax = xi;
+      if (xi > fullXMax) {
+        fullXMax = xi;
       }
       if (yi < rawYMin) {
         rawYMin = yi;
@@ -451,16 +510,43 @@ class _CorosLineChartPainter extends CustomPainter {
       }
     }
 
+    final fullSpan = math.max(fullXMax - fullXMin, 1e-6);
+    final vStart = viewStartFrac.clamp(0.0, 0.99);
+    final vEnd = viewEndFrac.clamp(vStart + 0.01, 1.0);
+    final xMin = fullXMin + vStart * fullSpan;
+    final xMax = fullXMin + vEnd * fullSpan;
+    final dx = math.max(xMax - xMin, 1e-6);
+
     final yMin = series.yMin ?? rawYMin;
     final yMax = series.yMax ?? math.max(rawYMax, yMin + 1.0);
-    final dx = math.max(xMax - xMin, 1e-6);
     final dy = math.max(yMax - yMin, 1e-6);
+
+    // Optional overlay Y-axis bounds.
+    double? oyMin;
+    double? oyMax;
+    double? ody;
+    final ov = overlaySeries;
+    if (ov != null && ov.ys.length >= 2) {
+      var oRawMin = ov.ys.first;
+      var oRawMax = ov.ys.first;
+      for (final y in ov.ys) {
+        if (y < oRawMin) {
+          oRawMin = y;
+        }
+        if (y > oRawMax) {
+          oRawMax = y;
+        }
+      }
+      oyMin = ov.yMin ?? oRawMin;
+      oyMax = ov.yMax ?? math.max(oRawMax, oyMin + 1.0);
+      ody = math.max(oyMax - oyMin, 1e-6);
+    }
 
     final gridPaint = Paint()
       ..color = CorosColors.grid.withValues(alpha: 0.45)
       ..strokeWidth = 1.0;
 
-    // 4 horizontal gridlines + left Y-axis ticks.
+    // 4 horizontal gridlines + left (primary) & optional right (overlay) Y ticks.
     const ticks = 3;
     for (var i = 0; i <= ticks; i++) {
       final f = i / ticks;
@@ -472,24 +558,33 @@ class _CorosLineChartPainter extends CustomPainter {
         val.round().toString(),
         Offset(padL - 6, y - 6),
         alignRight: true,
+        color: ov != null ? Color(series.colorHex) : CorosColors.muted,
       );
+      if (ov != null && oyMin != null && oyMax != null) {
+        final oVal = oyMax - f * (oyMax - oyMin);
+        _drawText(
+          canvas,
+          oVal.abs() < 10 ? oVal.toStringAsFixed(1) : oVal.round().toString(),
+          Offset(size.width - padR + 6, y - 6),
+          color: Color(ov.colorHex),
+        );
+      }
     }
 
     // 3 X-axis ticks (aligned safely inside chart width).
+    String fmtX(double v) => dx < 15
+        ? '${v.toStringAsFixed(1)}${series.xUnit}'
+        : '${v.round()}${series.xUnit}';
+    _drawText(canvas, fmtX(xMin), Offset(padL, size.height - 14));
     _drawText(
       canvas,
-      '${xMin.round()}${series.xUnit}',
-      Offset(padL, size.height - 14),
-    );
-    _drawText(
-      canvas,
-      '${(xMin + 0.5 * dx).round()}${series.xUnit}',
+      fmtX(xMin + 0.5 * dx),
       Offset(padL + 0.5 * pw, size.height - 14),
       center: true,
     );
     _drawText(
       canvas,
-      '${xMax.round()}${series.xUnit}',
+      fmtX(xMax),
       Offset(size.width - padR, size.height - 14),
       alignRight: true,
     );
@@ -498,12 +593,22 @@ class _CorosLineChartPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(padL, padT, pw, ph));
 
-    // Horizontal dashed red mean line (COROS signature).
+    // Horizontal dashed red mean line (COROS signature, visible window average).
     var sumY = 0.0;
+    var visCount = 0;
     for (var i = 0; i < len; i++) {
-      sumY += ys[i];
+      if (xs[i] >= xMin && xs[i] <= xMax) {
+        sumY += ys[i];
+        visCount++;
+      }
     }
-    final avg = sumY / len;
+    if (visCount == 0) {
+      for (var i = 0; i < len; i++) {
+        sumY += ys[i];
+      }
+      visCount = len;
+    }
+    final avg = sumY / visCount;
     final yAvg = padT + (1.0 - ((avg - yMin) / dy).clamp(0.0, 1.0)) * ph;
     final meanPaint = Paint()
       ..color = CorosColors.corosRed.withValues(alpha: 0.72)
@@ -516,15 +621,58 @@ class _CorosLineChartPainter extends CustomPainter {
       );
     }
 
+    // Optional overlay curve drawn underneath primary curve.
+    if (ov != null && oyMin != null && ody != null) {
+      final oLen = math.min(ov.xs.length, ov.ys.length);
+      if (oLen >= 2) {
+        final oPath = Path();
+        var oPen = false;
+        for (var i = 0; i < oLen; i++) {
+          final ox = ov.xs[i];
+          if (i > 0 && ox < xMin && ov.xs[i - 1] < xMin) {
+            continue;
+          }
+          if (i > 0 && ox > xMax && ov.xs[i - 1] > xMax) {
+            continue;
+          }
+          final fracX = (ox - xMin) / dx;
+          final fracY = ((ov.ys[i] - oyMin) / ody).clamp(0.0, 1.0);
+          final x = padL + fracX * pw;
+          final y = padT + (1.0 - fracY) * ph;
+          if (!oPen || (i > 0 && ox < ov.xs[i - 1])) {
+            oPath.moveTo(x, y);
+            oPen = true;
+          } else {
+            oPath.lineTo(x, y);
+          }
+        }
+        canvas.drawPath(
+          oPath,
+          Paint()
+            ..color = Color(ov.colorHex).withValues(alpha: 0.85)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.6
+            ..strokeJoin = StrokeJoin.round,
+        );
+      }
+    }
+
     // Main curve (breaks cleanly if X ever jumps backwards).
     final path = Path();
     var penDown = false;
     for (var i = 0; i < len; i++) {
-      final fracX = ((xs[i] - xMin) / dx).clamp(0.0, 1.0);
+      final xi = xs[i];
+      if (i > 0 && xi < xMin && xs[i - 1] < xMin) {
+        continue;
+      }
+      if (i > 0 && xi > xMax && xs[i - 1] > xMax) {
+        continue;
+      }
+      final fracX = (xi - xMin) / dx;
       final fracY = ((ys[i] - yMin) / dy).clamp(0.0, 1.0);
       final x = padL + fracX * pw;
       final y = padT + (1.0 - fracY) * ph;
-      if (!penDown || (i > 0 && xs[i] < xs[i - 1])) {
+      if (!penDown || (i > 0 && xi < xs[i - 1])) {
         path.moveTo(x, y);
         penDown = true;
       } else {
@@ -536,9 +684,53 @@ class _CorosLineChartPainter extends CustomPainter {
       Paint()
         ..color = Color(series.colorHex)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
+        ..strokeWidth = 1.9
         ..strokeJoin = StrokeJoin.round,
     );
+
+    // Optional interactive vertical crosshair + glowing point markers.
+    if (crosshairFrac != null) {
+      final cf = crosshairFrac!.clamp(0.0, 1.0);
+      final cx = padL + cf * pw;
+      final xSample = xMin + cf * dx;
+
+      canvas.drawLine(
+        Offset(cx, padT),
+        Offset(cx, padT + ph),
+        Paint()
+          ..color = CorosColors.text.withValues(alpha: 0.55)
+          ..strokeWidth = 1.1,
+      );
+
+      final pVal = sampleSeriesAtX(series, xSample);
+      final py = padT + (1.0 - ((pVal - yMin) / dy).clamp(0.0, 1.0)) * ph;
+      canvas.drawCircle(
+        Offset(cx, py),
+        5.5,
+        Paint()..color = Color(series.colorHex).withValues(alpha: 0.28),
+      );
+      canvas.drawCircle(
+        Offset(cx, py),
+        3.2,
+        Paint()..color = Color(series.colorHex),
+      );
+
+      if (ov != null && oyMin != null && ody != null) {
+        final oVal = sampleSeriesAtX(ov, xSample);
+        final oy = padT + (1.0 - ((oVal - oyMin) / ody).clamp(0.0, 1.0)) * ph;
+        canvas.drawCircle(
+          Offset(cx, oy),
+          5.5,
+          Paint()..color = Color(ov.colorHex).withValues(alpha: 0.28),
+        );
+        canvas.drawCircle(
+          Offset(cx, oy),
+          3.2,
+          Paint()..color = Color(ov.colorHex),
+        );
+      }
+    }
+
     canvas.restore();
   }
 
@@ -548,11 +740,12 @@ class _CorosLineChartPainter extends CustomPainter {
     Offset pos, {
     bool alignRight = false,
     bool center = false,
+    Color color = CorosColors.muted,
   }) {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: const TextStyle(fontSize: 10.5, color: CorosColors.muted),
+        style: TextStyle(fontSize: 10.5, color: color),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -567,7 +760,185 @@ class _CorosLineChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CorosLineChartPainter old) =>
-      old.series != series;
+      old.series != series ||
+      old.overlaySeries != overlaySeries ||
+      old.viewStartFrac != viewStartFrac ||
+      old.viewEndFrac != viewEndFrac ||
+      old.crosshairFrac != crosshairFrac;
+}
+
+/// COROS signature circular arc gauge (Progression hero metric, e.g. Score Slope).
+class CorosArcGauge extends StatelessWidget {
+  const CorosArcGauge({
+    required this.value,
+    required this.maxValue,
+    required this.label,
+    this.valueText,
+    this.accentColor = CorosColors.sky,
+    this.size = 132,
+    super.key,
+  });
+
+  final double value;
+  final double maxValue;
+  final String label;
+  final String? valueText;
+  final Color accentColor;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final frac = maxValue > 0 ? (value / maxValue).clamp(0.0, 1.0) : 0.0;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          CustomPaint(
+            size: Size(size, size),
+            painter: _CorosArcGaugePainter(
+              fraction: frac,
+              accentColor: accentColor,
+            ),
+          ),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                valueText ?? (value > 0 ? value.round().toString() : '--'),
+                style: TextStyle(
+                  fontSize: size * 0.25,
+                  fontWeight: FontWeight.w700,
+                  color: CorosColors.text,
+                  height: 1.0,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                label,
+                style: const TextStyle(fontSize: 11, color: CorosColors.muted),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CorosArcGaugePainter extends CustomPainter {
+  const _CorosArcGaugePainter({
+    required this.fraction,
+    required this.accentColor,
+  });
+
+  final double fraction;
+  final Color accentColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const startAngle = math.pi * 0.78;
+    const sweepTotal = math.pi * 1.44;
+    const stroke = 9.0;
+    final rect = Rect.fromLTWH(
+      stroke / 2,
+      stroke / 2,
+      size.width - stroke,
+      size.height - stroke,
+    );
+
+    canvas.drawArc(
+      rect,
+      startAngle,
+      sweepTotal,
+      false,
+      Paint()
+        ..color = CorosColors.grid.withValues(alpha: 0.7)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeCap = StrokeCap.round,
+    );
+
+    if (fraction > 0.005) {
+      canvas.drawArc(
+        rect,
+        startAngle,
+        sweepTotal * fraction,
+        false,
+        Paint()
+          ..color = accentColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = stroke
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _CorosArcGaugePainter old) =>
+      old.fraction != fraction || old.accentColor != accentColor;
+}
+
+/// Compact 7-bar COROS carving purity mini trend chart for the Progression tab.
+class CorosMiniBarTrend extends StatelessWidget {
+  const CorosMiniBarTrend({
+    required this.values,
+    this.maxValue = 100.0,
+    this.height = 54,
+    super.key,
+  });
+
+  final List<double> values;
+  final double maxValue;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    if (values.isEmpty) {
+      return SizedBox(
+        height: height,
+        child: const Center(
+          child: Text('Pas encore de virages', style: CorosText.subLabel),
+        ),
+      );
+    }
+    return SizedBox(
+      height: height,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = 0; i < values.length; i++) ...[
+            if (i > 0) const SizedBox(width: 6),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (_, c) {
+                  final frac = (values[i] / maxValue).clamp(0.12, 1.0);
+                  final color = values[i] >= 65
+                      ? CorosColors.neonGreen
+                      : values[i] >= 40
+                          ? CorosColors.amber
+                          : CorosColors.corosRed;
+                  return Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Container(
+                      height: c.maxHeight * frac,
+                      decoration: BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 /// Topographic dark ENU map with muted lifts, neon `#D4FF00` runs, and numbered pills.

@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 
 /// Metadata for a stored local telemetry file (`.slp`, `.fit`, `.gpx`).
@@ -24,12 +26,16 @@ class StoredSessionFile {
   double get sizeKb => sizeBytes / 1024.0;
 }
 
-/// Manages local persistence of raw `.slp`, `.fit`, and `.gpx` files on device.
+/// Manages local persistence of raw `.slp`/`.fit`/`.gpx` files, unified
+/// [SkiSession] metadata, [UserProfile], and [AppSettings] on device.
 class SessionStorageService {
   SessionStorageService({Directory? overrideDirectory})
       : _overrideDirectory = overrideDirectory;
 
   static const Set<String> supportedExtensions = {'.slp', '.fit', '.gpx'};
+  static const String _sessionsIndexFile = 'sessions_index.json';
+  static const String _profileFile = 'user_profile.json';
+  static const String _settingsFile = 'app_settings.json';
 
   final Directory? _overrideDirectory;
 
@@ -61,6 +67,13 @@ class SessionStorageService {
     final stamp = DateFormat("yyyy-MM-dd_HH'h'mm'm'ss").format(dt);
     final normExt = ext.startsWith('.') ? ext : '.$ext';
     return 'slope_gps_$stamp$normExt';
+  }
+
+  /// Generates a clean human-readable title for a newly created session.
+  String formatSessionTitle([DateTime? at, String? prefix]) {
+    final dt = at ?? DateTime.now();
+    final stamp = DateFormat('dd/MM · HH:mm').format(dt);
+    return prefix != null ? '$prefix · $stamp' : 'Sortie Ski · $stamp';
   }
 
   /// Saves raw bytes into the local sessions folder and returns the saved file descriptor.
@@ -149,6 +162,121 @@ class SessionStorageService {
     }
   }
 
+  /// Loads unified [SkiSession] entries and automatically wraps any orphan
+  /// `.slp`/`.fit`/`.gpx` files already present on disk.
+  Future<List<SkiSession>> loadSessions() async {
+    final dir = await getRootDirectory();
+    final files = await listFiles();
+    final existingNames = {for (final f in files) f.name};
+
+    final indexFile = File('${dir.path}/$_sessionsIndexFile');
+    final sessions = <SkiSession>[];
+    if (indexFile.existsSync()) {
+      try {
+        final decoded = jsonDecode(await indexFile.readAsString());
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final s = SkiSession.fromJson(item.cast<String, Object?>());
+              // Keep only sources that still exist on disk.
+              final cleanedSources = SessionSources(
+                slpRightFile: existingNames.contains(s.sources.slpRightFile)
+                    ? s.sources.slpRightFile
+                    : null,
+                slpLeftFile: existingNames.contains(s.sources.slpLeftFile)
+                    ? s.sources.slpLeftFile
+                    : null,
+                gpsFile: existingNames.contains(s.sources.gpsFile)
+                    ? s.sources.gpsFile
+                    : null,
+              );
+              if (cleanedSources.allFilenames.isNotEmpty) {
+                sessions.add(s.copyWith(sources: cleanedSources));
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Wrap any unreferenced files on disk into sessions so nothing is ever lost.
+    final referenced = <String>{
+      for (final s in sessions) ...s.sources.allFilenames,
+    };
+    var migrated = false;
+    for (final f in files) {
+      if (referenced.contains(f.name)) {
+        continue;
+      }
+      final sources = _sourcesForSingleFile(f.name, f.extension);
+      sessions.add(
+        SkiSession(
+          id: 'sess_${f.modifiedAt.millisecondsSinceEpoch}_${f.name.hashCode.abs()}',
+          title: _prettyTitleFromFilename(f.name, f.modifiedAt),
+          createdAtUtc: f.modifiedAt.toUtc(),
+          sources: sources,
+        ),
+      );
+      migrated = true;
+    }
+
+    sessions.sort((a, b) => b.createdAtUtc.compareTo(a.createdAtUtc));
+    if (migrated) {
+      await saveSessions(sessions);
+    }
+    return sessions;
+  }
+
+  /// Persists the unified session index atomically.
+  Future<void> saveSessions(List<SkiSession> sessions) async {
+    final dir = await getRootDirectory();
+    final indexFile = File('${dir.path}/$_sessionsIndexFile');
+    final encoded = jsonEncode([for (final s in sessions) s.toJson()]);
+    await indexFile.writeAsString(encoded, flush: true);
+  }
+
+  Future<UserProfile> loadUserProfile() async {
+    final dir = await getRootDirectory();
+    final file = File('${dir.path}/$_profileFile');
+    if (!file.existsSync()) {
+      return const UserProfile();
+    }
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is Map) {
+        return UserProfile.fromJson(decoded.cast<String, Object?>());
+      }
+    } catch (_) {}
+    return const UserProfile();
+  }
+
+  Future<void> saveUserProfile(UserProfile profile) async {
+    final dir = await getRootDirectory();
+    final file = File('${dir.path}/$_profileFile');
+    await file.writeAsString(jsonEncode(profile.toJson()), flush: true);
+  }
+
+  Future<AppSettings> loadAppSettings() async {
+    final dir = await getRootDirectory();
+    final file = File('${dir.path}/$_settingsFile');
+    if (!file.existsSync()) {
+      return const AppSettings();
+    }
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is Map) {
+        return AppSettings.fromJson(decoded.cast<String, Object?>());
+      }
+    } catch (_) {}
+    return const AppSettings();
+  }
+
+  Future<void> saveAppSettings(AppSettings settings) async {
+    final dir = await getRootDirectory();
+    final file = File('${dir.path}/$_settingsFile');
+    await file.writeAsString(jsonEncode(settings.toJson()), flush: true);
+  }
+
   /// Writes a temporary export file (e.g. `.fit` or `.gpx`) ready for Share Sheet.
   Future<File> writeExportFile(String filename, Uint8List bytes) async {
     final dir = _overrideDirectory ?? await getTemporaryDirectory();
@@ -156,6 +284,29 @@ class SessionStorageService {
     final file = File('${dir.path}/$safeName');
     await file.writeAsBytes(bytes, flush: true);
     return file;
+  }
+
+  SessionSources _sourcesForSingleFile(String name, String ext) {
+    if (ext == '.slp') {
+      final upper = name.toUpperCase();
+      final isLeft = upper.contains('_L_') || upper.contains('SLOPE-L');
+      return isLeft
+          ? SessionSources(slpLeftFile: name)
+          : SessionSources(slpRightFile: name);
+    }
+    return SessionSources(gpsFile: name);
+  }
+
+  String _prettyTitleFromFilename(String name, DateTime fallbackDate) {
+    final dot = name.lastIndexOf('.');
+    final base = dot > 0 ? name.substring(0, dot) : name;
+    if (base.startsWith('slope_R_') || base.startsWith('slope_L_')) {
+      return formatSessionTitle(fallbackDate, 'Capteur BLE');
+    }
+    if (base.startsWith('slope_gps_')) {
+      return formatSessionTitle(fallbackDate, 'Trace GPS');
+    }
+    return base.replaceAll('_', ' ');
   }
 
   String _extractExtension(String name) {

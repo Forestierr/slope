@@ -8,6 +8,7 @@ import 'package:slope_mobile/core/dsp/analysis_engine.dart';
 import 'package:slope_mobile/core/dsp/calibration.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
+import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/services/ble_transport.dart';
 import 'package:slope_mobile/services/file_share_service.dart';
@@ -80,8 +81,8 @@ class _ActiveSensor {
   }
 }
 
-/// Central controller coordinating BLE sensors, GPS recording, local storage,
-/// file import/export, and the Isolate-backed ski analysis engine.
+/// Central controller coordinating BLE sensors, GPS recording, unified
+/// [SkiSession] storage, user profile/settings, smart merge, and analysis.
 class SlopeController extends ChangeNotifier {
   SlopeController({
     required SlopeBleTransport bleTransport,
@@ -111,7 +112,7 @@ class SlopeController extends ChangeNotifier {
   final Stopwatch _monotonicClock = Stopwatch()..start();
   Timer? _syncTimer;
 
-  // Live telemetry state (Tab 1)
+  // Live telemetry state (Skier tab)
   final List<double> _vibHistory = [];
   final List<double> _loadHistory = [];
   final List<String> _bleLogs = [];
@@ -120,13 +121,13 @@ class SlopeController extends ChangeNotifier {
   double? _liveRollDps;
   double? _lastSyncRttMs;
 
-  // Operational flags
+  // Navigation & operational flags
+  // 0 = Progression, 1 = Activités, 2 = Skier (BLE), 3 = Profil
   int _selectedTabIndex = 0;
   bool _isScanning = false;
   bool _isDumping = false;
   String? _dumpProgressLabel;
   bool _isAnalyzing = false;
-  bool _recordPhoneGps = true;
   bool _isPhoneRecording = false;
   String? _errorBanner;
 
@@ -135,9 +136,15 @@ class SlopeController extends ChangeNotifier {
   Completer<void>? _dumpCompleter;
   BootSide? _dumpActiveSide;
 
-  // Analysis & stored files state (Tabs 2 & 3)
-  AnalysisReport? _currentReport;
+  // Unified sessions, profile, settings & inspection state
+  List<SkiSession> _sessions = const [];
   List<StoredSessionFile> _storedFiles = const [];
+  UserProfile _userProfile = const UserProfile();
+  AppSettings _settings = const AppSettings();
+  SkiSession? _activeSession;
+  AnalysisReport? _currentReport;
+  PendingMergeSuggestion? _pendingMergeSuggestion;
+  int _reportRevision = 0;
 
   // Public getters
   bool get isBleSupported => _bleTransport.isSupported;
@@ -146,10 +153,20 @@ class SlopeController extends ChangeNotifier {
   bool get isDumping => _isDumping;
   String? get dumpProgressLabel => _dumpProgressLabel;
   bool get isAnalyzing => _isAnalyzing;
-  bool get recordPhoneGps => _recordPhoneGps;
+  bool get recordPhoneGps => _settings.recordPhoneGps;
   bool get isPhoneRecording => _isPhoneRecording;
   int get recordedGpsPoints => _locationService.pointCount;
   String? get errorBanner => _errorBanner;
+
+  UserProfile get userProfile => _userProfile;
+  AppSettings get settings => _settings;
+  List<SkiSession> get sessions => List.unmodifiable(_sessions);
+  PersonalRecords get personalRecords =>
+      PersonalRecords.fromSessions(_sessions);
+  SkiSession? get activeSession => _activeSession;
+  AnalysisReport? get currentReport => _currentReport;
+  PendingMergeSuggestion? get pendingMergeSuggestion => _pendingMergeSuggestion;
+  int get reportRevision => _reportRevision;
 
   SensorConnectionSnapshot? sensorFor(BootSide side) =>
       _sensors[side]?.snapshot;
@@ -179,7 +196,6 @@ class SlopeController extends ChangeNotifier {
   List<double> get loadHistory => List.unmodifiable(_loadHistory);
   List<String> get bleLogs => List.unmodifiable(_bleLogs);
 
-  AnalysisReport? get currentReport => _currentReport;
   List<StoredSessionFile> get storedFiles => List.unmodifiable(_storedFiles);
 
   List<StoredSessionFile> get slpFiles =>
@@ -191,24 +207,28 @@ class SlopeController extends ChangeNotifier {
 
   String get topbarStatus {
     if (!anyConnected) {
-      return _isPhoneRecording
-          ? 'GPS téléphone · ● REC'
-          : 'Prêt · BLE / Analyse';
+      return _isPhoneRecording ? 'GPS actif · ● REC' : 'Prêt · BLE / Analyse';
     }
     final recSuffix = anyRecording
         ? (allAutoPaused ? ' · Auto-pause' : ' · ● REC')
         : ' · Connecté';
-    return '${_sensors.length} capteur(s) BLE$recSuffix';
+    return '${_sensors.length} capteur(s)$recSuffix';
   }
 
-  /// Loads initial local files and opens any file shared via iOS Open-In.
+  /// Loads profile, settings, unified sessions, and checks pending iOS Open-In imports.
   Future<void> initialize() async {
-    await refreshLocalFiles();
-    await checkPendingImports();
+    try {
+      _userProfile = await _storage.loadUserProfile();
+      _settings = await _storage.loadAppSettings();
+      await refreshLocalFiles();
+      await checkPendingImports();
+    } catch (err) {
+      _setError('Initialisation : $err');
+    }
   }
 
   /// Checks if iOS SceneDelegate copied a shared `.fit`/`.gpx`/`.slp` file
-  /// (e.g. from COROS or Files) and automatically opens it for analysis.
+  /// (e.g. from COROS or Files) and either proposes a smart merge or opens it.
   Future<void> checkPendingImports() async {
     try {
       final pendingName = await _storage.consumePendingImport();
@@ -216,11 +236,9 @@ class SlopeController extends ChangeNotifier {
         return;
       }
       await refreshLocalFiles();
-      final match = _storedFiles.where((f) => f.name == pendingName).toList();
-      if (match.isNotEmpty) {
-        _addLog('Fichier reçu depuis iOS : $pendingName');
-        await openStoredFile(match.first);
-      }
+      final ext = _extractExtension(pendingName);
+      _addLog('Fichier reçu depuis iOS : $pendingName');
+      await _handleImportedFilename(pendingName, ext);
     } catch (err) {
       _setError('Import iOS : $err');
     }
@@ -234,13 +252,13 @@ class SlopeController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setRecordPhoneGps(bool enabled) {
-    _recordPhoneGps = enabled;
+  void clearError() {
+    _errorBanner = null;
     notifyListeners();
   }
 
-  void clearError() {
-    _errorBanner = null;
+  void dismissMergeSuggestion() {
+    _pendingMergeSuggestion = null;
     notifyListeners();
   }
 
@@ -259,7 +277,65 @@ class SlopeController extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 1. BLE Dual-Sensor Connection & Sync
+  // 1. User Profile, Gear & App Settings
+  // ==========================================================================
+
+  Future<void> updateUserProfile(UserProfile updated) async {
+    _userProfile = updated;
+    await _storage.saveUserProfile(updated);
+    notifyListeners();
+  }
+
+  Future<void> addSkiGear(SkiGear gear) async {
+    final list = [..._userProfile.gear, gear];
+    await updateUserProfile(
+      _userProfile.copyWith(
+        gear: list,
+        defaultGearId: _userProfile.defaultGearId ?? gear.id,
+      ),
+    );
+  }
+
+  Future<void> removeSkiGear(String gearId) async {
+    final list = _userProfile.gear.where((g) => g.id != gearId).toList();
+    if (list.isEmpty) {
+      return;
+    }
+    await updateUserProfile(
+      _userProfile.copyWith(
+        gear: list,
+        defaultGearId: _userProfile.defaultGearId == gearId
+            ? list.first.id
+            : _userProfile.defaultGearId,
+      ),
+    );
+  }
+
+  Future<void> updateSettings(AppSettings updated) async {
+    _settings = updated;
+    await _storage.saveAppSettings(updated);
+    notifyListeners();
+  }
+
+  Future<void> setRecordPhoneGps(bool enabled) =>
+      updateSettings(_settings.copyWith(recordPhoneGps: enabled));
+
+  Future<void> setAutoPauseOnSensors(bool enabled) async {
+    await updateSettings(_settings.copyWith(autoPauseSensors: enabled));
+    final opcode =
+        enabled ? ConfigOpcode.setAutoPauseOn : ConfigOpcode.setAutoPauseOff;
+    for (final s in _sensors.values) {
+      try {
+        await s.handle.writeConfig(Uint8List.fromList([opcode.byte]));
+      } catch (_) {}
+    }
+    if (_sensors.isNotEmpty) {
+      _addLog('Auto-pause capteurs : ${enabled ? 'ON' : 'OFF'}');
+    }
+  }
+
+  // ==========================================================================
+  // 2. BLE Dual-Sensor Connection & Sync
   // ==========================================================================
 
   Future<void> toggleSensorConnection(BootSide side) async {
@@ -307,7 +383,6 @@ class SlopeController extends ChangeNotifier {
       );
       _sensors[side] = active;
 
-      // Read initial Status payload.
       try {
         final initialBytes = await handle.readStatus();
         _handleStatusBytes(active, initialBytes);
@@ -428,7 +503,6 @@ class SlopeController extends ChangeNotifier {
       }
       active.lastSeq = packet.seq;
 
-      // Buffer live samples on phone when recording is active (anti-loss backup).
       if (_isPhoneRecording || packet.isFlashActive) {
         for (var k = 0; k < packet.samples.length; k++) {
           final s = packet.samples[k];
@@ -498,7 +572,7 @@ class SlopeController extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 2. Session Control (Start / Stop / Erase / FlashDump)
+  // 3. Session Recording & FlashDump (creates unified SkiSession automatically)
   // ==========================================================================
 
   Future<void> startRecordingSession() async {
@@ -511,8 +585,9 @@ class SlopeController extends ChangeNotifier {
       s.recAcc.clear();
       s.recGyr.clear();
       s.recVib.clear();
-      await s.handle
-          .writeConfig(Uint8List.fromList([ConfigOpcode.startRecording.byte]));
+      await s.handle.writeConfig(
+        Uint8List.fromList([ConfigOpcode.startRecording.byte]),
+      );
       final st = s.snapshot.status;
       if (st != null) {
         s.snapshot = s.snapshot.copyWith(
@@ -532,7 +607,7 @@ class SlopeController extends ChangeNotifier {
     }
 
     var gpsStarted = false;
-    if (_recordPhoneGps) {
+    if (_settings.recordPhoneGps) {
       gpsStarted = await _locationService.startRecording();
     }
     _isPhoneRecording = true;
@@ -549,8 +624,9 @@ class SlopeController extends ChangeNotifier {
     }
     _errorBanner = null;
     for (final s in _sensors.values) {
-      await s.handle
-          .writeConfig(Uint8List.fromList([ConfigOpcode.stopRecording.byte]));
+      await s.handle.writeConfig(
+        Uint8List.fromList([ConfigOpcode.stopRecording.byte]),
+      );
       final st = s.snapshot.status;
       if (st != null) {
         s.snapshot = s.snapshot.copyWith(
@@ -572,23 +648,19 @@ class SlopeController extends ChangeNotifier {
     _isPhoneRecording = false;
     final stamp = DateTime.now();
 
-    // Save recorded phone GPS track (if captured) as both .gpx and .fit.
-    final gpsTrack = await _locationService.stopRecording();
     String? savedFitName;
-    Uint8List? savedFitBytes;
+    final gpsTrack = await _locationService.stopRecording();
     if (gpsTrack != null && gpsTrack.length >= 2) {
       final fitBytes = exportFitBytes(gpsTrack);
       savedFitName = _storage.formatTrackFilename('.fit', stamp);
       await _storage.saveFile(savedFitName, fitBytes);
-      savedFitBytes = fitBytes;
       _addLog(
         'Trace GPS sauvegardée (${gpsTrack.length} pts) → $savedFitName',
       );
     }
 
-    // Save live BLE stream backup as .slp if enough samples were captured.
-    String? savedSlpName;
-    Uint8List? savedSlpBytes;
+    String? savedRightSlp;
+    String? savedLeftSlp;
     for (final s in _sensors.values) {
       if (s.recT.length >= SlopeProtocol.flashBlockSamples) {
         final stream = ImuStream(
@@ -602,39 +674,34 @@ class SlopeController extends ChangeNotifier {
         final slpBytes = encodeSlpBlocks(stream);
         final fname = _storage.formatSlpFilename(s.side, stamp);
         await _storage.saveFile(fname, slpBytes);
-        savedSlpName ??= fname;
-        savedSlpBytes ??= slpBytes;
+        if (s.side == BootSide.left) {
+          savedLeftSlp = fname;
+        } else {
+          savedRightSlp = fname;
+        }
         _addLog('Flux live sauvegardé (${s.recT.length} éch.) → $fname');
       }
     }
 
-    await refreshLocalFiles();
     _addLog('■ Enregistrement arrêté.');
 
-    // Auto-analyze if we have live data + GPS, or live data alone.
-    if (savedSlpBytes != null &&
-        savedSlpName != null &&
-        savedFitBytes != null &&
-        savedFitName != null) {
-      await _runAnalysisTask(
-        () => AnalysisEngine.analyzeFused(
-          slpBytes: savedSlpBytes!,
-          slpName: savedSlpName!,
-          watchBytes: savedFitBytes!,
-          watchName: savedFitName!,
-        ),
+    final sources = SessionSources(
+      slpRightFile: savedRightSlp,
+      slpLeftFile: savedLeftSlp,
+      gpsFile: savedFitName,
+    );
+    if (sources.allFilenames.isNotEmpty) {
+      final session = SkiSession(
+        id: 'sess_${stamp.millisecondsSinceEpoch}',
+        title: _storage.formatSessionTitle(stamp),
+        createdAtUtc: stamp.toUtc(),
+        gearId: _userProfile.defaultGearId,
+        sources: sources,
       );
-    } else if (savedSlpBytes != null && savedSlpName != null) {
-      await _runAnalysisTask(
-        () => AnalysisEngine.analyzeSlp(savedSlpBytes!, savedSlpName!),
-      );
-    } else if (savedFitBytes != null && savedFitName != null) {
-      await _runAnalysisTask(
-        () => AnalysisEngine.analyzeWatchFile(
-          bytes: savedFitBytes!,
-          filename: savedFitName!,
-        ),
-      );
+      await _upsertSession(session);
+      await openSession(session);
+    } else {
+      await refreshLocalFiles();
     }
   }
 
@@ -643,8 +710,9 @@ class SlopeController extends ChangeNotifier {
       return;
     }
     for (final s in _sensors.values) {
-      await s.handle
-          .writeConfig(Uint8List.fromList([ConfigOpcode.eraseFlash.byte]));
+      await s.handle.writeConfig(
+        Uint8List.fromList([ConfigOpcode.eraseFlash.byte]),
+      );
       final st = s.snapshot.status;
       if (st != null) {
         s.snapshot = s.snapshot.copyWith(
@@ -666,7 +734,7 @@ class SlopeController extends ChangeNotifier {
   }
 
   /// Downloads Flash pages (134-byte chunks) from all connected sensors,
-  /// saves `.slp` files locally, and automatically runs single or dual-boot analysis.
+  /// creates ONE unified [SkiSession] linking `SLOPE-R` & `SLOPE-L`, and opens it.
   Future<void> runFlashDumpBle() async {
     if (_isDumping || !anyConnected) {
       return;
@@ -702,25 +770,23 @@ class SlopeController extends ChangeNotifier {
       notifyListeners();
     }
 
-    await refreshLocalFiles();
-
-    final right = dumped[BootSide.right];
-    final left = dumped[BootSide.left];
-    if (right != null && left != null) {
-      _addLog('Analyse bi-capteur SLOPE-R + SLOPE-L...');
-      await _runAnalysisTask(
-        () => AnalysisEngine.analyzeDualSlp(
-          rightBytes: right.$2,
-          rightName: right.$1,
-          leftBytes: left.$2,
-        ),
-      );
-    } else if (right != null || left != null) {
-      final single = (right ?? left)!;
-      await _runAnalysisTask(
-        () => AnalysisEngine.analyzeSlp(single.$2, single.$1),
-      );
+    if (dumped.isEmpty) {
+      await refreshLocalFiles();
+      return;
     }
+
+    final session = SkiSession(
+      id: 'sess_${stamp.millisecondsSinceEpoch}',
+      title: _storage.formatSessionTitle(stamp, 'FlashDump'),
+      createdAtUtc: stamp.toUtc(),
+      gearId: _userProfile.defaultGearId,
+      sources: SessionSources(
+        slpRightFile: dumped[BootSide.right]?.$1,
+        slpLeftFile: dumped[BootSide.left]?.$1,
+      ),
+    );
+    await _upsertSession(session);
+    await openSession(session);
   }
 
   Future<(String, Uint8List)?> _dumpSingleSensor(
@@ -760,7 +826,6 @@ class SlopeController extends ChangeNotifier {
       out.setRange(i * 256 + 128, i * 256 + 256, chunks[1]!);
     }
 
-    // Validate CRC-16 before saving.
     decodeSlpBytes(out);
     final fname = _storage.formatSlpFilename(sensor.side, stamp);
     await _storage.saveFile(fname, out);
@@ -772,62 +837,307 @@ class SlopeController extends ChangeNotifier {
   }
 
   // ==========================================================================
-  // 3. Offline Analysis, Simulation, File Import & Sharing
+  // 4. Unified SkiSession Management, Smart Merge & Analysis
   // ==========================================================================
 
   Future<void> refreshLocalFiles() async {
     try {
       _storedFiles = await _storage.listFiles();
+      _sessions = await _storage.loadSessions();
+      if (_activeSession != null) {
+        final match =
+            _sessions.where((s) => s.id == _activeSession!.id).toList();
+        _activeSession = match.isNotEmpty ? match.first : null;
+      }
       notifyListeners();
     } catch (err) {
       _setError('Lecture fichiers locaux : $err');
     }
   }
 
-  Future<void> runSimulation(String mode) =>
-      _runAnalysisTask(() => AnalysisEngine.runSimulation(mode));
+  Future<void> _upsertSession(SkiSession session) async {
+    final next = [
+      session,
+      for (final s in _sessions)
+        if (s.id != session.id) s,
+    ]..sort((a, b) => b.createdAtUtc.compareTo(a.createdAtUtc));
+    _sessions = next;
+    await _storage.saveSessions(next);
+    _storedFiles = await _storage.listFiles();
+    notifyListeners();
+  }
+
+  /// Opens and runs the richest available analysis for a unified [SkiSession].
+  Future<AnalysisReport?> openSession(SkiSession session) async {
+    _activeSession = session;
+    final report = await _runAnalysisTask(() async {
+      final src = session.sources;
+      if (src.hasAnySlp && src.hasGps) {
+        final slpName = src.primarySlpFile!;
+        final slpBytes = await _storage.readFileBytes(slpName);
+        final gpsBytes = await _storage.readFileBytes(src.gpsFile!);
+        return AnalysisEngine.analyzeFused(
+          slpBytes: slpBytes,
+          slpName: slpName,
+          watchBytes: gpsBytes,
+          watchName: src.gpsFile!,
+        );
+      }
+      if (src.isDualBoot) {
+        final rBytes = await _storage.readFileBytes(src.slpRightFile!);
+        final lBytes = await _storage.readFileBytes(src.slpLeftFile!);
+        return AnalysisEngine.analyzeDualSlp(
+          rightBytes: rBytes,
+          rightName: src.slpRightFile!,
+          leftBytes: lBytes,
+        );
+      }
+      if (src.hasAnySlp) {
+        final slpName = src.primarySlpFile!;
+        final bytes = await _storage.readFileBytes(slpName);
+        return AnalysisEngine.analyzeSlp(bytes, slpName);
+      }
+      if (src.hasGps) {
+        final bytes = await _storage.readFileBytes(src.gpsFile!);
+        return AnalysisEngine.analyzeWatchFile(
+          bytes: bytes,
+          filename: src.gpsFile!,
+        );
+      }
+      throw StateError('Aucune source de données attachée à cette session.');
+    });
+
+    if (report != null && report.summaryCache != null) {
+      final updated = session.copyWith(summaryCache: report.summaryCache);
+      _activeSession = updated;
+      await _upsertSession(updated);
+    }
+    return report;
+  }
+
+  Future<void> updateSessionMetadata(
+    SkiSession session, {
+    String? title,
+    SkiDiscipline? discipline,
+    String? gearId,
+  }) async {
+    final updated = session.copyWith(
+      title: title,
+      discipline: discipline,
+      gearId: gearId,
+    );
+    if (_activeSession?.id == session.id) {
+      _activeSession = updated;
+    }
+    await _upsertSession(updated);
+  }
+
+  Future<void> deleteSession(SkiSession session) async {
+    try {
+      final remaining = _sessions.where((s) => s.id != session.id).toList();
+      final stillReferenced = <String>{
+        for (final s in remaining) ...s.sources.allFilenames,
+      };
+      for (final fname in session.sources.allFilenames) {
+        if (!stillReferenced.contains(fname)) {
+          await _storage.deleteFile(fname);
+        }
+      }
+      if (_activeSession?.id == session.id) {
+        _activeSession = null;
+        _currentReport = null;
+      }
+      _sessions = remaining;
+      await _storage.saveSessions(remaining);
+      _storedFiles = await _storage.listFiles();
+      notifyListeners();
+    } catch (err) {
+      _setError('Suppression session : $err');
+    }
+  }
+
+  /// Attaches an existing stored file (`.fit`/`.gpx`/`.slp`) into [session] and re-analyzes.
+  Future<void> attachFileToSession(
+    SkiSession session,
+    String filename, {
+    BootSide? slpSide,
+  }) async {
+    final ext = _extractExtension(filename);
+    final SessionSources nextSources;
+    if (ext == '.slp') {
+      final useLeft = slpSide == BootSide.left ||
+          (slpSide == null && session.sources.hasRightSlp);
+      nextSources = useLeft
+          ? session.sources.copyWith(slpLeftFile: filename)
+          : session.sources.copyWith(slpRightFile: filename);
+    } else {
+      nextSources = session.sources.copyWith(gpsFile: filename);
+    }
+
+    // Remove any single-file orphan session that only held `filename`.
+    final cleaned = <SkiSession>[];
+    for (final s in _sessions) {
+      if (s.id != session.id &&
+          s.sources.allFilenames.length == 1 &&
+          s.sources.allFilenames.first == filename) {
+        continue;
+      }
+      cleaned.add(s);
+    }
+    _sessions = cleaned;
+
+    final updated = session.copyWith(sources: nextSources);
+    await _upsertSession(updated);
+    await openSession(updated);
+  }
+
+  /// Opens file picker and directly attaches the picked file into [session].
+  Future<void> importAndAttachToSession(
+    SkiSession session, {
+    BootSide? preferredSlpSide,
+  }) async {
+    try {
+      final picked = await _fileShareService.pickTelemetryFile();
+      if (picked == null) {
+        return;
+      }
+      final saved = await _storage.saveFile(picked.name, picked.bytes);
+      await attachFileToSession(
+        session,
+        saved.name,
+        slpSide: preferredSlpSide,
+      );
+    } catch (err) {
+      _setError('Association fichier : $err');
+    }
+  }
+
+  /// Merges [source] session's files into [target] session and removes [source].
+  Future<void> mergeSessions(SkiSession target, SkiSession source) async {
+    if (target.id == source.id) {
+      return;
+    }
+    final mergedSources = SessionSources(
+      slpRightFile: target.sources.slpRightFile ?? source.sources.slpRightFile,
+      slpLeftFile: target.sources.slpLeftFile ?? source.sources.slpLeftFile,
+      gpsFile: target.sources.gpsFile ?? source.sources.gpsFile,
+    );
+    _sessions = _sessions.where((s) => s.id != source.id).toList();
+    final updated = target.copyWith(sources: mergedSources);
+    await _upsertSession(updated);
+    await openSession(updated);
+  }
+
+  /// Accepts a smart merge suggestion proposed on file import.
+  Future<void> confirmMergeSuggestion() async {
+    final sug = _pendingMergeSuggestion;
+    if (sug == null) {
+      return;
+    }
+    _pendingMergeSuggestion = null;
+    notifyListeners();
+    await attachFileToSession(sug.candidateSession, sug.importedFileName);
+  }
+
+  /// Declines a smart merge suggestion and opens the imported file as its own session.
+  Future<void> declineMergeAndOpenStandalone() async {
+    final sug = _pendingMergeSuggestion;
+    if (sug == null) {
+      return;
+    }
+    _pendingMergeSuggestion = null;
+    notifyListeners();
+    await _createAndOpenStandaloneForFile(
+      sug.importedFileName,
+      sug.importedExtension,
+    );
+  }
+
+  Future<void> _handleImportedFilename(String filename, String ext) async {
+    final candidate = _findMergeCandidate(ext);
+    if (candidate != null) {
+      _pendingMergeSuggestion = PendingMergeSuggestion(
+        importedFileName: filename,
+        importedExtension: ext,
+        candidateSession: candidate,
+      );
+      notifyListeners();
+      return;
+    }
+    await _createAndOpenStandaloneForFile(filename, ext);
+  }
+
+  SkiSession? _findMergeCandidate(String importedExt) {
+    final now = DateTime.now().toUtc();
+    for (final s in _sessions) {
+      final ageHours = now.difference(s.createdAtUtc).inHours.abs();
+      if (ageHours > 24) {
+        continue;
+      }
+      if ((importedExt == '.fit' || importedExt == '.gpx') &&
+          s.sources.hasAnySlp &&
+          !s.sources.hasGps) {
+        return s;
+      }
+      if (importedExt == '.slp' && s.sources.hasGps && !s.sources.hasAnySlp) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _createAndOpenStandaloneForFile(
+    String filename,
+    String ext,
+  ) async {
+    await refreshLocalFiles();
+    final match = _sessions
+        .where((s) => s.sources.allFilenames.contains(filename))
+        .toList();
+    if (match.isNotEmpty) {
+      await openSession(match.first);
+      return;
+    }
+    final now = DateTime.now().toUtc();
+    final isLeft = filename.toUpperCase().contains('_L_') ||
+        filename.toUpperCase().contains('SLOPE-L');
+    final sources = ext == '.slp'
+        ? (isLeft
+            ? SessionSources(slpLeftFile: filename)
+            : SessionSources(slpRightFile: filename))
+        : SessionSources(gpsFile: filename);
+    final session = SkiSession(
+      id: 'sess_${now.millisecondsSinceEpoch}',
+      title: filename.replaceAll(
+          RegExp(r'\.(fit|gpx|slp)$', caseSensitive: false), ''),
+      createdAtUtc: now,
+      gearId: _userProfile.defaultGearId,
+      sources: sources,
+    );
+    await _upsertSession(session);
+    await openSession(session);
+  }
+
+  Future<AnalysisReport?> runSimulation(String mode) {
+    _activeSession = null;
+    return _runAnalysisTask(() => AnalysisEngine.runSimulation(mode));
+  }
 
   Future<void> openStoredFile(StoredSessionFile file) async {
-    await _runAnalysisTask(() async {
-      final bytes = await _storage.readFileBytes(file.name);
-      if (file.extension == '.slp') {
-        return AnalysisEngine.analyzeSlp(bytes, file.name);
-      }
-      return AnalysisEngine.analyzeWatchFile(bytes: bytes, filename: file.name);
-    });
+    await _createAndOpenStandaloneForFile(file.name, file.extension);
   }
 
   Future<void> fuseStoredFiles(String slpName, String watchName) async {
-    await _runAnalysisTask(() async {
-      final slpBytes = await _storage.readFileBytes(slpName);
-      final watchBytes = await _storage.readFileBytes(watchName);
-      return AnalysisEngine.analyzeFused(
-        slpBytes: slpBytes,
-        slpName: slpName,
-        watchBytes: watchBytes,
-        watchName: watchName,
-      );
-    });
-  }
-
-  Future<void> analyzeDualStoredFiles(
-    String rightName,
-    String leftName, {
-    String? watchName,
-  }) async {
-    await _runAnalysisTask(() async {
-      final rightBytes = await _storage.readFileBytes(rightName);
-      final leftBytes = await _storage.readFileBytes(leftName);
-      final watchBytes =
-          watchName != null ? await _storage.readFileBytes(watchName) : null;
-      return AnalysisEngine.analyzeDualSlp(
-        rightBytes: rightBytes,
-        rightName: rightName,
-        leftBytes: leftBytes,
-        watchBytes: watchBytes,
-        watchName: watchName,
-      );
-    });
+    final now = DateTime.now().toUtc();
+    final session = SkiSession(
+      id: 'sess_${now.millisecondsSinceEpoch}',
+      title: _storage.formatSessionTitle(now.toLocal(), 'Fusion'),
+      createdAtUtc: now,
+      gearId: _userProfile.defaultGearId,
+      sources: SessionSources(slpRightFile: slpName, gpsFile: watchName),
+    );
+    await _upsertSession(session);
+    await openSession(session);
   }
 
   Future<void> importExternalFile() async {
@@ -838,7 +1148,7 @@ class SlopeController extends ChangeNotifier {
       }
       final saved = await _storage.saveFile(picked.name, picked.bytes);
       await refreshLocalFiles();
-      await openStoredFile(saved);
+      await _handleImportedFilename(saved.name, saved.extension);
     } catch (err) {
       _setError('Import fichier : $err');
     }
@@ -956,19 +1266,29 @@ class SlopeController extends ChangeNotifier {
     }
   }
 
-  Future<void> _runAnalysisTask(Future<AnalysisReport> Function() task) async {
+  Future<AnalysisReport?> _runAnalysisTask(
+    Future<AnalysisReport> Function() task,
+  ) async {
     _isAnalyzing = true;
     _errorBanner = null;
     notifyListeners();
     try {
-      _currentReport = await task();
-      _selectedTabIndex = 1; // Switch directly to Analysis tab (matches PWA)
+      final report = await task();
+      _currentReport = report;
+      _reportRevision++;
+      return report;
     } catch (err) {
       _setError('Analyse : $err');
+      return null;
     } finally {
       _isAnalyzing = false;
       notifyListeners();
     }
+  }
+
+  String _extractExtension(String name) {
+    final dot = name.lastIndexOf('.');
+    return dot < 0 ? '' : name.substring(dot).toLowerCase();
   }
 
   @override
