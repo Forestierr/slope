@@ -135,6 +135,8 @@
 	<string>Slope enregistre ta trace GPS et la pente de la piste pour calculer l'angle de carre 3D exact.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Slope maintient l'enregistrement GPS et BLE écran verrouillé dans ta poche pendant la descente.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>Slope utilise le baromètre haute précision de l'iPhone pour mesurer la pente et le dénivelé à ±0,1 m près.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

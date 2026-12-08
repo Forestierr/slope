@@ -175,9 +175,13 @@ class SensorsTab extends StatelessWidget {
                 runSpacing: 4,
                 children: [
                   CorosPill(
-                    label: controller.settings.useIphoneBarometer
-                        ? 'Baro iPhone ON'
-                        : 'Baro OFF',
+                    label: controller.isBarometerActive &&
+                            controller.liveBaroPressureHpa != null
+                        ? 'Baro ${controller.liveBaroPressureHpa!.round()} hPa'
+                            ' (${controller.liveBaroAltDeltaM?.toStringAsFixed(1) ?? '0.0'} m)'
+                        : controller.settings.useIphoneBarometer
+                            ? 'Baro iPhone ON'
+                            : 'Baro OFF',
                     tone: controller.settings.useIphoneBarometer
                         ? PillTone.green
                         : PillTone.muted,
@@ -190,6 +194,11 @@ class SensorsTab extends StatelessWidget {
                   ),
                   if (controller.settings.autoPauseSensors)
                     const CorosPill(label: 'Auto-pause', tone: PillTone.green),
+                  if (controller.lastAudioCue != null)
+                    CorosPill(
+                      label: '🔊 ${controller.lastAudioCue!}',
+                      tone: PillTone.green,
+                    ),
                 ],
               ),
               const SizedBox(height: 10),

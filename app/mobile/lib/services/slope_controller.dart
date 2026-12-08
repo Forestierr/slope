@@ -10,6 +10,7 @@ import 'package:slope_mobile/core/formats/gps_formats.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
 import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
+import 'package:slope_mobile/services/audio_coach_service.dart';
 import 'package:slope_mobile/services/ble_transport.dart';
 import 'package:slope_mobile/services/file_share_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
@@ -89,10 +90,12 @@ class SlopeController extends ChangeNotifier {
     required SessionStorageService storage,
     required SlopeLocationService locationService,
     required FileShareService fileShareService,
+    SlopeAudioCoachService? audioCoach,
   })  : _bleTransport = bleTransport,
         _storage = storage,
         _locationService = locationService,
-        _fileShareService = fileShareService {
+        _fileShareService = fileShareService,
+        _audioCoach = audioCoach ?? PlatformAudioCoachService() {
     _addLog(
       _bleTransport.isSupported
           ? 'Prêt. Connecte SLOPE-R / SLOPE-L en BLE 5 (104 Hz).'
@@ -107,6 +110,8 @@ class SlopeController extends ChangeNotifier {
   final SessionStorageService _storage;
   final SlopeLocationService _locationService;
   final FileShareService _fileShareService;
+  final SlopeAudioCoachService _audioCoach;
+  final LiveRunTelemetryTracker _liveCoachTracker = LiveRunTelemetryTracker();
 
   final Map<BootSide, _ActiveSensor> _sensors = {};
   final Stopwatch _monotonicClock = Stopwatch()..start();
@@ -120,6 +125,7 @@ class SlopeController extends ChangeNotifier {
   double? _liveLoadG;
   double? _liveRollDps;
   double? _lastSyncRttMs;
+  String? _lastAudioCue;
 
   // Navigation & operational flags
   // 0 = Progression, 1 = Activités, 2 = Skier (BLE), 3 = Profil
@@ -156,6 +162,10 @@ class SlopeController extends ChangeNotifier {
   bool get recordPhoneGps => _settings.recordPhoneGps;
   bool get isPhoneRecording => _isPhoneRecording;
   int get recordedGpsPoints => _locationService.pointCount;
+  bool get isBarometerActive => _locationService.isBarometerActive;
+  double? get liveBaroPressureHpa => _locationService.liveBaroPressureHpa;
+  double? get liveBaroAltDeltaM => _locationService.liveBaroAltDeltaM;
+  String? get lastAudioCue => _lastAudioCue;
   String? get errorBanner => _errorBanner;
 
   UserProfile get userProfile => _userProfile;
@@ -503,14 +513,32 @@ class SlopeController extends ChangeNotifier {
       }
       active.lastSeq = packet.seq;
 
+      final isPrimarySide = active.side == BootSide.right ||
+          !_sensors.containsKey(BootSide.right);
       if (_isPhoneRecording || packet.isFlashActive) {
         for (var k = 0; k < packet.samples.length; k++) {
           final s = packet.samples[k];
           final tSensS = (packet.t0Us + k * packet.dtUs) * 1e-6;
-          active.recT.add(active.clockSync.mapSingle(tSensS));
+          final tPhoneS = active.clockSync.mapSingle(tSensS);
+          active.recT.add(tPhoneS);
           active.recAcc.add(s.accelMps2);
           active.recGyr.add(s.gyroRads);
           active.recVib.add(s.vibRmsMps2);
+
+          if (isPrimarySide && _settings.audioCoachMode != AudioCoachMode.off) {
+            final cue = _liveCoachTracker.addSample(
+              timeS: tPhoneS,
+              accelG: s.accelG,
+              gyroDps: s.gyroDps,
+              vibRmsMg: s.vibRmsMg,
+              mode: _settings.audioCoachMode,
+              focus: _settings.audioCoachFocus,
+              isAutoPaused: packet.isAutoPaused,
+            );
+            if (cue != null) {
+              unawaited(_speakCoachCue(cue));
+            }
+          }
         }
       }
 
@@ -530,6 +558,39 @@ class SlopeController extends ChangeNotifier {
       }
       notifyListeners();
     } catch (_) {}
+  }
+
+  /// Speaks a concise numbers-only telemetry test readout matching current settings.
+  Future<void> testAudioCoachCue() async {
+    final cue = _settings.audioCoachMode == AudioCoachMode.realtime
+        ? TelemetrySpeechFormatter.formatTurnCue(
+            focus: _settings.audioCoachFocus,
+            peakEdgeDeg: 51,
+            carvingPct: 82,
+            leftMeanDeg: 49,
+            rightMeanDeg: 52,
+          )
+        : TelemetrySpeechFormatter.formatEndOfRunCue(
+            slopeScore: 84,
+            meanEdgeDeg: 51,
+            carvingPct: 78,
+            maxSpeedKmh: 62,
+            dropM: 420,
+          );
+    await _speakCoachCue(cue);
+  }
+
+  Future<void> _speakCoachCue(String text) async {
+    final clean = text.trim();
+    if (clean.isEmpty) {
+      return;
+    }
+    _lastAudioCue = clean;
+    _addLog('🔊 $clean');
+    await _audioCoach.speak(
+      clean,
+      duckMusic: _settings.audioDuckMusic,
+    );
   }
 
   void _handleSyncBytes(_ActiveSensor active, Uint8List bytes) {
@@ -580,6 +641,9 @@ class SlopeController extends ChangeNotifier {
       return;
     }
     _errorBanner = null;
+    _liveCoachTracker.reset();
+    _lastAudioCue = null;
+
     for (final s in _sensors.values) {
       s.recT.clear();
       s.recAcc.clear();
@@ -608,13 +672,18 @@ class SlopeController extends ChangeNotifier {
 
     var gpsStarted = false;
     if (_settings.recordPhoneGps) {
-      gpsStarted = await _locationService.startRecording();
+      gpsStarted = await _locationService.startRecording(
+        useBarometer: _settings.useIphoneBarometer,
+        onKinematics: _liveCoachTracker.updateKinematics,
+      );
     }
     _isPhoneRecording = true;
 
+    final baroSuffix =
+        _locationService.isBarometerActive ? ' + Baro ±0.1m' : '';
     _addLog(
       '● Enregistrement démarré '
-      '(${_sensors.length} capteur(s) BLE${gpsStarted ? ' + GPS actif' : ''}).',
+      '(${_sensors.length} capteur(s) BLE${gpsStarted ? ' + GPS$baroSuffix' : ''}).',
     );
   }
 
@@ -647,6 +716,12 @@ class SlopeController extends ChangeNotifier {
 
     _isPhoneRecording = false;
     final stamp = DateTime.now();
+
+    final finalCue =
+        _liveCoachTracker.flushEndOfRunCue(_settings.audioCoachMode);
+    if (finalCue != null) {
+      unawaited(_speakCoachCue(finalCue));
+    }
 
     String? savedFitName;
     final gpsTrack = await _locationService.stopRecording();
@@ -1297,6 +1372,7 @@ class SlopeController extends ChangeNotifier {
     for (final s in _sensors.values) {
       unawaited(s.cancelSubscriptions());
     }
+    unawaited(_audioCoach.stop());
     unawaited(_locationService.dispose());
     super.dispose();
   }

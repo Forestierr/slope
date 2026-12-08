@@ -4,8 +4,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
+import 'package:slope_mobile/services/barometer_service.dart';
 
-/// Single phone GPS fix recorded during a live ski session.
+/// Single phone GPS fix recorded during a live ski session (with barometer-fused altitude).
 class GpsFix {
   const GpsFix({
     required this.unixS,
@@ -22,35 +23,78 @@ class GpsFix {
   final double speedMps;
 }
 
-/// Abstract GPS recorder interface for clean unit testing.
+/// Abstract GPS (+ optional barometer) recorder interface for clean unit testing.
 abstract class SlopeLocationService {
   bool get isRecording;
   int get pointCount;
+  bool get isBarometerActive;
+  double? get liveBaroPressureHpa;
+  double? get liveBaroAltDeltaM;
 
-  Future<bool> startRecording();
+  Future<bool> startRecording({
+    bool useBarometer = true,
+    void Function({double? altM, double? speedMps})? onKinematics,
+  });
+
   Future<GpsTrack?> stopRecording();
   Future<void> dispose();
 }
 
-/// Production GPS recorder powered by `geolocator` with iOS/Android background settings.
+/// Production GPS recorder powered by `geolocator` + iPhone `CMAltimeter`
+/// barometer fusion for ±0.1 m vertical precision in background mode.
 class GeolocatorLocationService implements SlopeLocationService {
-  StreamSubscription<Position>? _sub;
+  GeolocatorLocationService({SlopeBarometerService? barometerService})
+      : _barometer = barometerService ?? PlatformBarometerService();
+
+  final SlopeBarometerService _barometer;
+  final BaroGpsAltitudeFuser _altFuser = BaroGpsAltitudeFuser();
+
+  StreamSubscription<Position>? _gpsSub;
+  StreamSubscription<BarometerSample>? _baroSub;
   final List<GpsFix> _fixes = <GpsFix>[];
+  bool _baroActive = false;
 
   @override
-  bool get isRecording => _sub != null;
+  bool get isRecording => _gpsSub != null;
 
   @override
   int get pointCount => _fixes.length;
 
   @override
-  Future<bool> startRecording() async {
+  bool get isBarometerActive => _baroActive;
+
+  @override
+  double? get liveBaroPressureHpa => _altFuser.latestSample?.pressureHpa;
+
+  @override
+  double? get liveBaroAltDeltaM => _altFuser.latestSample?.relativeAltM;
+
+  @override
+  Future<bool> startRecording({
+    bool useBarometer = true,
+    void Function({double? altM, double? speedMps})? onKinematics,
+  }) async {
+    _altFuser.reset();
+    _baroActive = false;
+
+    if (useBarometer && await _barometer.isAvailable()) {
+      _baroActive = true;
+      _baroSub = _barometer.samples.listen((sample) {
+        _altFuser.updateBarometer(sample);
+        final absAlt = _altFuser.currentAbsoluteAltM;
+        if (absAlt != null) {
+          onKinematics?.call(altM: absAlt);
+        }
+      });
+    }
+
     if (kIsWeb || Platform.isLinux) {
       return false;
     }
 
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
+      await _stopBarometer();
       return false;
     }
 
@@ -60,6 +104,7 @@ class GeolocatorLocationService implements SlopeLocationService {
     }
     if (permission == LocationPermission.denied ||
         permission == LocationPermission.deniedForever) {
+      await _stopBarometer();
       return false;
     }
 
@@ -77,7 +122,7 @@ class GeolocatorLocationService implements SlopeLocationService {
         intervalDuration: const Duration(seconds: 1),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'Slope — Enregistrement ski actif',
-          notificationText: 'Suivi GPS + capteurs BLE en arrière-plan',
+          notificationText: 'Suivi GPS + baromètre + capteurs BLE',
           enableWakeLock: true,
         ),
       );
@@ -87,16 +132,24 @@ class GeolocatorLocationService implements SlopeLocationService {
       );
     }
 
-    _sub = Geolocator.getPositionStream(locationSettings: settings).listen(
+    _gpsSub = Geolocator.getPositionStream(locationSettings: settings).listen(
       (pos) {
+        final fusedAltM = _baroActive
+            ? _altFuser.fuseGpsAltitude(pos.altitude)
+            : pos.altitude;
+        final speedMps = pos.speed >= 0 ? pos.speed : double.nan;
         _fixes.add(
           GpsFix(
             unixS: pos.timestamp.toUtc().millisecondsSinceEpoch / 1000.0,
             latDeg: pos.latitude,
             lonDeg: pos.longitude,
-            altM: pos.altitude,
-            speedMps: pos.speed >= 0 ? pos.speed : double.nan,
+            altM: fusedAltM,
+            speedMps: speedMps,
           ),
+        );
+        onKinematics?.call(
+          altM: fusedAltM,
+          speedMps: speedMps.isFinite ? speedMps : null,
         );
       },
       onError: (_) {},
@@ -104,10 +157,17 @@ class GeolocatorLocationService implements SlopeLocationService {
     return true;
   }
 
+  Future<void> _stopBarometer() async {
+    await _baroSub?.cancel();
+    _baroSub = null;
+    _baroActive = false;
+  }
+
   @override
   Future<GpsTrack?> stopRecording() async {
-    await _sub?.cancel();
-    _sub = null;
+    await _gpsSub?.cancel();
+    _gpsSub = null;
+    await _stopBarometer();
 
     if (_fixes.length < 2) {
       return null;
@@ -124,7 +184,8 @@ class GeolocatorLocationService implements SlopeLocationService {
 
   @override
   Future<void> dispose() async {
-    await _sub?.cancel();
-    _sub = null;
+    await _gpsSub?.cancel();
+    _gpsSub = null;
+    await _stopBarometer();
   }
 }

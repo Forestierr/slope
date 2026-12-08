@@ -713,6 +713,22 @@ class _ProfileTabState extends State<ProfileTab> {
                       s.copyWith(audioDuckMusic: v),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  ElevatedButton.icon(
+                    onPressed: s.audioCoachMode == AudioCoachMode.off
+                        ? null
+                        : widget.controller.testAudioCoachCue,
+                    icon: const Icon(Icons.volume_up, size: 17),
+                    label: const Text('Tester l\'annonce (valeurs)'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF143044),
+                      foregroundColor: CorosColors.sky,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

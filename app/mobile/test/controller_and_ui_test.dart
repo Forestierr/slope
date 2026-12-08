@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
+import 'package:slope_mobile/core/math/vec3.dart';
 import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/main.dart';
+import 'package:slope_mobile/services/audio_coach_service.dart';
+import 'package:slope_mobile/services/barometer_service.dart';
 import 'package:slope_mobile/services/ble_transport.dart';
 import 'package:slope_mobile/services/file_share_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
@@ -137,6 +141,7 @@ class _FakeBleTransport implements SlopeBleTransport {
 
 class _FakeLocationService implements SlopeLocationService {
   bool _recording = false;
+  bool _baroActive = false;
 
   @override
   bool get isRecording => _recording;
@@ -145,19 +150,52 @@ class _FakeLocationService implements SlopeLocationService {
   int get pointCount => _recording ? 12 : 0;
 
   @override
-  Future<bool> startRecording() async {
+  bool get isBarometerActive => _baroActive;
+
+  @override
+  double? get liveBaroPressureHpa => _baroActive ? 812.5 : null;
+
+  @override
+  double? get liveBaroAltDeltaM => _baroActive ? -42.3 : null;
+
+  @override
+  Future<bool> startRecording({
+    bool useBarometer = true,
+    void Function({double? altM, double? speedMps})? onKinematics,
+  }) async {
     _recording = true;
+    _baroActive = useBarometer;
     return true;
   }
 
   @override
   Future<GpsTrack?> stopRecording() async {
     _recording = false;
+    _baroActive = false;
     return simulateSkiRun(durationSkiS: 6.0, staticStartS: 1.0).gps1Hz;
   }
 
   @override
   Future<void> dispose() async {}
+}
+
+class _FakeAudioCoachService implements SlopeAudioCoachService {
+  final List<String> spokenCues = [];
+  bool lastDuckMusic = false;
+
+  @override
+  Future<void> speak(
+    String text, {
+    bool duckMusic = true,
+    String language = 'fr-FR',
+    double rate = 0.54,
+  }) async {
+    spokenCues.add(text);
+    lastDuckMusic = duckMusic;
+  }
+
+  @override
+  Future<void> stop() async {}
 }
 
 class _FakeFileShareService extends FileShareService {
@@ -408,6 +446,101 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('1.0x'), findsOneWidget);
 
+      controller.dispose();
+    },
+  );
+
+  test(
+    'BaroGpsAltitudeFuser anchors ±0.1m barometer to GPS and rejects vertical GPS spikes',
+    () {
+      final fuser = BaroGpsAltitudeFuser();
+
+      // First barometer sample at 0.0 m relative, GPS anchor at 2200.0 m.
+      fuser.updateBarometer(
+        const BarometerSample(unixS: 1, relativeAltM: 0.0, pressureKpa: 78.0),
+      );
+      expect(fuser.fuseGpsAltitude(2200.0), closeTo(2200.0, 1e-6));
+
+      // Skier descends 15.4 m on barometer while GPS suffers a +12 m vertical spike.
+      fuser.updateBarometer(
+        const BarometerSample(
+            unixS: 2, relativeAltM: -15.4, pressureKpa: 78.15),
+      );
+      final fused = fuser.fuseGpsAltitude(2184.6 + 12.0);
+      // With alpha=0.02, a +12 m GPS spike only moves altitude by 0.24 m!
+      expect(fused, closeTo(2184.6 + 0.24, 0.05));
+    },
+  );
+
+  test(
+    'AudioCoach emits strictly concise numeric cues in realtime and at end-of-run',
+    () async {
+      // 1. Verify concise numbers-only formatting.
+      expect(
+        TelemetrySpeechFormatter.formatTurnCue(
+          focus: AudioCoachFocus.edgeAngle,
+          peakEdgeDeg: 48.6,
+          carvingPct: 83.2,
+        ),
+        '49 degrés',
+      );
+      expect(
+        TelemetrySpeechFormatter.formatTurnCue(
+          focus: AudioCoachFocus.carving,
+          peakEdgeDeg: 48.6,
+          carvingPct: 83.2,
+        ),
+        'Carving 83 pour cent',
+      );
+      expect(
+        TelemetrySpeechFormatter.formatEndOfRunCue(
+          slopeScore: 84.2,
+          meanEdgeDeg: 51.1,
+          carvingPct: 78.4,
+          maxSpeedKmh: 62.3,
+          dropM: 420.0,
+        ),
+        'Score 84. Carre 51 degrés. Carving 78 pour cent. 62 kilomètres heure. Moins 420 mètres',
+      );
+
+      // 2. Verify LiveRunTelemetryTracker emits realtime turn cue on synthetic turns.
+      final tracker = LiveRunTelemetryTracker();
+      final realtimeCues = <String>[];
+      for (var i = 0; i < 600; i++) {
+        final t = i / 100.0;
+        final angleRad =
+            (45.0 * math.pi / 180.0) * math.sin(2.0 * math.pi * 0.4 * t);
+        final acc = Vec3(0.0, math.sin(angleRad), math.cos(angleRad));
+        final cue = tracker.addSample(
+          timeS: t,
+          accelG: acc,
+          gyroDps: const Vec3(40.0, 0.0, 0.0),
+          vibRmsMg: 85,
+          mode: AudioCoachMode.realtime,
+          focus: AudioCoachFocus.edgeAngle,
+        );
+        if (cue != null) {
+          realtimeCues.add(cue);
+        }
+      }
+      expect(realtimeCues, isNotEmpty);
+      expect(realtimeCues.first, endsWith('degrés'));
+
+      // 3. Verify SlopeController.testAudioCoachCue invokes audio service with duckMusic.
+      final fakeAudio = _FakeAudioCoachService();
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:03', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+        audioCoach: fakeAudio,
+      );
+      await controller.initialize();
+      await controller.testAudioCoachCue();
+      expect(fakeAudio.spokenCues.length, 1);
+      expect(fakeAudio.lastDuckMusic, isTrue);
+      expect(controller.lastAudioCue, fakeAudio.spokenCues.first);
       controller.dispose();
     },
   );
