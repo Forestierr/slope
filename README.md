@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/slope-lockup-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/slope-lockup-light.svg">
+    <img alt="Slope — Capteur de ski open source" src="docs/assets/logo/slope-lockup-dark-bg.png" width="320">
+  </picture>
+</p>
+
 # Slope — Capteur de ski open source
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -26,7 +34,8 @@ Inspiré de l'architecture *Carv 2*, Slope s'appuie uniquement sur **un IMU 6 ax
 
 ```text
 slope/
-├── docs/                           # Documentation scientifique & protocole
+├── docs/                           # Documentation scientifique, protocole & identité visuelle
+│   ├── assets/logo/                # Kit logo Slope (SVG/PNG couleur, monochrome, S seul, lockups)
 │   ├── roadmap.md                  # Feuille de route globale (MVP -> V1 -> V2 + sauts/rando/fond)
 │   ├── model.md                    # Modèle physique 3D, auto-calibration PCA & Score Slope
 │   ├── protocol-ble.md             # Contrat binaire GATT BLE, FlashDump 134 o & format .slp

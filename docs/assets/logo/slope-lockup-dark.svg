@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 280" width="1720" height="560">
+  <g transform="translate(56 53.6) scale(7.2)">
+    <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="none" stroke="#E62E2D" stroke-width="2.2" stroke-linejoin="miter" stroke-miterlimit="4"/>
+    <polyline points="7,15 11,9 14,13 17,9" fill="none" stroke="#FFFFFF" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="272" y="186" fill="#FFFFFF" font-family="Noto Sans, Inter, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" font-size="132" font-weight="700" letter-spacing="20">SLOPE</text>
+</svg>

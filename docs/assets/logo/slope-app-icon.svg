@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="42%" r="68%">
+      <stop offset="0%" stop-color="#1A2233"/>
+      <stop offset="100%" stop-color="#0D111A"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bgGrad)"/>
+  <g transform="translate(132.0 132.0) scale(31.6667)">
+    <polygon points="12,2 21,7 21,17 12,22 3,17 3,7" fill="none" stroke="#E62E2D" stroke-width="2.2" stroke-linejoin="miter" stroke-miterlimit="4"/>
+    <polyline points="7,15 11,9 14,13 17,9" fill="none" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
