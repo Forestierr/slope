@@ -130,6 +130,7 @@ python/.venv/bin/python python/scripts/dump_flash.py --name SLOPE-R --out data/r
 2. **[Modèle physique & algorithmique (`docs/model.md`)](docs/model.md)** : repères 3D, auto-calibration PCA, filtre Mahony centripète, angle de carre exact et Score Slope.
 3. **[Protocole BLE & Flash (`docs/protocol-ble.md`)](docs/protocol-ble.md)** : trames binaires, `FlashDump` 134 o et synchronisation NTP $< 5\text{ ms}$.
 4. **[Protocole terrain (`docs/validation-protocol.md`)](docs/validation-protocol.md)** : séquence de calibration, 3 chocs de synchro et runs étalons.
+5. **[Spécification mécanique, fabrication & CAO (`hardware/cad/README.md`)](hardware/cad/README.md)** : boîtier PA12 MJF + surcouche silicone RTV-2, BOM Phase 1 (`ESP32-C3` / `GY-LSM6DS3` / `BMP390`), moulage, assemblage, contrôle qualité et guide CAO FreeCAD/OpenSCAD.
 
 ---
 

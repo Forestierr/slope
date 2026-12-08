@@ -125,14 +125,17 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 
 ## 5. Construction mécanique et environnement
 
-- **Dimensions cibles :** $\approx 50 \times 30 \times 15\text{ mm}$, poids $< 35\text{ g}$.
-- **Fixation rigide :** clip mécanique avec patin **TPU haute adhérence** prenant appui sur la partie rigide du collier/boucle de la chaussure (zéro jeu mécanique).
-- **Étanchéité V2 (IP67) :**
-  - Boîtier deux coques avec joint torique silicone.
-  - Vernis de tropicalisation (*conformal coating*) sur le PCB.
-  - **Membrane d'équilibrage de pression (type Gore)** indispensable : le passage de $+20\,^\circ\text{C}$ à $-15\,^\circ\text{C}$ crée une dépression interne qui aspire l'humidité à travers les joints sans évent.
-  - Pas de bouton mécanique traversant : réveil par secousse et LED RGB visible par transparence.
-- **Antenne :** dégagée de toute pièce métallique et de la batterie ; boîtier en plastique pur (pas de filament chargé carbone).
+> **Spécification complète (dimensions, matériaux, moulage RTV-2, assemblage, contrôle qualité et guide CAO) :** [`hardware/cad/README.md`](../hardware/cad/README.md).
+
+- **Dimensions cibles :** $\approx 50 \times 30 \times 15\text{ mm}$, poids $< 35\text{ g}$, plage opérationnelle $-10\,^\circ\text{C}$ à $+25\,^\circ\text{C}$.
+- **Structure & protection (P1 $\to$ V1) :** coque rigide + plaque arrière en **PETG/ASA** (proto) puis **Nylon PA12 MJF noir** (sans fibre de carbone), surmoulée d'une **enveloppe amortissante silicone RTV-2** (Shore A 45–50, épaisseur $2,5\text{ mm}$, ancrage mécanique par 6 rivets internes et clapet USB-C orienté vers le bas).
+- **Fixation rigide :** clip en « U » inversé / crochet rigide ($3,0\text{–}3,5\text{ mm}$ en PA12) pinçant le bord supérieur du collier plastique de la chaussure + tunnel fermé ($3,0\text{ mm}$ min.) pour verrouillage par le strap Velcro par-dessus (zéro jeu mécanique, préservation de la bande $50\text{–}190\text{ Hz}$).
+- **Étanchéité (P1 étanche / V2 IP67) :**
+  - Boîtier deux coques (4 vis M2.5×8 inox A4 + inserts laiton M2.5×4, couple $0,35\text{ N}\cdot\text{m}$) avec **joint torique silicone $\varnothing\,1,5\text{ mm}$** dans gorge $1,1 \times 1,6\text{ mm}$.
+  - Vernis de tropicalisation (*conformal coating*) sur les PCB.
+  - **Membrane d'équilibrage de pression ePTFE / Gore-Tex IP67** (sur évent $\varnothing\,2,0\text{ mm}$ en regard du `BMP390`) indispensable pour le baromètre et contre la dépression thermique $+20\,^\circ\text{C} \to -15\,^\circ\text{C}$.
+  - En V2 : suppression de l'interrupteur mécanique traversant (réveil par secousse *Wake-on-Motion*, Pogo pins magnétiques et LED RGB visible par transparence).
+- **Antenne :** antenne U.FL (XIAO ESP32-C3) ou céramique (nRF52840) placée en zone haute, dégagée de la batterie LiPo et des boucles métalliques ; boîtier en plastique pur (pas de filament chargé carbone).
 
 ---
 
