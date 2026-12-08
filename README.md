@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/slope-lockup-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/slope-lockup-light.svg">
-    <img alt="Slope — Capteur de ski open source" src="docs/assets/logo/slope-lockup-dark-bg.png" width="320">
-  </picture>
+  <img alt="Slope — Capteur de ski open source" src="docs/assets/logo/slope-lockup-dark-bg.svg" width="320">
 </p>
 
 # Slope — Capteur de ski open source
