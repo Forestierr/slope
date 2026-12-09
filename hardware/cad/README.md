@@ -222,6 +222,7 @@ Positionner les volumes des composants dans l'espace **avant** de dessiner les p
 
 ## 10. Convention d'organisation des fichiers CAO dans `hardware/cad/`
 
-- `sources/` : fichiers sources paramétriques (`.fcstd` FreeCAD ou `.scad` OpenSCAD) et références `.step` des modules électroniques.
-- `exports/step/` : exports neutres prêts pour fabrication MJF (`slope_p1_coque_avant.step`, `slope_p2_surcouche_silicone.step`, `slope_p3_plaque_arriere.step`, `slope_moule_a.step`, `slope_moule_b.step`).
-- `exports/stl/` : maillages prêts pour impression FDM proto (`.stl` / `.3mf`).
+- `sources/` : scripts paramétriques Python **`build123d`** (`slope_params.py`, `components.py`, `build_enclosure.py`, `render_preview.py`).
+- `exports/step/` : exports neutres prêts pour fabrication MJF et inspection CAO (`slope_p1_coque_avant.step`, `slope_p2_surcouche_silicone.step`, `slope_p3_plaque_arriere.step`, `slope_moule_a.step`, `slope_moule_b.step`, `slope_moule_c_insert_usbc.step`, `slope_components_ref.step`, `slope_assembly_full.step`, `slope_moule_assembly.step`).
+- `exports/stl/` : maillages étanches (`watertight = True`, 1 seul solide) prêts pour impression FDM proto (`slope_p1_coque_avant.stl`, `slope_p2_surcouche_silicone.stl`, `slope_p3_plaque_arriere.stl`, `slope_moule_a.stl`, `slope_moule_b.stl`, `slope_moule_c_insert_usbc.stl`).
+- `exports/` : aperçus 3D interactifs (`slope_assembly_full.glb`, `slope_moule_3parts.glb`) et planches de coupes cotées (`slope_cad_preview.png`, `slope_usbc_flap_mold_preview.png`, `slope_logo_preview.png`).

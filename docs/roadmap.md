@@ -47,21 +47,22 @@ La fixation détermine la qualité du signal :
 
 | Composant | Prototype P1 immédiat | Cible V1 (Autonomie 4 j) | Cible V2 (PCB custom) |
 | :--- | :--- | :--- | :--- |
-| **MCU + Radio** | Seeed XIAO ESP32C3 | Seeed XIAO nRF52840 Sense | Nordic nRF52840 (ou nRF52833) |
-| **IMU 6 axes** | Module externe `GY-LSM6DS3` (I²C) | LSM6DS3TR-C (intégré XIAO) | TDK ICM-42688-P ou Bosch BMI270 |
+| **MCU + Radio** | Seeed XIAO ESP32C3 (+ antenne U.FL) | Seeed XIAO nRF52840 Sense | Nordic nRF52840 (ou nRF52833) |
+| **IMU 6 axes** | Module externe `GY-LSM6DS3` (I²C `0x6A`) | LSM6DS3TR-C (intégré XIAO) | TDK ICM-42688-P ou Bosch BMI270 |
+| **Baromètre** | Module externe `BMP390` (I²C `0x77`) | `BMP390` / `CMAltimeter` iPhone | `BMP390` ou `DPS310` intégré |
 | **Mémoire locale** | Flash interne 4 Mo (LittleFS) | Flash QSPI 2 Mo intégrée (pages 256 o) | Flash SPI NOR 16 Mo (ex. W25Q128) |
-| **Batterie** | LiPo 350–500 mAh avec PCM | LiPo 350–500 mAh avec PCM | LiPo 350–400 mAh + PCM + thermistance NTC |
-| **Recharge** | USB-C (au chaud uniquement) | USB-C (au chaud uniquement) | Pogo pins magnétiques 2 ou 4 contacts |
+| **Batterie** | LiPo `502535` (400–500 mAh) avec PCM | LiPo `502535` avec PCM | LiPo 350–400 mAh + PCM + thermistance NTC |
+| **Recharge** | USB-C panneau étanche 2 fils (au chaud, OTA BLE) | USB-C (au chaud uniquement) | Pogo pins magnétiques 2 ou 4 contacts |
 | **Communication** | BLE 5 (1M / 2M PHY) | BLE 5 (1M / 2M PHY) | BLE 5 (2M PHY + Coded PHY en secours) |
-| **Boîtier** | Impression 3D (PETG/PA12 + patin TPU) | Impression 3D (PETG/PA12 + patin TPU) | Injection PC/ABS + joint silicone IP67 |
-| **Écosystème Mobile** | PWA locale + Python hors-ligne | App native Flutter/Swift + audio + Strava | App iOS/Android + API Strava + HealthKit |
+| **Boîtier** | PA12 MJF / PETG + surmoulage silicone RTV-2 (`build123d`) | PA12 MJF + surmoulage silicone RTV-2 | Injection PC/ABS + joint silicone IP67 |
+| **Écosystème Mobile** | App native Flutter (iOS/Android/Linux) + Python | App native Flutter + audio + OpenSnowMap + Strava | App iOS/Android + API Strava + HealthKit |
 
 ---
 
 ## 3. Architecture Hardware
 
 ### 3.1 Microcontrôleur et radio
-- **Prototype P1 (banc & premiers tests) :** **Seeed XIAO ESP32C3** + module `GY-LSM6DS3` pour itérer rapidement sur le DSP, le protocole BLE et `FlashDump` avec la même couche d'abstraction `hal_*`.
+- **Prototype P1 (banc & premiers tests) :** **Seeed XIAO ESP32C3** + modules `GY-LSM6DS3` et `BMP390` + LED RGB WS2812B (schéma complet dans [`hardware/pcb/slope_p1_esp32c3_wiring.svg`](../hardware/pcb/slope_p1_esp32c3_wiring.svg)) pour itérer rapidement sur le DSP, le protocole BLE et `FlashDump` avec la même couche d'abstraction `hal_*`.
 - **Cible V1 / V2 (produit terrain) :** **Famille Nordic nRF52** (*Seeed XIAO nRF52840 Sense* en V1, nRF52840/nRF52833 sur PCB custom en V2) — très faible consommation en BLE actif, pile SoftDevice/Bluefruit fiable et support natif du mode arrière-plan iOS. **L'ESP32 reste exclu pour le capteur final** en raison de sa surconsommation en streaming BLE continu.
 
 ### 3.2 Capteurs et fréquences d'échantillonnage
@@ -69,8 +70,8 @@ La fixation détermine la qualité du signal :
 | Capteur / Composant | Rôle | Configuration recommandée |
 | :--- | :--- | :--- |
 | **IMU 6 axes** *(obligatoire)* | Orientation 3D, angle de carre, accélérations, vibrations | Accel $\pm 16\,g$, Gyro $\pm 2000\,^\circ/\text{s}$, **FIFO matériel @ $416\text{ Hz}$**, $BW \ge 200\text{ Hz}$ (`CTRL1_XL = 0x65` sur LSM6DS3 / `0x64` sur LSM6DS3TR-C) |
-| **Baromètre** *(recommandé V1/V2, `BMP390` ou `DPS310`)* | Dénivelé fin ($\approx 3\text{ cm}$), **auto-pause Flash sur télésiège**, hauteur de saut | $10\text{–}25\text{ Hz}$, même bus I²C $3,3\text{ V}$ que l'IMU, conso $< 0,05\text{ mA}$ |
-| **LED RGB ou bicolore** *(recommandée dès P1)* | Retour visuel avec gants (*Vert* = prêt, *Rouge* = REC, *Bleu* = BLE, *Orange* = batterie faible) | **Basse tension $3,3\text{ V}$** (même rail que le MCU/IMU : LED RGB cathode/anode commune + résistances série $150\text{–}330\,\Omega$ ou LED bicolore R/V $V_f \approx 2,0\text{–}3,1\text{ V}$ pilotée par GPIO $3,3\text{ V}$, flash court $< 0,2\text{ mA}$ moy.) |
+| **Baromètre** *(actif dès P1 v0.4.0, `BMP390`)* | Dénivelé fin ($\approx 1\text{ cm}$), **auto-pause Flash télésiège débrayable** (piste vs rando/fond), hauteur de saut | Normal $25\text{ Hz}$ (polling $10\text{ Hz}$), I²C `0x77` partagé $3,3\text{ V}$, `OSR_P=×4`, IIR `coef=3`, conso $< 0,06\text{ mA}$ (`< 2 µA` en Sleep) |
+| **LED RGB** *(active dès P1 v0.4.0)* | Retour visuel avec gants à travers la pastille ePTFE (*Vert* = prêt, *Bleu* = BLE, *Rouge* = REC, *Ambre* = pause, *Orange* = batterie faible) | WS2812B ronde $\varnothing\,10\text{ mm}$ sur `D2`/`GPIO4` (+ $R_3 = 330\,\Omega$, alim `BAT+`, pilotée via RMT matériel `hal_led.h`) ; LED RGB interne sur nRF52840 |
 | **Thermistance NTC** *(V2)* | Sécurité de charge batterie | Coupure stricte sous $0\,^\circ\text{C}$ et au-dessus de $45\,^\circ\text{C}$ |
 | ~~Magnétomètre~~ | **Exclu** : trop perturbé par les boucles métalliques et fixations | — |
 | ~~GPS embarqué~~ | **Exclu** : conso trop élevée ($25\text{–}45\text{ mA}$), mauvaise réception sous le pantalon ; le GPS vient de la montre (COROS/Garmin/Apple Watch) ou du smartphone | — |
@@ -111,11 +112,13 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 
 | Caractéristique | Propriétés | Contenu |
 | :--- | :--- | :--- |
-| `Config` | Write | Fréquence ($104/208/416\text{ Hz}$), côté L/R, seuils de veille |
-| `LiveData` | Notify | Timestamp local ($\mu\text{s}$) + lot d'échantillons IMU + énergie vibration |
-| `Sync` | Write / Notify | Ping-pong d'horodatage pour mesurer la dérive thermique d'horloge |
-| `FlashDump` | Write / Notify | Téléchargement des blocs enregistrés hors-ligne |
-| `Status` | Read / Notify | Niveau batterie, température NTC, état mémoire, version firmware |
+| `Config` | Read / Write | Fréquence ($104/208/416\text{ Hz}$), côté L/R, start/stop rec, mode **Auto-Pause piste/rando** (`0x20`/`0x21`) |
+| `LiveData` | Read / Notify | Timestamp local ($\mu\text{s}$) + lot d'échantillons IMU ($104\text{ Hz}$) + énergie vibration ($50\text{–}190\text{ Hz}$) |
+| `Sync` | WriteNR / Write / Notify | Ping-pong d'horodatage pour mesurer la dérive thermique d'horloge ($< 5\text{ ms}$) |
+| `FlashDump` | Write / Notify | Téléchargement sans perte des blocs `.slp` (256 o, CRC-16, pression `BMP390`) par fragments de 134 o |
+| `Status` | Read / Notify | Niveau batterie, température interne, pression barométrique (`pressure_dpa`), flags (auto-pause, baro), état mémoire, version firmware |
+| `OtaControl` *(prévu v0.5)* | Write / Notify | Contrôle de mise à jour firmware **BLE-only** (`START`, `ACK_WINDOW`, `COMMIT`, `ABORT` + vérification SHA-256 & rollback) |
+| `OtaData` *(prévu v0.5)* | WriteNR | Flux binaire du firmware découpé par paquets de $240\text{ o}$ (MTU 247) |
 
 ### 4.3 Synchronisation temporelle des deux capteurs
 - À $-10\,^\circ\text{C}$, les quartz des deux capteurs dérivent différemment.
@@ -193,22 +196,22 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 
 | Phase | Statut | Objectifs et livrables |
 | :--- | :--- | :--- |
-| **P1 – Prototype & Log Terrain** | 🟡 En cours | Firmware FIFO $416\text{ Hz}$ + DSP + FlashDump + auto-pause prêts (ESP32C3 & nRF52840). **Reste :** CAO clip 3D (`hardware/cad/`), Wake-on-Motion/deep sleep, premières descentes réelles filmées. |
-| **P2 – Algorithmes Python** | 🟡 Cœur prêt | Import `.slp`/`.fit`/`.gpx`, PCA, Mahony centripète, carre 3D, virages, sauts, chutes, coach & PWA codés (11 tests synthétiques OK). **Reste :** calibration de `carving_gamma` & du Score sur runs réels + fixtures terrain. |
-| **P3 – Dual-Sensor & App Native** | 🟡 En cours | App native **Flutter** (`app/mobile/`, 14 tests, BLE 5 dual-sensor, GPS arrière-plan, moteur 3D `Isolate`, partage `.fit` direct depuis COROS, export `.fit`/`.gpx`/`.slp` + CI manuelle `.ipa`/`.apk`) et métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) codés. **Reste :** 2ᵉ capteur matériel (XIAO nRF52840 Sense), **baromètre iPhone (`CMAltimeter`) + GPS + double BLE en arrière-plan** *(option autonome sans montre de sport)* et validation terrain. |
-| **P4 – Coaching Audio, Carte Pistes & Strava** | ⬜ À faire | **Coaching vocal dans les écouteurs par-dessus la musique** (*audio ducking*, temps réel ou **stats automatiques en fin de piste**), **vraie carte des pistes de ski (OpenSkiMap)**, parcours d'exercices, export `.fit` (champs dev) + upload OAuth Strava, et import Apple Santé / Health Connect *(compte Apple Developer requis pour HealthKit)*. |
-| **P5 – PCB Custom (V2)** | ⬜ À faire | Routage KiCad (`nRF52840` + `ICM-42688-P` + Flash $16\text{ Mo}$ + baromètre + NTC coupure $0\text{–}45\,^\circ\text{C}$ + Pogo pins), DFU OTA BLE. |
-| **P6 – Boîtier IP67 & ML** | ⬜ Continu | Boîtier étanche avec évent Gore, jeu de données vidéo étiqueté, modèle léger (CNN 1D) de classification technique et type de neige. |
+| **P1 – Prototype & Log Terrain** | 🟡 Quasiment prêt | **Fait :** Firmware **v0.4.0** (FIFO $416\text{ Hz}$, DSP, FlashDump, **Wake-on-Motion / Deep Sleep**, **baromètre `BMP390`** + auto-pause télésiège débrayable piste/rando, **LED RGB `WS2812B`**), **CAO 3D paramétrique `build123d`** (boîtier PA12 + surcouche silicone RTV-2 + **moule 3 parties** + logo « S » + 0 collision), **schéma de câblage vectoriel** (`hardware/pcb/slope_p1_esp32c3_wiring.svg`) et branding 3D. **Reste :** **OTA firmware BLE-only** (USB-C étanche charge seule), impression 3D/soudure/banc, et 3 descentes réelles filmées. |
+| **P2 – Algorithmes Python** | 🟡 Cœur prêt | Import `.slp` (avec `pressure_pa` BMP390) / `.fit` / `.gpx`, PCA, Mahony centripète, carre 3D, virages, sauts, chutes, coach & PWA codés (tests synthétiques OK). **Reste :** calibration de `carving_gamma` & du Score sur runs réels + fixtures terrain. |
+| **P3 – Dual-Sensor & App Native** | 🟡 Bien avancé | App native **Flutter** (`app/mobile/`, BLE 5 dual-sensor, GPS arrière-plan, **baromètre iPhone `CMAltimeter`**, moteur 3D `Isolate`, partage `.fit` direct depuis COROS, export `.fit`/`.gpx`/`.slp` + CI `.ipa`/`.apk`) et métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) codés. **Reste :** intégration UI v0.4.0 (switch Piste/Rando + pression `BMP390` + **OTA BLE**), 2ᵉ capteur matériel (XIAO nRF52840 Sense), et validation synchro $< 5\text{ ms}$ sur neige. |
+| **P4 – Coaching Audio, Carte Pistes & Strava** | 🟡 En cours | **Déjà implémenté :** **coaching vocal TTS** (`audio_coach_service.dart`, *audio ducking* + résumé fin de piste) et **carte interactive des pistes OpenSnowMap** (`ski_trail_map.dart`). **Reste :** parcours d'exercices (*drills*), export `.fit` enrichi (champs dev) + upload OAuth Strava, et import Apple Santé / Health Connect *(compte Apple Developer requis pour HealthKit)*. |
+| **P5 – PCB Custom (V2)** | ⬜ À faire | Routage KiCad (`nRF52840` + `ICM-42688-P` + Flash $16\text{ Mo}$ + `BMP390` + NTC coupure $0\text{–}45\,^\circ\text{C}$ + Pogo pins), DFU OTA BLE MCUmgr/SMP. |
+| **P6 – Boîtier IP67 & ML** | ⬜ Continu | Validation IP67 (joint torique + membrane ePTFE), jeu de données vidéo étiqueté, modèle léger (CNN 1D) de classification technique et type de neige. |
 
 ---
 
 ## 8. Prochaines actions immédiates
 
-1. **Mécanique P1 (`hardware/cad/`) :** modéliser et imprimer en 3D (PETG + patin TPU) un clip rigide venant se bloquer sur la boucle/collier de la chaussure de ski.
-2. **Validation banc & neige :** vérifier au banc la bande $50\text{–}190\text{ Hz}$ du FIFO (v0.3.0), puis enregistrer 3 descentes filmées (dérapé, carving moyen, carving engagé) selon [`docs/validation-protocol.md`](validation-protocol.md) avec trace montre `.fit`.
-3. **Calibration terrain P2 :** créer des fixtures réelles anonymisées dans `python/tests/fixtures/`, calibrer `carving_gamma` et les pondérations du Score Slope sur données réelles.
-4. **Dual-Sensor P3 :** assembler le 2ᵉ capteur (sur **XIAO nRF52840 Sense**) et valider la synchro $< 5\text{ ms}$ sur neige.
-5. **App Mobile iOS P3/P4 (compatible sideloading gratuit) :** ajouter le **baromètre iPhone (`CMAltimeter`) + GPS + double BLE arrière-plan** (mode sans montre), le **coaching vocal par-dessus la musique / résumé fin de piste** (`flutter_tts` + `AVAudioSession` ducking), et une **vraie carte des pistes de ski (OpenSkiMap)** dans l'onglet `Analyse`.
+1. **OTA Firmware BLE-only (v0.5.0) :** ajouter la mise à jour firmware sans fil par Bluetooth uniquement (table de partitions dual-OTA 4 Mo anti-brick avec rollback automatique sur ESP32-C3 + service `BleOtaService` dans l'app Flutter) — indispensable avant de fermer définitivement le boîtier P1 dont l'USB-C panneau est câblé en charge seule.
+2. **UI Mobile v0.4.0 (`app/mobile/`) :** exposer le sélecteur **Piste (Auto-Pause) / Rando-Fond (Continu)** (`ConfigOpcode` `0x20`/`0x21`) et afficher la pression/altitude `BMP390` remontée dans `Status` (20 octets).
+3. **Fabrication & banc P1 (`hardware/`) :** imprimer la coque + les 3 pièces du moule RTV-2, couler le silicone, souder le prototype selon [`hardware/pcb/slope_p1_esp32c3_wiring.svg`](../hardware/pcb/slope_p1_esp32c3_wiring.svg), puis valider sur table (bande $50\text{–}190\text{ Hz}$, `BMP390`, LED `WS2812B`, Wake-on-Motion, OTA BLE).
+4. **Validation neige & calibration P2 :** enregistrer 3 descentes filmées (dérapé, carving moyen, carving engagé) selon [`docs/validation-protocol.md`](validation-protocol.md) avec trace montre `.fit`, créer les fixtures anonymisées dans `python/tests/fixtures/` et calibrer `carving_gamma` + le Score Slope.
+5. **Dual-Sensor P3 :** assembler le 2ᵉ capteur (sur **XIAO nRF52840 Sense**) et valider la synchro $< 5\text{ ms}$ ainsi que les métriques bi-pieds sur neige.
 
 ---
 

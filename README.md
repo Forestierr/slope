@@ -41,18 +41,21 @@ slope/
 │   ├── model.md                    # Modèle physique 3D, auto-calibration PCA & Score Slope
 │   ├── protocol-ble.md             # Contrat binaire GATT BLE, FlashDump 134 o & format .slp
 │   └── validation-protocol.md      # Protocole de tests terrain et runs étalons P1/P2
-├── firmware/                       # Code embarqué C++17 (PlatformIO multi-cibles)
+├── firmware/                       # Code embarqué C++17 (PlatformIO multi-cibles, v0.4.0)
 │   ├── platformio.ini              # Cibles [xiao_esp32c3] (défaut P1) et [xiao_ble_sense] (nRF52)
 │   ├── include/
 │   │   ├── slope_config.h          # Constantes 416/104 Hz, UUIDs GATT, structs binaires packées
 │   │   ├── slope_dsp.h             # Filtres Butterworth 30 Hz & 50-190 Hz RMS, CRC-16, blocs 256 o
 │   │   ├── hal_imu.h               # Pilote I2C GY-LSM6DS3 @ 416 Hz + mode synthétique auto
+│   │   ├── hal_baro.h              # Pilote I2C Bosch BMP390/BMP388 @ 25 Hz (auto-pause télésiège)
+│   │   ├── hal_led.h               # LED RGB WS2812B (RMT D2) / RGB embarquée nRF52840
+│   │   ├── hal_power.h             # Deep Sleep + Wake-on-Motion matériel (LSM6DS3 INT1)
 │   │   ├── hal_storage.h           # Stockage persistant .slp (LittleFS ESP32 / InternalFS nRF52)
 │   │   └── hal_ble.h               # Serveur BLE 5.0 (Arduino-ESP32 4.0 <BLE.h> / Bluefruit)
-│   └── src/main.cpp                # Boucle temps réel 416 Hz, FlashDump non bloquant, CLI USB
+│   └── src/main.cpp                # Boucle temps réel 416 Hz, auto-pause piste/rando, FlashDump, CLI
 ├── python/                         # Pipeline scientifique hors-ligne & CLI (tests unitaires)
 │   ├── src/slope/
-│   │   ├── io/                     # Codecs .slp (CRC-16), BLE LiveData, parseurs natifs .fit / .gpx
+│   │   ├── io/                     # Codecs .slp (CRC-16 + pression BMP390), BLE LiveData, .fit / .gpx
 │   │   ├── calibration/            # Auto-calibration PCA, synchro NTP, chocs & recalage IMU<->Montre
 │   │   ├── filters/                # Biquads 416->104 Hz & filtre Mahony 6-DoF adaptatif centripète
 │   │   ├── geometry/               # Normales piste 3D (GPS) & angle de carre exact θ_carre
@@ -61,11 +64,11 @@ slope/
 │   ├── scripts/                    # demo_simulation, analyze_watch, plot_run, ble_monitor, dump_flash
 │   └── tests/                      # Suite de tests déterministes (unittest / pytest)
 ├── app/                            # Applications mobiles — Design System COROS
-│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, .fit/.gpx/.slp, 14 tests)
+│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, OpenSnowMap, TTS, CMAltimeter)
 │   ├── server.py                   # Backend local Python zéro dépendance (API fusion + analyse PWA)
 │   └── web/                        # PWA Dark Mode (Web Bluetooth, carte fluo, Coach)
 ├── .github/workflows/              # CI/CD manuelle mobile-build.yml (format/lint/tests, APK & iOS TestFlight)
-├── hardware/                       # Électronique (pcb/) et CAO 3D paramétrique build123d (cad/sources & exports STEP/STL)
+├── hardware/                       # Schéma de câblage P1 (pcb/) & CAO 3D build123d + moule 3 parties (cad/)
 ├── data/                           # Sessions terrain (raw/ et processed/, ignorés par Git)
 └── AGENTS.md                       # Invariants physiques et conventions pour les assistants IA
 ```
@@ -154,7 +157,8 @@ python/.venv/bin/python python/scripts/dump_flash.py --name SLOPE-R --out data/r
 2. **[Modèle physique & algorithmique (`docs/model.md`)](docs/model.md)** : repères 3D, auto-calibration PCA, filtre Mahony centripète, angle de carre exact et Score Slope.
 3. **[Protocole BLE & Flash (`docs/protocol-ble.md`)](docs/protocol-ble.md)** : trames binaires, `FlashDump` 134 o et synchronisation NTP $< 5\text{ ms}$.
 4. **[Protocole terrain (`docs/validation-protocol.md`)](docs/validation-protocol.md)** : séquence de calibration, 3 chocs de synchro et runs étalons.
-5. **[Spécification mécanique, fabrication & CAO (`hardware/cad/README.md`)](hardware/cad/README.md)** : boîtier PA12 MJF + surcouche silicone RTV-2, BOM Phase 1 (`ESP32-C3` / `GY-LSM6DS3` / `BMP390`), moulage, assemblage, contrôle qualité et guide CAO FreeCAD/OpenSCAD.
+5. **[Spécification mécanique, fabrication & CAO 3D (`hardware/cad/README.md`)](hardware/cad/README.md)** : boîtier PA12 MJF + surcouche silicone RTV-2 (moule 3 parties), BOM Phase 1 (`ESP32-C3` / `GY-LSM6DS3` / `BMP390` / `WS2812B`), scripts `build123d` et exports STEP/STL.
+6. **[Schéma de câblage Phase 1 (`hardware/pcb/README.md`)](hardware/pcb/README.md)** : diagramme vectoriel complet (`slope_p1_esp32c3_wiring.svg`), pinout XIAO ESP32-C3, bus I²C partagé, charge USB-C 2 fils et checklist soudure.
 
 ---
 
