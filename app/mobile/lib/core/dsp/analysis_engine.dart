@@ -155,6 +155,8 @@ class AnalysisReport {
     this.sourceSlpBytes,
     this.summaryCache,
     this.timeOriginS = 0.0,
+    this.sessionSummary,
+    this.pisteDiagnostic,
   });
 
   final AnalysisKind kind;
@@ -179,6 +181,8 @@ class AnalysisReport {
   final Uint8List? sourceSlpBytes;
   final SessionSummaryCache? summaryCache;
   final double timeOriginS;
+  final SessionSummary? sessionSummary;
+  final PisteDiagnostic? pisteDiagnostic;
 
   /// All aligned time series available for overlay comparison in fullscreen chart.
   List<ChartSeriesData> get allSeries => [chart1, chart2, ...extraSeries];
@@ -668,6 +672,14 @@ abstract final class AnalysisEngine {
     );
 
     final s = out.summary;
+    final diag = diagnosePisteRun(
+      s,
+      quality: computePisteQuality(
+        s.turns.length,
+        gpsQuality: sourceTrack != null ? 0.9 : 0.75,
+        slopeSource: sourceTrack != null ? 'gps_regression' : 'fallback',
+      ),
+    );
     final carvePct = (s.meanCarvingIndex * 100.0).round();
     final (carveBadge, carveTone) = carvePct >= 65
         ? ('Pur', 'green')
@@ -701,6 +713,8 @@ abstract final class AnalysisEngine {
       heroValue: s.slopeScore.toStringAsFixed(1),
       heroUnit: '/100',
       heroLabel: 'Score Slope',
+      sessionSummary: s,
+      pisteDiagnostic: diag,
       mapData: enuMap,
       geoMapData: geoMap,
       gridItems: [

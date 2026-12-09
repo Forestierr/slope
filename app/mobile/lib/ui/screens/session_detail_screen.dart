@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:slope_mobile/core/dsp/analysis_engine.dart';
+import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
@@ -297,6 +298,28 @@ class SessionDetailScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
+
+        // 2b. 4 Sous-scores Slope visibles (transparence + plafond niveau)
+        if (report.sessionSummary != null &&
+            report.sessionSummary!.turns.isNotEmpty) ...[
+          _SubscoresCard(summary: report.sessionSummary!),
+          const SizedBox(height: 12),
+        ],
+
+        // 2c. Diagnostic Piste (1 Focus + Exercice + 1 Point Fort + Gate Qualité Q)
+        if (report.pisteDiagnostic != null) ...[
+          _PisteDiagnosticCard(diagnostic: report.pisteDiagnostic!),
+          const SizedBox(height: 12),
+        ],
+
+        // 2d. Frise chronologique des virages (colorée par carving / défaut focus)
+        if (report.turns.isNotEmpty) ...[
+          _TurnChronologyStrip(
+            turns: report.turns,
+            focusRuleId: report.pisteDiagnostic?.focus?.ruleId,
+          ),
+          const SizedBox(height: 12),
+        ],
 
         // 3. Coach Slope Tips
         if (report.coachTips.isNotEmpty) ...[
@@ -1243,4 +1266,312 @@ Rect? _rectFromContext(BuildContext context) {
     return null;
   }
   return box.localToGlobal(Offset.zero) & box.size;
+}
+
+class _SubscoresCard extends StatelessWidget {
+  const _SubscoresCard({required this.summary});
+
+  final SessionSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final capLabel = summary.appliedLevelCap != null
+        ? 'Angle (plafond niv. ${summary.appliedLevelCap})'
+        : 'Angle de carre';
+    return CorosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Sous-scores Slope', style: CorosText.cardTitle),
+          const SizedBox(height: 10),
+          _SubscoreBar(
+            label: capLabel,
+            value: summary.subscoreAngle,
+            color: CorosColors.sky,
+          ),
+          const SizedBox(height: 8),
+          _SubscoreBar(
+            label: 'Pureté Carving',
+            value: summary.subscoreCarve,
+            color: CorosColors.neonGreen,
+          ),
+          const SizedBox(height: 8),
+          _SubscoreBar(
+            label: 'Transition / Rythme',
+            value: summary.subscoreTransition,
+            color: CorosColors.magenta,
+          ),
+          const SizedBox(height: 8),
+          _SubscoreBar(
+            label: 'Symétrie Gauche / Droite',
+            value: summary.subscoreSymmetry,
+            color: CorosColors.amber,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubscoreBar extends StatelessWidget {
+  const _SubscoreBar({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final double value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (value.clamp(0.0, 1.0) * 100.0).round();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: CorosText.subLabel),
+            Text(
+              '$pct%',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: CorosColors.text,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: LinearProgressIndicator(
+            value: value.clamp(0.0, 1.0),
+            minHeight: 6,
+            backgroundColor: CorosColors.grid,
+            valueColor: AlwaysStoppedAnimation<Color>(color),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PisteDiagnosticCard extends StatelessWidget {
+  const _PisteDiagnosticCard({required this.diagnostic});
+
+  final PisteDiagnostic diagnostic;
+
+  @override
+  Widget build(BuildContext context) {
+    final qPct = (diagnostic.quality.overall * 100.0).round();
+    final qTone = qPct >= 70
+        ? PillTone.green
+        : qPct >= 40
+            ? PillTone.amber
+            : PillTone.red;
+    return CorosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Text('Diagnostic Piste', style: CorosText.cardTitle),
+              CorosPill(
+                label: 'Niv. ${diagnostic.estimatedLevel}',
+                tone: PillTone.muted,
+              ),
+              CorosPill(label: 'Qualité $qPct%', tone: qTone),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (diagnostic.focus != null) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: CorosColors.pillAmberBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: CorosColors.amber.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'FOCUS PRIORITAIRE',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: CorosColors.pillAmberText,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    diagnostic.focus!.title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: CorosColors.text,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    diagnostic.focus!.message,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: CorosColors.titleText,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Exercice : ${diagnostic.focus!.drill}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: CorosColors.pillAmberText,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            Text(
+              diagnostic.suppressedReason ??
+                  'Aucun défaut persistant détecté sur ce run.',
+              style: CorosText.subLabel,
+            ),
+          ],
+          if (diagnostic.strength != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: CorosColors.pillGreenBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: CorosColors.neonGreen.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'POINT FORT',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: CorosColors.neonGreen,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    diagnostic.strength!.title,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: CorosColors.text,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    diagnostic.strength!.message,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: CorosColors.titleText,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _TurnChronologyStrip extends StatelessWidget {
+  const _TurnChronologyStrip({
+    required this.turns,
+    this.focusRuleId,
+  });
+
+  final List<TurnMetrics> turns;
+  final String? focusRuleId;
+
+  bool _isFlagged(TurnMetrics t) =>
+      (focusRuleId == 'derapage' && t.carvingIndex < 0.55) ||
+      (focusRuleId == 'transition_lente' && t.tFlatS > 0.30) ||
+      (focusRuleId == 'engagement_tardif' &&
+          t.tEngageRel != null &&
+          t.tEngageRel! > 0.05) ||
+      (focusRuleId == 'position_reculee' &&
+          t.foreAftPitchDeg != null &&
+          t.foreAftPitchDeg! < -4.5);
+
+  @override
+  Widget build(BuildContext context) => CorosCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Frise des Virages',
+              style: CorosText.cardTitle,
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final t in turns)
+                  Builder(
+                    builder: (_) {
+                      final flagged = _isFlagged(t);
+                      final bg = flagged
+                          ? CorosColors.pillRedBg
+                          : t.carvingIndex >= 0.70
+                              ? CorosColors.pillGreenBg
+                              : CorosColors.pillAmberBg;
+                      final fg = flagged
+                          ? CorosColors.pillRedText
+                          : t.carvingIndex >= 0.70
+                              ? CorosColors.neonGreen
+                              : CorosColors.pillAmberText;
+                      final arrow = t.direction == 'right' ? '→' : '←';
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '#${t.turnIndex} $arrow ${t.maxEdgeAngleDeg.round()}°',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: fg,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
 }

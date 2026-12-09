@@ -10,6 +10,14 @@ import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 /// Macroscopic activity state during a ski session.
 enum ActivityState { idle, walk, lift, skiing }
 
+/// Safety & pedagogical target edge-angle cap by skier level (`docs/model.md` § 7.2).
+const Map<int, double> levelTargetEdgeDeg = <int, double>{
+  1: 25.0,
+  2: 38.0,
+  3: 52.0,
+  4: 65.0,
+};
+
 /// Biomechanical metrics for a single segmented ski turn.
 class TurnMetrics {
   const TurnMetrics({
@@ -24,6 +32,12 @@ class TurnMetrics {
     required this.meanLoadG,
     required this.meanVibRmsG,
     required this.carvingIndex,
+    this.tFlatS = 0.0,
+    this.tEngageRel,
+    this.skidRatio,
+    this.foreAftPitchDeg,
+    this.loadRiseTimeS = 0.0,
+    this.loadJerkRmsGs = 0.0,
   });
 
   final int turnIndex;
@@ -37,11 +51,17 @@ class TurnMetrics {
   final double meanLoadG;
   final double meanVibRmsG;
   final double carvingIndex;
+  final double tFlatS;
+  final double? tEngageRel;
+  final double? skidRatio;
+  final double? foreAftPitchDeg;
+  final double loadRiseTimeS;
+  final double loadJerkRmsGs;
 
   String get sideFr => direction == 'right' ? 'Droite' : 'Gauche';
 }
 
-/// Aggregated technical summary of a ski run.
+/// Aggregated technical summary of a ski run (with 4 explicit visible sub-scores).
 class SessionSummary {
   const SessionSummary({
     required this.turns,
@@ -50,6 +70,11 @@ class SessionSummary {
     required this.symmetryScore,
     required this.rhythmScore,
     required this.slopeScore,
+    this.subscoreAngle = 0.0,
+    this.subscoreCarve = 0.0,
+    this.subscoreTransition = 0.0,
+    this.subscoreSymmetry = 0.0,
+    this.appliedLevelCap,
   });
 
   static const SessionSummary empty = SessionSummary(
@@ -67,6 +92,11 @@ class SessionSummary {
   final double symmetryScore;
   final double rhythmScore;
   final double slopeScore;
+  final double subscoreAngle;
+  final double subscoreCarve;
+  final double subscoreTransition;
+  final double subscoreSymmetry;
+  final int? appliedLevelCap;
 }
 
 /// Detected jump and 3D freestyle trick classification.
@@ -356,6 +386,8 @@ SessionSummary segmentTurnsAndScore(
   double minTurnDurationS = 0.35,
   double minPeakEdgeDeg = 12.0,
   double carvingGamma = 0.22,
+  int? skierLevel,
+  double flatThresholdDeg = 5.0,
 }) {
   final n = tS.length;
   if (n < 10) {
@@ -368,6 +400,7 @@ SessionSummary segmentTurnsAndScore(
   final accelG = [
     for (final a in accelBMps2) a.norm / SlopeProtocol.gravityMps2
   ];
+  final loadJerkGs = numericalGradient(accelG, tS);
   final vibG = [for (final v in vibRmsMps2) v / SlopeProtocol.gravityMps2];
 
   var state = 0;
@@ -436,7 +469,8 @@ SessionSummary segmentTurnsAndScore(
   }
 
   final turns = <TurnMetrics>[];
-  for (final (i0, i1, sign) in rawSegments) {
+  for (var segK = 0; segK < rawSegments.length; segK++) {
+    final (i0, i1, sign) = rawSegments[segK];
     final dur = tS[i1] - tS[i0];
     if (dur < minTurnDurationS || i1 <= i0 + 3) {
       continue;
@@ -483,6 +517,38 @@ SessionSummary segmentTurnsAndScore(
     final ratio = meanVib / math.max(1e-3, carvingGamma * meanLoad);
     final carveIdx = (1.0 - ratio).clamp(0.0, 1.0);
 
+    // Temps à plat continu (|theta| < flatThresholdDeg) à cheval sur la transition d'entrée
+    var tFlatS = 0.0;
+    if (segK > 0) {
+      final prevI0 = rawSegments[segK - 1].$1;
+      var jRight = i0;
+      while (jRight < iApex && thetaDeg[jRight].abs() < flatThresholdDeg) {
+        jRight++;
+      }
+      var jLeft = i0;
+      while (jLeft > prevI0 && thetaDeg[jLeft - 1].abs() < flatThresholdDeg) {
+        jLeft--;
+      }
+      tFlatS = math.max(0.0, tS[jRight] - tS[jLeft]);
+    }
+
+    // Progressivité de charge (temps de montée et jerk RMS jusqu'au pic ||a||)
+    var iLoadPeak = i0;
+    for (var k = i0 + 1; k <= i1; k++) {
+      if (accelG[k] > accelG[iLoadPeak]) {
+        iLoadPeak = k;
+      }
+    }
+    final loadRiseS = math.max(0.0, tS[iLoadPeak] - tS[i0]);
+    var jerkSqSum = 0.0;
+    final jerkCount = iLoadPeak - i0 + 1;
+    if (jerkCount > 1) {
+      for (var k = i0; k <= iLoadPeak; k++) {
+        jerkSqSum += loadJerkGs[k] * loadJerkGs[k];
+      }
+    }
+    final loadJerk = jerkCount > 1 ? math.sqrt(jerkSqSum / jerkCount) : 0.0;
+
     turns.add(
       TurnMetrics(
         turnIndex: turns.length + 1,
@@ -496,6 +562,9 @@ SessionSummary segmentTurnsAndScore(
         meanLoadG: meanLoad,
         meanVibRmsG: meanVib,
         carvingIndex: carveIdx,
+        tFlatS: tFlatS,
+        loadRiseTimeS: loadRiseS,
+        loadJerkRmsGs: loadJerk,
       ),
     );
   }
@@ -544,7 +613,10 @@ SessionSummary segmentTurnsAndScore(
     rhythm = 0.8;
   }
 
-  final sAngle = (meanEdge / 60.0).clamp(0.0, 1.0);
+  final int? levelCap = skierLevel?.clamp(1, 4);
+  final targetEdge =
+      levelCap != null ? (levelTargetEdgeDeg[levelCap] ?? 60.0) : 60.0;
+  final sAngle = (meanEdge / targetEdge).clamp(0.0, 1.0);
   final slopeScore = 100.0 *
       (0.30 * sAngle + 0.30 * meanCarve + 0.20 * rhythm + 0.20 * symmetry);
 
@@ -555,6 +627,11 @@ SessionSummary segmentTurnsAndScore(
     symmetryScore: symmetry,
     rhythmScore: rhythm,
     slopeScore: slopeScore,
+    subscoreAngle: sAngle,
+    subscoreCarve: meanCarve,
+    subscoreTransition: rhythm,
+    subscoreSymmetry: symmetry,
+    appliedLevelCap: levelCap,
   );
 }
 
@@ -1433,4 +1510,470 @@ DualSessionSummary analyzeDualBoot(
     meanEarlyEdgingPct: avgOf((t) => t.earlyEdgingPct),
     meanAFrameDeg: avgOf((t) => t.aFrameDeg),
   );
+}
+
+// =============================================================================
+// Moteur de diagnostic Ski de Piste — Parité Python (`docs/model.md` § 8)
+// =============================================================================
+
+double _sigmoid(double x) {
+  final clamped = x.clamp(-30.0, 30.0);
+  return 1.0 / (1.0 + math.exp(-clamped));
+}
+
+/// Data quality factors in [0, 1] gating Piste diagnostics (`docs/model.md` § 8.1).
+class DataQuality {
+  const DataQuality({
+    this.gpsQuality = 1.0,
+    this.slopeQuality = 1.0,
+    this.syncQuality = 1.0,
+    this.turnCountQuality = 1.0,
+  });
+
+  final double gpsQuality;
+  final double slopeQuality;
+  final double syncQuality;
+  final double turnCountQuality;
+
+  double get overall =>
+      (gpsQuality * slopeQuality * turnCountQuality).clamp(0.0, 1.0);
+
+  double get dualOverall => (overall * syncQuality).clamp(0.0, 1.0);
+}
+
+/// Personal skier baseline for multi-day relative progression tracking.
+class SkierBaseline {
+  const SkierBaseline({
+    this.skidRatioClean = 1.0,
+    this.foreAftPitchMeanDeg = 0.0,
+    this.foreAftPitchStdDeg = 3.0,
+    this.loadJerkBaselineGs = 2.5,
+  });
+
+  final double skidRatioClean;
+  final double foreAftPitchMeanDeg;
+  final double foreAftPitchStdDeg;
+  final double loadJerkBaselineGs;
+}
+
+/// Single prioritized technical focus with external cue, run numbers, and drill.
+class PisteFocusFeedback {
+  const PisteFocusFeedback({
+    required this.ruleId,
+    required this.priority,
+    required this.title,
+    required this.message,
+    required this.drill,
+    required this.affectedTurns,
+    required this.totalTurns,
+  });
+
+  final String ruleId;
+  final double priority;
+  final String title;
+  final String message;
+  final String drill;
+  final int affectedTurns;
+  final int totalTurns;
+}
+
+/// Single highlighted strength of the run.
+class PisteStrengthFeedback {
+  const PisteStrengthFeedback({
+    required this.category,
+    required this.title,
+    required this.message,
+  });
+
+  final String category;
+  final String title;
+  final String message;
+}
+
+/// Complete Piste diagnostic output (at most 1 focus + 1 strength).
+class PisteDiagnostic {
+  const PisteDiagnostic({
+    required this.declaredLevel,
+    required this.estimatedLevel,
+    required this.quality,
+    this.focus,
+    this.strength,
+    this.suppressedReason,
+  });
+
+  final int declaredLevel;
+  final int estimatedLevel;
+  final DataQuality quality;
+  final PisteFocusFeedback? focus;
+  final PisteStrengthFeedback? strength;
+  final String? suppressedReason;
+}
+
+/// Computes `DataQuality` for a Piste run (`< 6` turns degrades rapidly toward 0).
+DataQuality computePisteQuality(
+  int nTurns, {
+  double gpsQuality = 1.0,
+  String slopeSource = 'gps_regression',
+  double? syncConfidence,
+}) {
+  final slopeQ = switch (slopeSource) {
+    'dem' => 1.0,
+    'gps_regression' => 0.75,
+    'fallback' => 0.35,
+    _ => 0.5,
+  };
+  final turnQ = nTurns < 4 ? 0.0 : (nTurns < 6 ? 0.45 : 1.0);
+  final syncQ = syncConfidence == null ? 1.0 : syncConfidence.clamp(0.0, 1.0);
+  return DataQuality(
+    gpsQuality: gpsQuality.clamp(0.0, 1.0),
+    slopeQuality: slopeQ,
+    syncQuality: syncQ,
+    turnCountQuality: turnQ,
+  );
+}
+
+/// Auto-adjusts declared level (1..4) by at most ±1 step from run telemetry.
+int estimateSkierLevel(List<TurnMetrics> turns, {int declaredLevel = 2}) {
+  final clamped = declaredLevel.clamp(1, 4);
+  if (turns.length < 4) {
+    return clamped;
+  }
+  final medEdge = percentile(
+    [for (final t in turns) t.maxEdgeAngleDeg],
+    50.0,
+  );
+  final medCarve = percentile(
+    [for (final t in turns) t.carvingIndex],
+    50.0,
+  );
+
+  int obs;
+  if (medEdge < 22.0 || medCarve < 0.35) {
+    obs = 1;
+  } else if (medEdge < 36.0 || medCarve < 0.58) {
+    obs = 2;
+  } else if (medEdge < 50.0 || medCarve < 0.78) {
+    obs = 3;
+  } else {
+    obs = 4;
+  }
+  if (obs > clamped) return math.min(4, clamped + 1);
+  if (obs < clamped) return math.max(1, clamped - 1);
+  return clamped;
+}
+
+const Map<String, Map<int, double>> _pisteLevelWeights = {
+  'derapage': {1: 0.0, 2: 0.6, 3: 1.0, 4: 1.0},
+  'engagement_tardif': {1: 0.0, 2: 0.6, 3: 1.0, 4: 1.0},
+  'ski_int_plat': {1: 0.0, 2: 0.4, 3: 0.8, 4: 1.0},
+  'transition_lente': {1: 0.7, 2: 0.6, 3: 0.8, 4: 1.0},
+  'position_reculee': {1: 1.0, 2: 0.9, 3: 0.8, 4: 0.7},
+  'charge_saccadee': {1: 0.5, 2: 0.7, 3: 0.8, 4: 0.9},
+  'asymetrie': {1: 0.6, 2: 0.7, 3: 0.8, 4: 0.9},
+};
+
+const Map<String, double> _pisteCorrectability = {
+  'derapage': 0.85,
+  'engagement_tardif': 0.90,
+  'ski_int_plat': 0.80,
+  'transition_lente': 0.95,
+  'position_reculee': 1.00,
+  'charge_saccadee': 0.75,
+  'asymetrie': 0.85,
+};
+
+/// Runs the Piste rule-based diagnostic engine (`docs/model.md` § 8).
+/// Emits at most 1 prioritized focus + 1 strength, or stays silent if `quality.overall` is low.
+PisteDiagnostic diagnosePisteRun(
+  SessionSummary summary, {
+  List<DualTurnMetrics> dualTurns = const [],
+  int declaredLevel = 2,
+  DataQuality? quality,
+  SkierBaseline baseline = const SkierBaseline(),
+  double minActivationPriority = 0.12,
+  double minQualityToSpeak = 0.35,
+}) {
+  final turns = summary.turns;
+  final nTurns = turns.length;
+  final estLevel = estimateSkierLevel(turns, declaredLevel: declaredLevel);
+  final q = quality ?? computePisteQuality(nTurns);
+
+  if (q.overall < minQualityToSpeak || nTurns < 4) {
+    return PisteDiagnostic(
+      declaredLevel: declaredLevel,
+      estimatedLevel: estLevel,
+      quality: q,
+      suppressedReason:
+          'Qualité de données insuffisante (Q=${q.overall.toStringAsFixed(2)}, $nTurns virages).',
+    );
+  }
+
+  final dualByIdx = <int, DualTurnMetrics>{
+    for (final dt in dualTurns) dt.turnIndex: dt,
+  };
+
+  String? bestId;
+  var bestPrio = -1.0;
+  var bestAffected = 0;
+  var bestTotal = nTurns;
+
+  void evalRule(String ruleId, List<double> sevs, double ruleQ) {
+    if (sevs.isEmpty || ruleQ <= 0.0) return;
+    final wLvl = _pisteLevelWeights[ruleId]?[estLevel] ?? 0.0;
+    if (wLvl <= 0.0) return;
+    final medS = percentile(sevs, 50.0);
+    final affected = sevs.where((s) => s > 0.5).length;
+    final pers = affected / sevs.length;
+    final corr = _pisteCorrectability[ruleId] ?? 0.8;
+    final prio = medS * pers * wLvl * corr * ruleQ;
+    if (prio > bestPrio) {
+      bestPrio = prio;
+      bestId = ruleId;
+      bestAffected = affected;
+      bestTotal = sevs.length;
+    }
+  }
+
+  // 1. Dérapage
+  evalRule(
+    'derapage',
+    [
+      for (final t in turns)
+        t.skidRatio != null
+            ? _sigmoid(4.0 * (t.skidRatio! - 1.3 * baseline.skidRatioClean))
+            : _sigmoid(8.0 * ((1.0 - t.carvingIndex) - 0.45)),
+    ],
+    q.overall,
+  );
+
+  // 2. Engagement tardif
+  evalRule(
+    'engagement_tardif',
+    [
+      for (final t in turns)
+        if (t.tEngageRel != null) _sigmoid(10.0 * (t.tEngageRel! - 0.05)),
+    ],
+    q.overall * q.gpsQuality,
+  );
+
+  // 3. Ski intérieur à plat (bi-capteurs)
+  evalRule(
+    'ski_int_plat',
+    [
+      for (final t in turns)
+        if (dualByIdx.containsKey(t.turnIndex))
+          _sigmoid(
+            0.3 *
+                ((dualByIdx[t.turnIndex]!.outsideEdgeMaxDeg -
+                            dualByIdx[t.turnIndex]!.insideEdgeMaxDeg)
+                        .abs() -
+                    15.0),
+          ),
+    ],
+    q.dualOverall,
+  );
+
+  // 4. Transition lente
+  if (turns.length > 1) {
+    evalRule(
+      'transition_lente',
+      [for (var i = 1; i < turns.length; i++) _sigmoid(10.0 * (turns[i].tFlatS - 0.30))],
+      q.overall,
+    );
+  }
+
+  // 5. Position reculée
+  final stdP = math.max(baseline.foreAftPitchStdDeg, 1.0);
+  evalRule(
+    'position_reculee',
+    [
+      for (final t in turns)
+        if (t.foreAftPitchDeg != null)
+          _sigmoid(
+            2.5 *
+                (((baseline.foreAftPitchMeanDeg - t.foreAftPitchDeg!) / stdP) -
+                    1.5),
+          ),
+    ],
+    q.overall,
+  );
+
+  // 6. Charge saccadée
+  evalRule(
+    'charge_saccadee',
+    [
+      for (final t in turns)
+        if (t.loadJerkRmsGs > 0)
+          _sigmoid(
+            2.5 *
+                ((t.loadJerkRmsGs / math.max(baseline.loadJerkBaselineGs, 0.5)) -
+                    1.5),
+          ),
+    ],
+    q.overall,
+  );
+
+  // 7. Asymétrie G/D
+  if (summary.symmetryScore < 0.99) {
+    final asymSev = _sigmoid(18.0 * (0.85 - summary.symmetryScore));
+    final wLvl = _pisteLevelWeights['asymetrie']?[estLevel] ?? 0.0;
+    final pers = asymSev > 0.5 ? 1.0 : 0.0;
+    final prio =
+        asymSev * pers * wLvl * (_pisteCorrectability['asymetrie'] ?? 0.85) * q.overall;
+    if (prio > bestPrio) {
+      bestPrio = prio;
+      bestId = 'asymetrie';
+      bestAffected = pers > 0 ? nTurns : 0;
+      bestTotal = nTurns;
+    }
+  }
+
+  PisteFocusFeedback? focus;
+  if (bestId != null && bestPrio >= minActivationPriority) {
+    focus = _buildPisteFocus(
+      bestId!,
+      bestPrio,
+      bestAffected,
+      bestTotal,
+      summary,
+    );
+  }
+
+  PisteStrengthFeedback? strength;
+  if (estLevel >= 2 && summary.meanCarvingIndex >= 0.78) {
+    strength = PisteStrengthFeedback(
+      category: 'carving',
+      title: 'Conduite coupée propre',
+      message:
+          'Tes skis tiennent bien le rail (carving ${(summary.meanCarvingIndex * 100).round()}%, angle moyen ${summary.meanMaxEdgeDeg.toStringAsFixed(1)}°).',
+    );
+  } else if (summary.symmetryScore >= 0.88) {
+    strength = PisteStrengthFeedback(
+      category: 'symmetry',
+      title: 'Bonne symétrie Gauche / Droite',
+      message:
+          'Tes courbes sont équilibrées entre gauche et droite (symétrie ${(summary.symmetryScore * 100).round()}%).',
+    );
+  } else if (summary.rhythmScore >= 0.82) {
+    strength = PisteStrengthFeedback(
+      category: 'rhythm',
+      title: 'Rythme régulier',
+      message:
+          'Enchaînement fluide sur tes $nTurns virages (rythme ${(summary.rhythmScore * 100).round()}%).',
+    );
+  }
+
+  return PisteDiagnostic(
+    declaredLevel: declaredLevel,
+    estimatedLevel: estLevel,
+    quality: q,
+    focus: focus,
+    strength: strength,
+  );
+}
+
+PisteFocusFeedback _buildPisteFocus(
+  String ruleId,
+  double priority,
+  int k,
+  int n,
+  SessionSummary summary,
+) {
+  return switch (ruleId) {
+    'engagement_tardif' => PisteFocusFeedback(
+        ruleId: ruleId,
+        priority: priority,
+        title: 'Engagement de carre tardif',
+        message:
+            'Sur $n virages, $k engagent la carre après la ligne de pente. Essaie de basculer plus tôt, dès que les spatules pointent vers le bas.',
+        drill: 'Virages en C sur piste bleue en cherchant la prise de carre avant la ligne de pente.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+    'derapage' => PisteFocusFeedback(
+        ruleId: ruleId,
+        priority: priority,
+        title: 'Conduite dérapée',
+        message:
+            'Sur $n virages, $k montrent un dérapage marqué (carving ${(summary.meanCarvingIndex * 100).round()}%). Cherche à dessiner deux rails fins dans la neige.',
+        drill: 'Virages longs sur pente douce en écoutant la glisse : zéro bruit de raclement.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+    'ski_int_plat' => PisteFocusFeedback(
+        ruleId: ruleId,
+        priority: priority,
+        title: 'Ski intérieur laissé à plat',
+        message:
+            'Sur $n virages, $k montrent un ski intérieur trop plat. Laisse le genou et le pied intérieurs rentrer vers l\'intérieur du virage.',
+        drill: 'Virages moyens en cherchant à sentir le petit orteil du pied intérieur mordre la neige.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+    'transition_lente' => PisteFocusFeedback(
+        ruleId: ruleId,
+        priority: priority,
+        title: 'Transition lente entre virages',
+        message:
+            'Sur $n transitions, $k marquent un plateau skis à plat. Enchaîne d\'une courbe à l\'autre sans temps mort.',
+        drill: 'Virages rythmés sur piste bleue en comptant « 1-2, 1-2 » sans pause à plat.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+    'position_reculee' => PisteFocusFeedback(
+        ruleId: ruleId,
+        priority: priority,
+        title: 'Position légèrement reculée',
+        message:
+            'Sur $n virages, $k montrent un appui en arrière à l\'apex. Garde le contact des tibias contre la languette.',
+        drill: 'Virages sur pente douce mains devant soi, contact tibia-languette constant.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+    'charge_saccadee' => PisteFocusFeedback(
+        ruleId: ruleId,
+        priority: priority,
+        title: 'Mise en pression saccadée',
+        message:
+            'Sur $n virages, $k présentent une montée de charge brusque. Construis la pression progressivement jusqu\'au bas du C.',
+        drill: 'Grands virages arrondis avec pression fluide et progressive jusqu\'à l\'apex.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+    _ => PisteFocusFeedback(
+        ruleId: 'asymetrie',
+        priority: priority,
+        title: 'Asymétrie Gauche / Droite',
+        message:
+            'Symétrie G/D à ${(summary.symmetryScore * 100).round()}%. Cherche à dessiner exactement la même forme de C des deux côtés.',
+        drill: 'Concentre-toi sur la finition de ton côté le plus faible sur la prochaine descente.',
+        affectedTurns: k,
+        totalTurns: n,
+      ),
+  };
+}
+
+/// Real-time audio coaching gate (`docs/model.md` § 8.5):
+/// at most 1 cue per 30 s, only when a defect persists on >= 4 consecutive turns with good quality.
+bool shouldEmitLiveAudioCue(
+  List<double> recentSeverities,
+  double secondsSinceLastCue,
+  double qualityOverall, {
+  double minIntervalS = 30.0,
+  int minConsecutiveTurns = 4,
+  double minQuality = 0.65,
+}) {
+  if (secondsSinceLastCue < minIntervalS || qualityOverall < minQuality) {
+    return false;
+  }
+  if (recentSeverities.length < minConsecutiveTurns) {
+    return false;
+  }
+  final start = recentSeverities.length - minConsecutiveTurns;
+  for (var i = start; i < recentSeverities.length; i++) {
+    if (recentSeverities[i] <= 0.5) {
+      return false;
+    }
+  }
+  return true;
 }

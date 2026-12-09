@@ -148,8 +148,21 @@ Sur une piste inclinée d'un angle de pente $\alpha$ (ex. $\alpha = 25^\circ$, p
 ### Formulation vectorielle exacte dans $\mathcal{R}_W$ (ENU)
 
 #### 1. Normale locale à la piste $\vec{n}_{\text{piste}}$
-À partir du modèle local de pente (estimé par lissage de la trajectoire 3D GPS/baromètre sur les virages successifs d'un tronçon de piste, ou via un MNT / gradient local $(\nabla_E z, \nabla_N z)$) :
-Si la ligne de plus grande pente descend vers l'azimut $\psi_{\text{pente}}$ avec une inclinaison $\alpha \ge 0$ :
+La normale locale $\vec{n}_{\text{piste}}$ est déterminée par ordre de priorité de source :
+1. **Source prioritaire — MNT open data + pistes OSM** (*swissALTI3D* en Suisse, *Copernicus DEM* ailleurs, idéalement mis en cache local par station $\approx 2\text{–}5\text{ Mo}$) : fournit le gradient topographique 2D local exact $(\nabla_E z, \nabla_N z)$ point par point (sans retard sur les murs ni dévers manqué), ainsi que la difficulté officielle de la piste (verte / bleue / rouge / noire) et le caractère hors-piste via OpenStreetMap.
+2. **Source de repli (*fallback*) — Régression GPS + baromètre `BMP390` glissante** : si aucun MNT n'est disponible, on ajuste le plan $z(E, N) = z_0 + p_E E + p_N N$ sur une fenêtre glissante de $8\text{ à }15\text{ s}$ couvrant au moins deux virages complets (gauche + droite) :
+
+$$
+\vec{n}_{\text{piste}} = \frac{[-p_E,\; -p_N,\; 1]^\top}{\sqrt{p_E^2 + p_N^2 + 1}}
+$$
+
+*(Limites physiques du fallback GPS/baro par rapport au MNT :
+- **1D vs 2D (dévers / traversée)** : le `BMP390` offre une précision relative $\approx 1\text{ cm}$ idéale pour nettoyer $\dot{z}$, la VAM rando et l'auto-pause télésiège, mais ne mesure $z(t)$ que sur la trajectoire 1D parcourue ; en traversée à plat ($\dot{z} = 0$), il ne peut pas voir la pente transversale.
+- **Lissage spatial** : à $15\text{ m/s}$, une fenêtre de $8\text{–}15\text{ s}$ couvre $120\text{ à }225\text{ m}$ sur lesquels la pente réelle varie.
+- **Effet Bernoulli à haute vitesse** : à $20\text{ m/s}$ ($72\text{ km/h}$), la pression dynamique $\frac{1}{2}\rho v^2 \approx 200\text{ Pa}$ ($\approx 18\text{ m}$ d'altitude apparente) peut perturber le baromètre en cas de turbulences autour du collier/pantalon.
+L'incertitude de pente du mode fallback doit donc dégrader l'indice de qualité $Q$ du diagnostic.)*
+
+Dans tous les cas, si la ligne de plus grande pente descend vers l'azimut $\psi_{\text{pente}}$ avec une inclinaison $\alpha \ge 0$ :
 
 $$
 \vec{n}_{\text{piste}} = \begin{bmatrix}
@@ -161,11 +174,7 @@ $$
 
 *(Vérification : si la pente descend plein Nord ($\psi_{\text{pente}} = 0$), l'altitude décroît vers $+N$, donc la normale sortante penche vers $+N$ : $[\,0, \sin\alpha, \cos\alpha\,]^\top$.)*
 
-Si seul le couple $(v_{\text{horiz}}, \dot{z})$ instantané est connu sans MNT, on estime le plan moyen de la piste par régression linéaire $z(E, N) = z_0 + p_E E + p_N N$ sur une fenêtre glissante de $8\text{ à }15\text{ s}$ couvrant au moins deux virages complets (gauche + droite), ce qui rend la matrice $(E, N)$ bien conditionnée transversalement ! Alors :
-
-$$
-\vec{n}_{\text{piste}} = \frac{[-p_E,\; -p_N,\; 1]^\top}{\sqrt{p_E^2 + p_N^2 + 1}}
-$$
+> **Limite physique de mesure (boot vs carre) :** le capteur étant fixé sur le collier de la chaussure, $\theta_{\text{carre}}$ mesure l'inclinaison du collier/tibia et non directement celle de la carre du ski (soumise au jeu chausson/coque, au flex latéral et à la torsion du ski). Cet écart systématique doit être quantifié en validation terrain avec un IMU de référence collé directement sur le ski et de la vidéo.
 
 #### 2. Projection dans le plan transversal au ski
 Soit $\hat{\vec{u}}_B = R_{W \leftarrow B}\,\vec{X}_B$ la direction longitudinale unitaire du ski dans $\mathcal{R}_W$, et $\hat{\vec{z}}_B = R_{W \leftarrow B}\,\vec{Z}_B$ la normale à la semelle du ski.
@@ -211,24 +220,186 @@ En état `SKIING`, $\theta_{\text{carre}}(t)$ est filtré à $8\text{ Hz}$ pour 
 
 ---
 
-## 7. Métriques biomécaniques et Score Slope
+## 7. Métriques biomécaniques et Score Slope (Ski de piste)
 
-Pour chaque virage $j$ (et en fusionnant `SLOPE-L` + `SLOPE-R` en mode 2 capteurs) :
+### 7.1 Features extraites par virage
+Pour chaque virage $j$ (et en fusionnant `SLOPE-L` + `SLOPE-R` en mode 2 capteurs avec un décalage d'horloge $< 10\text{ ms}$, idéalement $< 5\text{ ms}$) :
 
 | Métrique | Symbole / Formule | Interprétation technique |
 | :--- | :--- | :--- |
-| **Angle de carre max** | $\theta_{\max} = \max_{t \in \text{virage}} |\theta_{\text{carre}}(t)|$ | Engagement géométrique ($25^\circ$ loisir, $45^\circ\text{–}60^\circ$ bon skieur, $> 65^\circ$ expert/géant). |
+| **Angle de carre max** | $\theta_{\max} = \max_{t \in \text{virage}} |\theta_{\text{carre}}(t)|$ | Engagement géométrique, toujours interprété **selon le niveau et la pente** (ex. $40^\circ$ est excellent pour un intermédiaire et moyen pour un expert). |
+| **Ski extérieur / intérieur** *(2 capteurs)* | Extérieur = pied ayant le plus grand $|\theta|$ et la plus forte charge $\|\vec{a}\|$ | Identifie la jambe porteuse et permet l'analyse du parallélisme et de l'appui extérieur. |
 | **Vitesse de prise de carre** | $\dot{\theta}_{\text{init}} = \max_{t \in \text{init}} \left|\frac{d\theta_{\text{carre}}}{dt}\right|$ | Rapidité et netteté du basculement d'une carre à l'autre ($^\circ/\text{s}$). |
-| **Parallélisme des skis** *(2 capteurs)* | $\Delta\theta_{L/R} = \langle |\theta_{\text{carre}, L}(t) - \theta_{\text{carre}, R}(t)| \rangle$ | Écart d'angle entre ski extérieur et ski intérieur (détecte le chasse-neige ou l'intérieur à plat). |
-| **Indice de Carving (Pureté)** | $I_{\text{carve}} = \operatorname{clip}\!\left(1 - \frac{E_{\text{vib}, Y_B}}{\gamma \cdot \|\vec{a}_{\text{norm}}\|},\; 0, 1\right)$ | En virage coupé, la charge normale $\|\vec{a}\|$ est forte mais le broutement latéral $E_{\text{vib}, Y_B}$ ($50\text{–}200\text{ Hz}$) reste bas. En dérapage appuyé, $E_{\text{vib}, Y_B}$ explose. |
-| **Fluidité de transition** | Continuité de $\dot{\theta}_{\text{carre}}(t_0)$ à $\theta_{\text{carre}} = 0$ | Un expert enchaîne sans plateau mort à ski plat ($0^\circ$) entre deux virages. |
-| **Symétrie Gauche / Droite** | $S_{G/D} = 1 - \frac{\left|\bar{\theta}_{\max, G} - \bar{\theta}_{\max, D}\right|}{\max(\bar{\theta}_{\max, G}, \bar{\theta}_{\max, D})}$ | Équilibre technique entre virages côté gauche et côté droit ($100\,\%$ = symétrie parfaite). |
+| **Engagement relatif (ligne de pente)** | $t_{\text{engage}} = \dfrac{t_{|\theta| > 15^\circ} - t_{\text{ligne\_de\_pente}}}{T_{\text{virage}}}$ | $t_{\text{ligne\_de\_pente}}$ est l'instant où le cap du ski égale l'azimut de pente $\psi_{\text{pente}}$. Une valeur $> 0$ indique une carre engagée **après** la ligne de pente (initiation tardive). Pondérée par la qualité GPS (dérive de cap sans magnétomètre). |
+| **Ratio de dérapage (géométrique)** | $\rho_{\text{skid}} = \dfrac{R_{\text{mesuré}}}{r_{\text{sidecut}} \cdot \cos\theta}$ avec $R_{\text{mesuré}} = \dfrac{v^2}{a_{\text{lat}}}$ | Complète $I_{\text{carve}}$ (nécessite le rayon du ski $r_{\text{sidecut}}$, corrigible de la flexion). En carving pur, $\rho_{\text{skid}} \approx 1$ ; en dérapage, $\rho_{\text{skid}} \gg 1$. $v$ provient du Doppler GPS et $a_{\text{lat}}$ de l'accélération cinématique dans le plan de la piste (recoupable par $v / |\vec{\omega}_W \cdot \vec{n}_{\text{piste}}|$). |
+| **Indice de Carving (vibratoire)** | $I_{\text{carve}} = \operatorname{clip}\!\left(1 - \dfrac{\tilde{E}_{\text{vib}, Y_B}}{\gamma \cdot \|\vec{a}_{\text{norm}}\|},\; 0, 1\right)$ | $E_{\text{vib}}$ dépend fortement de la vitesse $v$ et de la dureté de neige : il doit être normalisé par vitesse et rapporté à la baseline personnelle. |
+| **Écart de carres à l'apex** *(2 capteurs)* | $\Delta\theta_{\text{apex}} = |\theta_{\text{ext,apex}} - \theta_{\text{int,apex}}|$ | Détecte le ski intérieur laissé à plat (A-frame) ou le chasse-neige. |
+| **Temps à plat (transition)** | $t_{\text{flat}} = \text{durée continue avec } |\theta_{\text{carre}}| < 5^\circ$ | Mesuré à cheval sur la transition entre deux virages consécutifs. Un plateau long signale une transition lente. |
+| **Tangage du tibia (Fore/Aft)** | $\Delta\phi_{\text{tibia,apex}} = \phi_{\text{tibia,apex}} - \phi_{\text{tibia,statique}}$ | Tangage à l'apex relatif à la posture statique d'étalonnage ; nettement négatif $\Rightarrow$ position reculée (*backseat*). |
+| **Progressivité de charge** | $t_{\text{rise}} = t_{\|\vec{a}\|_{\max}} - t_{\text{start}}$ et régularité (jerk) de $\|\vec{a}\|$ | Mesure la progressivité de mise en pression vs appuis saccadés. |
+| **Symétrie Gauche / Droite** | $S_{G/D} = 1 - \dfrac{\left|\bar{\theta}_{\max, G} - \bar{\theta}_{\max, D}\right|}{\max(\bar{\theta}_{\max, G}, \bar{\theta}_{\max, D})}$ | Équilibre technique entre virages gauche et droit ($100\,\%$ = symétrie parfaite). |
+| **Contexte du virage** | $(v_{\text{moy}},\; \alpha_{\text{pente}},\; T_{\text{virage}},\; \text{neige})$ | Indispensable pour normaliser les seuils et comparer à pente/vitesse comparables. |
 
-### Score Slope global (échelle $0\text{–}100+$)
-Pour une piste donnée, le **Score Slope** agrège quatre piliers pondérés (calibrables empiriquement en Phase 2 sur les runs étalons) :
+### 7.2 Score Slope : transparence, calibration et sécurité
+Pour une piste donnée, le **Score Slope** agrège quatre piliers pondérés :
 
 $$
-\text{Score}_{\text{Slope}} = 100 \times \left(0,30 \, \tilde{S}_{\text{angle}} + 0,30 \, \tilde{S}_{\text{carve}} + 0,20 \, \tilde{S}_{\text{transition}} + 0,20 \, \tilde{S}_{\text{symétrie}}\right)
+\text{Score}_{\text{Slope}} = 100 \times \left(w_{\text{angle}} \, \tilde{S}_{\text{angle}} + w_{\text{carve}} \, \tilde{S}_{\text{carve}} + w_{\text{transition}} \, \tilde{S}_{\text{transition}} + w_{\text{sym}} \, \tilde{S}_{\text{symétrie}}\right)
 $$
 
-où chaque sous-score $\tilde{S}_i \in [0, 1]$ est normalisé par difficulté de pente $\alpha$ (ex. tenir $I_{\text{carve}} > 0,8$ sur une pente à $30^\circ$ est valorisé davantage que sur un boulevard vert à $8^\circ$).
+avec des poids initiaux $(0{,}30,\; 0{,}30,\; 0{,}20,\; 0{,}20)$ à calibrer empiriquement contre les notes de plusieurs moniteurs (en vérifiant leur accord inter-juges).
+
+**Règles de conception impératives :**
+1. **Sous-scores toujours visibles :** un score agrégé unique masque le diagnostic ; les 4 sous-scores $\tilde{S}_i$ sont systématiquement exposés.
+2. **Normalisation contextuelle :** chaque sous-score est normalisé par la difficulté de pente $\alpha$ et comparé à la cible du **niveau suivant**, pas à un idéal expert universel.
+3. **Sécurité (garde-fou anti-surrégime) :** ne jamais récompenser la vitesse brute ni l'angle de carre brut de manière non bornée. La contribution $\tilde{S}_{\text{angle}}$ est **plafonnée selon le niveau du skieur** (ex. cible plafonnée à $25^\circ$ niveau 1, $38^\circ$ niveau 2, $52^\circ$ niveau 3, $65^\circ$ niveau 4) afin de ne pas inciter à dépasser ses limites.
+
+---
+
+## 8. De la mesure au conseil : Moteur de diagnostic (Ski de piste)
+
+### 8.1 Principes directeurs
+- **Contexte d'abord :** discipline, niveau (1 à 4), pente, vitesse, type de neige.
+- **Diagnostic par règles avant tout ML :** chaque défaut technique correspond à une signature physique explicable et auditable.
+- **Priorisation stricte :** **un seul point à travailler (focus) et un point fort** par run ou par journée.
+- **Garde-fou qualité ($Q \in [0, 1]$) :** si le GPS est dégradé, s'il y a moins de $6$ virages valides, si la synchro bi-pieds dépasse $10\text{ ms}$ ou si la pente est mal connue, $Q \to 0$ : **mieux vaut ne rien dire que donner un conseil erroné**.
+
+### 8.2 Niveau du skieur (1 à 4)
+Le niveau déclaré initialement ($1 = \text{Débutant}$, $2 = \text{Intermédiaire}$, $3 = \text{Avancé}$, $4 = \text{Expert}$) est ajusté automatiquement au fil des runs à partir de la médiane de $\theta_{\max}$, du ratio de dérapage $\rho_{\text{skid}}$ et de la vitesse à pente égale.
+- **Niveau 1 (Débutant) :** ne pas donner de feedback sur l'angle de carre ; privilégier la régularité, l'équilibre avant/arrière et la fluidité de transition.
+- **Niveaux 2 à 4 :** activation progressive des règles d'engagement de carre, de parallélisme et de timing par rapport à la ligne de pente.
+
+### 8.3 Règles de départ (hypothèses à calibrer sur terrain)
+
+| Défaut | Feature principale | Seuil initial | Diagnostic probable | Conseil type (repère externe + exercice) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Dérapage** (`derapage`) | $\rho_{\text{skid}}$ (et $E_{\text{vib}}$ élevé, $\theta_{\max}$ faible) | $> 1{,}3 \times \text{baseline propre}$ | Carre insuffisamment engagée, talons qui chassent | *« Cherche à laisser deux rails fins dans la neige. »* Exercice : virages longs sur pente douce sans bruit de dérapage. |
+| **Engagement tardif** (`engagement_tardif`) | $t_{\text{engage}}$ | $> 0{,}05$ | $\theta_{\max}$ correct mais atteint après la ligne de pente | *« Commence à basculer dès que les spatules pointent vers le bas. »* Exercice : virages en C avec mise sur la carre avant la ligne de pente. |
+| **Ski intérieur à plat** (`ski_int_plat`) | $\Delta\theta_{\text{apex}}$ *(2 capteurs)* | $> 15^\circ$ *(niveau $\ge 3$)* | A-frame, ski intérieur peu incliné | *« Dessine deux traces parallèles en laissant le genou et le pied intérieurs rentrer vers l'intérieur du virage. »* |
+| **Transition lente** (`transition_lente`) | $t_{\text{flat}}$ | $> 0{,}30\text{ s}$ | Plateau long à $\approx 0^\circ$ entre deux virages | *« Enchaîne sans pause à plat d'une carre à l'autre. »* Exercice : virages courts rythmés sur piste bleue. |
+| **Position reculée** (`position_reculee`) | $\Delta\phi_{\text{tibia,apex}}$ | $> 1{,}5\,\sigma$ sous la baseline | Appui talons / *backseat* | *« Garde le contact constant des tibias contre la languette de la chaussure. »* |
+| **Charge saccadée** (`charge_saccadee`) | Progressivité / jerk de $\|\vec{a}\|$ | Écart élevé vs baseline | Pression brutale, peu progressive | *« Construis la pression doucement jusqu'au bas du C, comme sur un ressort. »* |
+| **Asymétrie G/D** (`asymetrie`) | $S_{G/D}$ | $< 0{,}85$ | Engagement déséquilibré gauche vs droite | *« Cherche la même courbe et la même trace du côté le plus faible. »* |
+
+### 8.4 Score de priorité d'un défaut
+Pour chaque règle $r$, on calcule sur chaque virage $j$ une sévérité continue $s_r(j) = \sigma\!\left(k_r (x_j - \tau_r)\right) \in (0, 1)$ avec $\sigma(z) = (1 + e^{-z})^{-1}$, puis :
+
+$$
+\text{Priorité}(r) = \operatorname{median}_j\big(s_r(j)\big) \times \underbrace{\frac{1}{N}\sum_{j=1}^N \mathbb{1}\!\left[s_r(j) > 0{,}5\right]}_{\text{persistance (défaut récurrent)}} \times w_r(\text{niveau}) \times c_r \times Q_r
+$$
+
+où $w_r(\text{niveau}) \in [0, 1]$ est l'importance pédagogique au niveau du skieur, $c_r \in (0, 1]$ la facilité à corriger, et $Q_r \in [0, 1]$ la qualité spécifique des capteurs alimentant la règle $r$ (ex. $Q_{\text{engagement\_tardif}}$ inclut la qualité GPS ; $Q_{\text{ski\_int\_plat}}$ inclut la qualité de synchro L/R). Seul le défaut de priorité maximale (au-dessus d'un seuil minimal d'activation) est retenu comme **focus unique**.
+
+### 8.5 Formulation et rythme du feedback
+- **Repère externe + chiffres du run :** privilégier des consignes orientées sur l'effet dans la neige (*« dessine un C »*, *« deux rails fins »*) plutôt que purement anatomiques, ancrées dans les mesures réelles du run (*« Sur 14 virages, 9 engagent la carre après la ligne de pente. Essaie de basculer dès que les skis pointent vers le bas. »*).
+- **Pendant le run (audio temps réel) :** au plus **1 message toutes les $30\text{ s}$**, déclenché uniquement si un défaut persiste sur $\ge 4$ virages consécutifs avec une qualité $Q$ élevée.
+- **Après le run :** 1 focus prioritaire (avec exercice), 1 point fort, et la frise chronologique des virages.
+- **Sur plusieurs jours :** suivi de tendance de chaque métrique par rapport à la **baseline personnelle** du skieur.
+
+---
+
+## 9. Adaptation multi-disciplines et détection automatique du mode
+
+Le mode de discipline peut être choisi manuellement avant la sortie, puis **suggéré automatiquement** à partir des signatures cinématiques et cartographiques :
+- Périodicité régulière $1\text{–}2\text{ Hz}$ sans perte nette d'altitude $\Rightarrow$ **Ski de fond** ;
+- Longue montée continue ($\Delta z > 0$, cadence régulière) suivie d'une descente $\Rightarrow$ **Rando** ;
+- Position hors tracés balisés OpenStreetMap en descente $\Rightarrow$ **Freeride / Hors-piste**.
+
+| Discipline | Métriques clés | Pièges physiques et adaptations requises |
+| :--- | :--- | :--- |
+| **Piste** *(§ 7–8)* | Carving ($\rho_{\text{skid}}, I_{\text{carve}}$), rythme, $t_{\text{engage}}$ vs ligne de pente, symétrie, parallélisme | Normaliser systématiquement par la pente $\alpha$ et plafonner selon le niveau. |
+| **Freeride** *(§ 9.1)* | Contrôle de vitesse, régularité du rythme, proxy neige via $E_{\text{vib}}$, sauts-virages, drops, stabilité | Pas de piste OSM ; $I_{\text{carve}}$ n'a plus de sens en poudre ; ne pas pénaliser dérapage/pivot. |
+| **Freestyle** *(§ 9.2)* | $T_{\text{air}}$, $h \approx g_0 T_{\text{air}}^2/8$, rotation 3D (flat spin / off-axis), qualité de réception, bosses | En rotation, $\omega^2 r$ masque l'apesanteur ; saturation $\ge 16\,g$ ; grabs non fiables sur boot. |
+| **Rando** *(§ 9.3)* | Montée : VAM ($m/\text{h}$, baro), cadence, conversions, transitions, portage. Descente : freeride/piste | En mode marche le collier bouge $\Rightarrow$ $R_{B \leftarrow S}$ ski invalide ; passer en mode éco ($52\text{ Hz}$). |
+| **Fond classique** *(§ 9.4)* | Phases poussée (ZUPT) / glisse / retour, cadence, % glisse, longueur de cycle, symétrie G/D | Talon libre sur la boot ; bâtons non mesurés $\Rightarrow$ comparaison intra-skieur uniquement. |
+| **Fond skating** *(§ 9.5)* | *Gear* (`V1`/`V2`/`V2A`), carre de poussée, glisse à plat ($\theta \approx 0^\circ$), transfert de poids | Angle en V peu fiable sans magnétomètre (cap vs trajectoire GPS = expérimental). |
+
+---
+
+### 9.1 Freeride (Hors-piste / Poudre)
+
+- **Topographie et qualité ($Q$) :** aucune piste balisée de référence ; la pente $\alpha$ et l'exposition proviennent **uniquement du MNT**. En forêt dense ou en couloir encaissé, la réception GPS se dégrade fortement : le facteur $Q$ doit chuter en conséquence pour éviter tout diagnostic hasardeux.
+- **Adaptation du modèle vibratoire :** en neige poudreuse, le broutement $50\text{–}190\text{ Hz}$ disparaît presque complètement $\Rightarrow$ **$I_{\text{carve}}$ perd toute pertinence**. L'énergie haute fréquence $E_{\text{vib}}$ (normalisée par la vitesse $v$) sert alors de **proxy du type de neige** ($\text{poudre} \ll \text{neige dure / croûtée}$) afin d'adapter les règles. **Ne jamais pénaliser le dérapage ni le pivot**, qui sont des techniques de contrôle légitimes en hors-piste.
+- **Métriques de contrôle :**
+  - **Régularité du rythme :** coefficient de variation $\text{CV}(T_{\text{virage}})$ de la durée des virages ;
+  - **Stabilité de la vitesse** et détection des longs passages en ligne droite (*straight-lining*) ;
+  - **Oscillation du tangage** (stabilité avant/arrière en neige changeante) ;
+  - **Sauts-virages (*jump turns*) :** détection d'une courte phase aérienne couplée à une rotation en lacet de $90^\circ\text{–}180^\circ$ sur forte pente ($\alpha$ élevée) ;
+  - **Drops :** même détecteur de saut que pour le freestyle (§ 9.2), incluant stabilité et amortissement à la réception.
+- **Détection de chutes (télémétrie uniquement) :** choc élevé suivi d'une orientation anormale du ski/tibia et d'une immobilité prolongée. Utile pour le journal de sortie et l'analyse, mais sujet aux fausses alertes : **ne remplace en aucun cas un DVA, une sonde, une pelle ni le jugement nivologique**.
+- **Feedback et sécurité :** retours strictement descriptifs et orientés **contrôle / régularité**. **Ne jamais récompenser ni gamifier la vitesse brute ou la raideur de la pente.**
+
+---
+
+### 9.2 Freestyle (Park, Sauts & Bosses)
+
+- **Détection de saut robuste aux rotations :** ne pas se fier au seul critère d'apesanteur $\|\vec{a}\| \approx 0$. Lors d'une rotation aérienne, la chaussure située à une distance $r \approx 0{,}6\text{–}0{,}9\text{ m}$ du centre de masse subit une accélération centripète $\omega^2 r$ de l'ordre de **$1\,g$ en flat spin** et de **plusieurs $g$ en flip**. Le détecteur doit donc combiner :
+  1. **Pic d'impulsion au décollage** (*pop*) ;
+  2. **Effondrement brutal de $E_{\text{vib}}$** ($50\text{–}190\text{ Hz} \to \text{bruit de fond}$, indiquant la perte de contact ski/neige même en pleine rotation) ;
+  3. **Pic d'impact à l'atterrissage**.
+- **Mesures aériennes :**
+  - **Temps de vol** $T_{\text{air}} = t_{\text{landing}} - t_{\text{takeoff}}$ ;
+  - **Hauteur balistique indicative :** $h \approx \frac{1}{8} g_0 T_{\text{air}}^2$ *(hypothèse : décollage et réception à la même altitude ; surestime ou sous-estime en cas de dénivelé entre kicker et pente de réception)* ;
+  - **Rotation intégrée :** intégration du lacet $\Delta\psi$ en vol ($180^\circ, 360^\circ, 540^\circ\dots$) ;
+  - **Axe de rotation :** distinction *flat spin* vs *off-axis / cork / flip* via le rapport des vitesses angulaires $(\omega_X, \omega_Y, \omega_Z)$ pendant le vol.
+- **Qualité de réception (atterrissage) :**
+  - Tangage et angle de carre à l'impact **relatifs à la pente de réception** ;
+  - Répartition de charge L/R *(en mode 2 capteurs)* ;
+  - Complétion de la rotation (écart à un multiple de $180^\circ$ à l'impact) ;
+  - Temps d'amortissement du tangage après l'impact (stabilité en sortie).
+- **Contraintes matérielles & saturation :** gyroscope configuré à $\pm 2000\,^\circ/\text{s}$ et accéléromètre à $\pm 16\,g$. Les grosses réceptions pouvant saturer l'accéléromètre, toute mesure atteignant la butée doit être étiquetée explicitement **`>= 16 g`** (sans extrapoler le pic).
+- **Bosses (*moguls*) :** fréquence des virages, ratio de temps en contact neige (charge $\|\vec{a}\|$ au-dessus d'un seuil), régularité de vitesse et de rythme.
+- **Modules (rails / boxes) et grabs :**
+  - *Rails / boxes :* signature vibratoire spécifique à apprendre sur données étiquetées (**expérimental**) ;
+  - *Grabs :* **non détectables de façon fiable** avec un IMU uniquement sur la chaussure (ne pas exposer de détection de grab en production).
+- **Feedback et sécurité :** le style étant subjectif, proposer des **statistiques descriptives et une progression personnelle** (régularité des réceptions, pourcentage de rotations complètes) plutôt qu'un score d'idéal. **Ne jamais inciter à sauter plus haut ou plus loin**, et signaler les **impacts répétés à forte charge**.
+
+---
+
+### 9.3 Ski de randonnée (Rando / Ski-alpinisme)
+
+- **Montée = biomécanique de marche (rupture de calibrage) :** en mode marche, le collier de la chaussure est déverrouillé et pivote librement par rapport au ski. La matrice de calibrage ski $R_{B \leftarrow S}$ (§ 3) **ne s'applique plus** : durant la montée, l'IMU est traité comme un **capteur de tibia** mesurant la cadence (pas/min), l'amplitude angulaire d'oscillation du tibia et un proxy de longueur de foulée (pas de phase d'appui franche lorsque la peau glisse).
+- **Baromètre (`BMP390`) comme capteur principal :**
+  - **VAM (Vitesse Ascensionnelle Moyenne, en $m/\text{h}$)** lissée sur fenêtre glissante de $\approx 60\text{ s}$ ;
+  - Régularité de l'allure, détection et durée des arrêts, profil de VAM en fonction de la pente (MNT) ;
+  - La dérive météorologique ($\approx 1\text{ hPa} \approx 8\text{–}10\text{ m}$) est négligeable sur $60\text{ s}$ pour la VAM, mais l'altitude absolue est recalée périodiquement sur GPS/MNT.
+- **Événements spécifiques rando :**
+  - **Conversions (*kick turns*) :** rotation en lacet $\Delta\psi \approx 180^\circ$ à vitesse d'avancement quasi nulle (comptage et durée moyenne d'exécution) ;
+  - **Transitions :** durée mesurée entre la fin de la montée et le début de la descente (dépeautage, verrouillage chaussures) ;
+  - **Portage (skis sur le sac) :** détection d'une cadence de marche franche **sans phase de glisse** (chocs talon nets).
+- **Descente :** bascule automatique vers les règles **Freeride** (§ 9.1) en hors-piste ou **Piste** (§ 7–8) si la trace suit une piste balisée OSM.
+- **Gestion énergie / froid & cardio :** sur sorties longues par grand froid, abaisser automatiquement la cadence en montée à **IMU $\approx 52\text{ Hz}$** (aucune vibration carving à capter) et **baromètre $1\text{–}5\text{ Hz}$** avec intervalle BLE économe, puis **rebasculer automatiquement à $416\text{ Hz}$** dès la transition vers la descente. Support optionnel d'une ceinture cardio BLE standard (profil HRS) pour calculer l'**efficacité physiologique ($\text{VAM} / \text{FC}$)**.
+
+---
+
+### 9.4 Ski de fond — Classique
+
+- **Contrainte de fixation :** en ski de fond classique, le talon se soulève librement de la fixation lors de la poussée. Un capteur fixé sur la chaussure mesure donc l'attitude du pied/cheville et **non celle du ski**. Pour des mesures d'attitude ski rigoureuses, privilégier un capteur collé sur le ski ou deux points de mesure.
+- **Segmentation par pied (cycle de foulée) :**
+  1. **Poussée (*kick*) :** ski quasi immobile dans la trace, détectable par **ZUPT** (*Zero-Velocity Update* : $\|\vec{\omega}\|$ et variance de $\vec{a}$ faibles) ;
+  2. **Glisse (*glide*) :** ski en mouvement rapide et stable dans la trace ;
+  3. **Retour (*recovery*) :** oscillation de retour du pied vers l'avant.
+- **Métriques :** cadence de cycle, durée de glisse par ski, pourcentage du temps en glisse, symétrie G/D, longueur de cycle ($L_{\text{cycle}} = v \cdot T_{\text{cycle}}$) à vitesse donnée, et **détection de patinage/recul (*slipping*) pendant la poussée** via violation du critère ZUPT *(hypothèse physique à valider sur neige)*.
+- **Classification des techniques :** pas alternatif (*diagonal stride*), poussée simultanée / *double poling* (jambes calmes), pas de un, etc., via un **HMM** ou un classifieur entraîné sur données étiquetées prenant en entrée les signaux IMU, la pente $\alpha$ et la vitesse $v$.
+- **Limites et référentiel :** les bâtons ne sont pas mesurés alors qu'ils assurent une grande part de la propulsion, et il n'existe pas de norme publique universelle $\Rightarrow$ **comparer le skieur à sa propre baseline**, à vitesse et pente égales.
+
+---
+
+### 9.5 Ski de fond — Skating
+
+- **Détection du *gear* (style de pas) :** classification entre **`V1`** (*offset* / montée), **`V2`** (*one-skate* / temps) et **`V2 alternate` (`V2A`)** (*two-skate* / deux temps — terminologie variable selon les régions) à partir du motif temporel croisé L/R sur des fenêtres glissantes de **$4\text{–}6\text{ s}$**, apprises sur données étiquetées.
+- **Métriques biomécaniques :**
+  - **Inclinaison du ski de poussée :** prise de carre intérieure franche durant la poussée ;
+  - **Glisse à plat :** maintien de $\theta \approx 0^\circ$ sur le ski porteur pendant la glisse (un ski incliné sur la carre pendant la glisse freine et dégrade le rendement) ;
+  - **Durée de glisse L/R**, timing du **transfert de poids** d'un ski à l'autre, symétrie du rythme en `V2`, fréquence et longueur de cycle.
+- **Angle en V (ouverture des skis) :** sans magnétomètre, le cap relatif entre les deux skis dérive et reste peu fiable sur la durée. Une estimation expérimentale consiste à comparer le cap instantané de chaque ski (intégré sur un cycle court $\approx 1\text{ s}$) à l'azimut de la trajectoire GPS pendant la phase de poussée (**statut : expérimental**).
+
+---
+
+## 10. Protocole de validation algorithmique et évolution ML
+
+Avant d'intégrer une métrique au score ou au coaching de production, trois validations sont obligatoires (en complément de [`docs/validation-protocol.md`](validation-protocol.md)) :
+1. **Fidélité test-retest :** répéter la même piste à vitesse similaire et vérifier la stabilité de chaque métrique d'un run à l'autre. Toute métrique instable doit être retirée du score.
+2. **Pouvoir discriminant :** vérifier que chaque métrique sépare significativement des niveaux distincts (débutant vs intermédiaire vs expert) à pente comparable.
+3. **Vérité terrain :** sessions filmées + notation par plusieurs moniteurs (vérification de l'accord inter-juges) et runs avec un IMU collé directement sur le ski pour quantifier l'écart boot/carre et recalibrer les seuils de § 8.3 et les poids de § 7.2.
+4. **Évolution Machine Learning (Phase P6) :** après collecte opt-in étiquetée (vidéo + moniteur), entraîner un classifieur léger (`carving` / `dérapage` / `pivot`) sur fenêtres de $1\text{–}2\text{ s}$, évalué impérativement en validation croisée **leave-one-skier-out (LOSO)** afin d'éviter le surapprentissage sur un skieur ou une paire de skis.

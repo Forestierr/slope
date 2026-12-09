@@ -238,5 +238,63 @@ void main() {
       expect(dual.meanParallelScorePct, greaterThan(90.0));
       expect(dual.meanOutsideBalancePct, closeTo(50.0, 3.0));
     });
+
+    test('Piste diagnostic engine, level cap, quality gate & 30s/4-turn audio gate',
+        () {
+      final turns = List<TurnMetrics>.generate(
+        8,
+        (i) => TurnMetrics(
+          turnIndex: i + 1,
+          direction: i.isEven ? 'right' : 'left',
+          tStartS: i * 2.0,
+          tApexS: i * 2.0 + 1.0,
+          tEndS: (i + 1) * 2.0,
+          durationS: 2.0,
+          maxEdgeAngleDeg: 42.0,
+          peakEdgeRateDegs: 200.0,
+          meanLoadG: 1.6,
+          meanVibRmsG: 0.05,
+          carvingIndex: 0.85,
+          tEngageRel: 0.16,
+        ),
+      );
+      final summary = SessionSummary(
+        turns: turns,
+        meanMaxEdgeDeg: 42.0,
+        meanCarvingIndex: 0.85,
+        symmetryScore: 0.94,
+        rhythmScore: 0.92,
+        slopeScore: 86.0,
+        subscoreAngle: 0.80,
+        subscoreCarve: 0.85,
+        subscoreTransition: 0.92,
+        subscoreSymmetry: 0.94,
+        appliedLevelCap: 3,
+      );
+
+      final diag = diagnosePisteRun(
+        summary,
+        declaredLevel: 3,
+        quality: computePisteQuality(turns.length, slopeSource: 'dem'),
+      );
+      expect(diag.focus, isNotNull);
+      expect(diag.focus!.ruleId, 'engagement_tardif');
+      expect(diag.strength, isNotNull);
+
+      // Low quality => silent
+      final diagLowQ = diagnosePisteRun(
+        summary,
+        declaredLevel: 3,
+        quality: const DataQuality(gpsQuality: 0.2, slopeQuality: 0.4),
+      );
+      expect(diagLowQ.focus, isNull);
+      expect(diagLowQ.suppressedReason, isNotNull);
+
+      // Audio live gate: requires >= 30 s, >= 4 consecutive turns, quality >= 0.65
+      expect(shouldEmitLiveAudioCue([0.8, 0.8, 0.8], 35.0, 0.9), isFalse);
+      expect(shouldEmitLiveAudioCue([0.8, 0.8, 0.8, 0.8], 20.0, 0.9), isFalse);
+      expect(shouldEmitLiveAudioCue([0.8, 0.8, 0.8, 0.8], 35.0, 0.4), isFalse);
+      expect(shouldEmitLiveAudioCue([0.2, 0.7, 0.8, 0.9, 0.8], 35.0, 0.9), isTrue);
+    });
   });
 }

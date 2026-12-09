@@ -55,19 +55,17 @@ def simulate_ski_run(
     max_heading_swing_deg: float = 38.0,
     extra_angulation_deg: float = 8.0,
     mode: str = "carving",
+    fault: str = "none",
     mount_angles_deg: tuple[float, float, float] = (18.0, -14.0, 11.0),
     seed: int = 42,
 ) -> SimulatedRun:
     """Simule rigoureusement en 3D un skieur descendant une piste inclinée d'angle `slope_deg`.
 
-    Physique modélisée :
-      - Départ arrêté à plat pendant `static_start_s` (calibration gravité + biais gyro).
-      - Trajectoire 3D contrainte sur le plan incliné `n_piste` avec virages sinusoïdaux.
-      - Accélération cinématique exacte `a_kin = dv/dt` générant 1.5g à 2.2g d'accélération
-        centripète à l'apex des virages.
-      - Équilibre pendulaire inversé dynamique + angulation de genou (`extra_angulation_deg`).
-      - Pose capteur désalignée sur le collier (`mount_angles_deg`), biais gyro et vibrations
-        haute fréquence 50-190 Hz réalistes (`mode = "carving" | "skidding" | "mixed"`).
+    Défauts techniques simulables (`fault`) pour tester le moteur de diagnostic en boucle fermée :
+      - `"none"` : conduite équilibrée nominale.
+      - `"slow_transition"` : plateau mort à plat (`|theta| < 5°`, ~0.45 s) entre chaque virage.
+      - `"late_engagement"` : prise de carre retardée après la ligne de pente (`t_engage > 0.05`).
+      - `"backseat"` : tangage tibia reculé de -10° pendant les virages.
     """
     rng = np.random.default_rng(seed)
     fs = float(IMU_INTERNAL_ODR_HZ)
@@ -139,12 +137,36 @@ def simulate_ski_run(
             # (-y_flat), ce qui correspond à un angle de carre theta > 0 !
             theta_bal = np.arctan2(-f_lat_left, max(1.0, f_norm_piste))
             theta = theta_bal + ang_extra_rad * np.tanh(theta_bal / 0.25)
+
+            # Injection contrôlée d'un défaut technique pour validation en boucle fermée
+            if fault == "slow_transition":
+                # Plateau continu à plat (|theta| < 5° pendant ~0.45 s) autour de chaque transition
+                dead = np.deg2rad(38.0)
+                if abs(theta) <= dead:
+                    theta = 0.0
+                else:
+                    theta = np.sign(theta) * (abs(theta) - dead) * 2.2
+            elif fault == "late_engagement":
+                # Retarde l'engagement de carre par rapport au passage de la ligne de pente
+                phase = (omega_turn * tau[i]) % np.pi
+                if phase < 0.55 * np.pi:
+                    theta *= 0.22
+
             true_edge[i] = theta
 
             # Rotation d'angle +theta autour de xb (règle de la main droite : Y_flat -> n_piste -> -Y_flat)
             ct, st = np.cos(theta), np.sin(theta)
             yb = ct * y_flat + st * n_piste
             zb = ct * n_piste - st * y_flat
+
+            # Défaut "backseat" : bascule en arrière de -10° autour de yb (tangage négatif)
+            if fault == "backseat":
+                bp = np.deg2rad(-10.0) * ramp_smooth[i]
+                cb, sb = np.cos(bp), np.sin(bp)
+                xb_t = cb * xb - sb * zb
+                zb_t = sb * xb + cb * zb
+                xb, zb = xb_t, zb_t
+
             r_wb[i] = np.column_stack([xb, yb, zb])
 
     # Transition douce de l'orientation entre l'arrêt à plat et l'entrée sur la pente
@@ -237,7 +259,13 @@ class PipelineOutput:
     summary: SessionSummary
 
 
-def run_offline_pipeline(imu: ImuStream, gps: GpsTrack) -> PipelineOutput:
+def run_offline_pipeline(
+    imu: ImuStream,
+    gps: GpsTrack,
+    *,
+    ski_sidecut_radius_m: float | None = None,
+    skier_level: int | None = None,
+) -> PipelineOutput:
     """Exécute toute la chaîne algorithmique Phase 2 sur un flux IMU 104 Hz + trace GPS 1 Hz."""
     cal = calibrate_sensor_to_boot(imu.accel_mps2, imu.gyro_rads)
     accel_b, gyro_b = apply_boot_calibration(imu.accel_mps2, imu.gyro_rads, cal)
@@ -259,6 +287,9 @@ def run_offline_pipeline(imu: ImuStream, gps: GpsTrack) -> PipelineOutput:
     )
     normals_104 /= np.linalg.norm(normals_104, axis=-1, keepdims=True)
 
+    speed_gps = np.linalg.norm(gps.vel_enu_mps, axis=-1)
+    speed_104 = np.interp(imu.t_s, gps.t_s, speed_gps)
+
     edge_rad = np.asarray(
         compute_edge_angle(boot_forward_enu, boot_up_enu, normals_104), dtype=np.float64
     )
@@ -267,7 +298,17 @@ def run_offline_pipeline(imu: ImuStream, gps: GpsTrack) -> PipelineOutput:
     )
     skiing_mask = np.array([st == ActivityState.SKIING for st in states], dtype=np.bool_)
     summary = segment_turns_and_score(
-        imu.t_s, edge_rad, accel_b, imu.vib_rms_mps2, active_mask=skiing_mask
+        imu.t_s,
+        edge_rad,
+        accel_b,
+        imu.vib_rms_mps2,
+        active_mask=skiing_mask,
+        rot_wb=rot_wb,
+        slope_normals_enu=normals_104,
+        speed_mps=speed_104,
+        gyro_b_rads=gyro_b,
+        ski_sidecut_radius_m=ski_sidecut_radius_m,
+        skier_level=skier_level,
     )
 
     return PipelineOutput(
@@ -277,3 +318,59 @@ def run_offline_pipeline(imu: ImuStream, gps: GpsTrack) -> PipelineOutput:
         edge_angle_rad=edge_rad,
         summary=summary,
     )
+
+
+def simulate_dual_a_frame_run(
+    duration_ski_s: float = 20.0,
+    inside_attenuation: float = 0.52,
+    seed: int = 33,
+) -> tuple[ImuStream, ImuStream, GpsTrack]:
+    """Simule une paire `(left_imu, right_imu, gps)` présentant un défaut d'A-frame.
+
+    Sur chaque virage, le ski extérieur prend tout l'angle de carre nominal tandis que
+    le ski intérieur reste plus à plat (`inside_attenuation * theta`), générant un
+    `d_theta_apex_deg > 15°` détectable par `analyze_dual_boot` + `diagnose_piste_run`.
+    """
+    sim_ext = simulate_ski_run(
+        duration_ski_s=duration_ski_s,
+        mode="carving",
+        extra_angulation_deg=12.0,
+        mount_angles_deg=(0.0, 0.0, 0.0),
+        seed=seed,
+    )
+    sim_int = simulate_ski_run(
+        duration_ski_s=duration_ski_s,
+        mode="carving",
+        max_heading_swing_deg=38.0 * inside_attenuation,
+        extra_angulation_deg=0.0,
+        mount_angles_deg=(0.0, 0.0, 0.0),
+        seed=seed,
+    )
+    # En virage à droite (true_edge > 0) : gauche = extérieur, droite = intérieur
+    # En virage à gauche (true_edge < 0) : droite = extérieur, gauche = intérieur
+    is_right = sim_ext.true_edge_angle_104_rad >= 0.0
+    n = len(sim_ext.imu_104.t_s)
+    m = is_right[:n]
+
+    acc_l = np.where(m[:, None], sim_ext.imu_104.accel_mps2, sim_int.imu_104.accel_mps2)
+    gyr_l = np.where(m[:, None], sim_ext.imu_104.gyro_rads, sim_int.imu_104.gyro_rads)
+    acc_r = np.where(m[:, None], sim_int.imu_104.accel_mps2, sim_ext.imu_104.accel_mps2)
+    gyr_r = np.where(m[:, None], sim_int.imu_104.gyro_rads, sim_ext.imu_104.gyro_rads)
+
+    left = ImuStream(
+        t_s=sim_ext.imu_104.t_s.copy(),
+        accel_mps2=acc_l,
+        gyro_rads=gyr_l,
+        vib_rms_mps2=sim_ext.imu_104.vib_rms_mps2.copy(),
+        boot_side="L",
+        is_simulated=True,
+    )
+    right = ImuStream(
+        t_s=sim_ext.imu_104.t_s.copy(),
+        accel_mps2=acc_r,
+        gyro_rads=gyr_r,
+        vib_rms_mps2=sim_ext.imu_104.vib_rms_mps2.copy(),
+        boot_side="R",
+        is_simulated=True,
+    )
+    return left, right, sim_ext.gps_1hz

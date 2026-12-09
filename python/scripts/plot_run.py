@@ -21,7 +21,15 @@ import numpy as np
 from numpy.typing import NDArray
 
 from slope import GRAVITY_MPS2
+from slope.disciplines.piste import (
+    PisteDiagnostic,
+    SkierBaseline,
+    compute_piste_quality,
+    diagnose_piste_run,
+    update_skier_baseline,
+)
 from slope.io import decode_slp_bytes, load_gps_file
+from slope.metrics import SessionSummary
 from slope.simulator import PipelineOutput, run_offline_pipeline, simulate_ski_run
 
 
@@ -136,8 +144,77 @@ td:first-child, th:first-child, td:nth-child(2), th:nth-child(2) { text-align:le
 .b-skid  { background:rgba(239,68,68,0.16); color:#f87171; }
 .b-mid   { background:rgba(245,158,11,0.16); color:#fbbf24; }
 .grid2 { display:grid; grid-template-columns: 1.2fr 1fr; gap:16px; }
-@media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+.subscores { display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin-bottom:16px; }
+.subscore { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 12px; }
+.subscore .bar { height:6px; background:#1e293b; border-radius:999px; overflow:hidden; margin-top:6px; }
+.subscore .fill { height:100%; border-radius:999px; }
+.diag-grid { display:grid; grid-template-columns: 1.3fr 1fr; gap:14px; margin-bottom:16px; }
+.diag-focus { background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.45); border-radius:12px; padding:14px 16px; }
+.diag-strength { background:rgba(34,197,94,0.10); border:1px solid rgba(34,197,94,0.40); border-radius:12px; padding:14px 16px; }
+.strip { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.strip-cell { min-width:54px; padding:6px 8px; border-radius:8px; font-size:11px; text-align:center; border:1px solid var(--border); }
+@media (max-width: 860px) { .grid2, .diag-grid, .subscores { grid-template-columns: 1fr; } }
 """
+
+
+def _build_turn_strip_html(summary: SessionSummary, diag: PisteDiagnostic | None) -> str:
+    """Frise chronologique des virages colorée selon le carving et le focus détecté."""
+    focus_id = diag.focus.rule_id if (diag and diag.focus) else None
+    cells: list[str] = []
+    for trn in summary.turns:
+        is_flagged = (
+            (focus_id == "derapage" and trn.carving_index < 0.55)
+            or (focus_id == "transition_lente" and trn.t_flat_s > 0.30)
+            or (focus_id == "engagement_tardif" and trn.t_engage_rel is not None and trn.t_engage_rel > 0.05)
+            or (focus_id == "position_reculee" and trn.fore_aft_pitch_deg is not None and trn.fore_aft_pitch_deg < -4.5)
+        )
+        if is_flagged:
+            bg, fg = "rgba(239,68,68,0.22)", "#fca5a5"
+        elif trn.carving_index >= 0.70:
+            bg, fg = "rgba(34,197,94,0.18)", "#86efac"
+        else:
+            bg, fg = "rgba(245,158,11,0.16)", "#fde68a"
+        arrow = "→" if trn.direction == "right" else "←"
+        cells.append(
+            f'<div class="strip-cell" style="background:{bg};color:{fg}" '
+            f'title="Virage #{trn.turn_index} · t_flat={trn.t_flat_s:.2f}s · carving={trn.carving_index:.0%}">'
+            f'<div><strong>#{trn.turn_index} {arrow}</strong></div>'
+            f'<div>{trn.max_edge_angle_deg:.0f}° · {trn.carving_index:.0%}</div></div>'
+        )
+    return f'<div class="strip">{"".join(cells)}</div>'
+
+
+def render_test_retest_card_html(
+    label_a: str,
+    sum_a: SessionSummary,
+    label_b: str,
+    sum_b: SessionSummary,
+) -> str:
+    """Comparateur test-retest entre deux descentes de la même piste (`docs/model.md` § 10)."""
+    metrics = [
+        ("Score Slope (/100)", sum_a.slope_score, sum_b.slope_score, 8.0),
+        ("Angle de carre moy. (°)", sum_a.mean_max_edge_deg, sum_b.mean_max_edge_deg, 5.0),
+        ("Indice Carving (%)", sum_a.mean_carving_index * 100.0, sum_b.mean_carving_index * 100.0, 10.0),
+        ("Symétrie G/D (%)", sum_a.symmetry_score * 100.0, sum_b.symmetry_score * 100.0, 8.0),
+        ("Rythme (%)", sum_a.rhythm_score * 100.0, sum_b.rhythm_score * 100.0, 10.0),
+    ]
+    rows = []
+    for name, va, vb, tol in metrics:
+        diff = vb - va
+        stable = abs(diff) <= tol
+        badge = '<span class="badge b-carve">Stable</span>' if stable else '<span class="badge b-skid">Instable</span>'
+        rows.append(
+            f"<tr><td>{name}</td><td>{va:.1f}</td><td>{vb:.1f}</td>"
+            f"<td>{diff:+.1f}</td><td>{badge}</td></tr>"
+        )
+    return f"""
+  <div class="card">
+    <h2>Comparateur Test-Retest ({html.escape(label_a)} vs {html.escape(label_b)})</h2>
+    <table>
+      <thead><tr><th>Métrique</th><th>{html.escape(label_a)}</th><th>{html.escape(label_b)}</th><th>Écart Δ</th><th>Fidélité</th></tr></thead>
+      <tbody>{"".join(rows)}</tbody>
+    </table>
+  </div>"""
 
 
 def render_imu_run_html(
@@ -148,6 +225,8 @@ def render_imu_run_html(
     vib_rms_mps2: NDArray[np.float64],
     out: PipelineOutput,
     true_edge_rad: NDArray[np.float64] | None = None,
+    diagnostic: PisteDiagnostic | None = None,
+    retest_html: str = "",
 ) -> str:
     """Génère le tableau de bord HTML/SVG complet d'une descente IMU + GPS."""
     w, h = 1080.0, 250.0
@@ -222,6 +301,43 @@ def render_imu_run_html(
         )
 
     s = out.summary
+    diag = diagnostic or diagnose_piste_run(
+        s,
+        quality=compute_piste_quality(len(s.turns), gps_quality=0.9, slope_source="gps_regression"),
+    )
+    cap_lbl = f" (plafond niv. {s.applied_level_cap})" if s.applied_level_cap else ""
+    subscores_html = f"""
+  <div class="subscores">
+    <div class="subscore"><div class="lbl">Angle{cap_lbl}</div><strong>{s.subscore_angle:.0%}</strong><div class="bar"><div class="fill" style="width:{s.subscore_angle*100:.0f}%;background:var(--cyan)"></div></div></div>
+    <div class="subscore"><div class="lbl">Carving</div><strong>{s.subscore_carve:.0%}</strong><div class="bar"><div class="fill" style="width:{s.subscore_carve*100:.0f}%;background:var(--green)"></div></div></div>
+    <div class="subscore"><div class="lbl">Transition / Rythme</div><strong>{s.subscore_transition:.0%}</strong><div class="bar"><div class="fill" style="width:{s.subscore_transition*100:.0f}%;background:var(--purple)"></div></div></div>
+    <div class="subscore"><div class="lbl">Symétrie G/D</div><strong>{s.subscore_symmetry:.0%}</strong><div class="bar"><div class="fill" style="width:{s.subscore_symmetry*100:.0f}%;background:var(--amber)"></div></div></div>
+  </div>"""
+
+    if diag.focus:
+        focus_block = (
+            f'<div class="diag-focus"><div class="lbl">Focus Prioritaire (Niv. {diag.estimated_level} · Q={diag.quality.overall:.0%})</div>'
+            f'<h3 style="margin:6px 0">{html.escape(diag.focus.title)}</h3>'
+            f'<p style="margin:0 0 8px 0;font-size:13px">{html.escape(diag.focus.message)}</p>'
+            f'<p style="margin:0;font-size:12px;color:var(--amber)"><strong>Exercice :</strong> {html.escape(diag.focus.drill)}</p></div>'
+        )
+    else:
+        reason = diag.suppressed_reason or "Aucun défaut persistant détecté sur ce run."
+        focus_block = (
+            f'<div class="diag-focus"><div class="lbl">Diagnostic (Q={diag.quality.overall:.0%})</div>'
+            f'<p style="margin:6px 0 0 0;font-size:13px">{html.escape(reason)}</p></div>'
+        )
+    if diag.strength:
+        str_block = (
+            f'<div class="diag-strength"><div class="lbl">Point Fort du Run</div>'
+            f'<h3 style="margin:6px 0">{html.escape(diag.strength.title)}</h3>'
+            f'<p style="margin:0;font-size:13px">{html.escape(diag.strength.message)}</p></div>'
+        )
+    else:
+        str_block = '<div class="diag-strength"><div class="lbl">Point Fort</div><p style="margin:6px 0 0 0;font-size:13px">Continue d\'enchaîner des virages réguliers pour consolider ta baseline.</p></div>'
+
+    strip_html = _build_turn_strip_html(s, diag)
+
     return f"""<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><title>{html.escape(title)}</title>
 <style>{_HTML_STYLE}</style></head><body><div class="wrap">
@@ -234,6 +350,17 @@ def render_imu_run_html(
     <div class="kpi"><div class="lbl">Symétrie G/D</div><div class="val">{s.symmetry_score:.0%}</div></div>
     <div class="kpi"><div class="lbl">Virages</div><div class="val">{len(s.turns)}</div></div>
   </div>
+  {subscores_html}
+  <div class="diag-grid">{focus_block}{str_block}</div>
+  <div class="card">
+    <h2>Frise Chronologique des Virages
+      <span class="legend"><span class="dot" style="background:#22c55e"></span>Propre &nbsp;
+      <span class="dot" style="background:#f59e0b"></span>Moyen &nbsp;
+      <span class="dot" style="background:#ef4444"></span>Défaut focus</span>
+    </h2>
+    {strip_html}
+  </div>
+  {retest_html}
   <div class="card">
     <h2>Angle de Carre 3D Exact (θ_carre)
       <span class="legend"><span class="dot" style="background:#38bdf8"></span>Estimé &nbsp;
@@ -382,6 +509,15 @@ def render_watch_day_html(path: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Générateur de rapports visuels HTML/SVG Slope")
     parser.add_argument("--sim", choices=["carving", "skidding", "mixed"], help="Simuler un run 3D")
+    parser.add_argument(
+        "--fault",
+        choices=["none", "slow_transition", "late_engagement", "backseat"],
+        default="none",
+        help="Défaut technique simulé à injecter (avec --sim)",
+    )
+    parser.add_argument("--level", type=int, default=3, choices=[1, 2, 3, 4], help="Niveau skieur (1-4)")
+    parser.add_argument("--retest", action="store_true", help="Génère un 2e run simulé pour le comparateur test-retest")
+    parser.add_argument("--baseline", type=Path, help="Fichier JSON de baseline personnelle à charger/mettre à jour")
     parser.add_argument("--slp", type=Path, help="Fichier binaire capteur .slp")
     parser.add_argument("--watch", type=Path, help="Fichier montre .fit ou .gpx")
     parser.add_argument("--out", type=Path, default=Path("data/processed/slope_report.html"), help="Fichier HTML de sortie")
@@ -393,21 +529,37 @@ def main() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    baseline = SkierBaseline.load_json(args.baseline) if args.baseline else SkierBaseline()
 
     if args.sim:
-        sim = simulate_ski_run(mode=args.sim, slope_deg=22.0, duration_ski_s=24.0)
-        out = run_offline_pipeline(sim.imu_104, sim.gps_1hz)
+        sim = simulate_ski_run(mode=args.sim, fault=args.fault, slope_deg=22.0, duration_ski_s=24.0)
+        out = run_offline_pipeline(sim.imu_104, sim.gps_1hz, ski_sidecut_radius_m=15.0, skier_level=args.level)
         from slope.calibration import apply_boot_calibration
 
         accel_b, _ = apply_boot_calibration(sim.imu_104.accel_mps2, sim.imu_104.gyro_rads, out.calibration)
+        diag = diagnose_piste_run(
+            out.summary,
+            declared_level=args.level,
+            quality=compute_piste_quality(len(out.summary.turns), gps_quality=0.95, slope_source="dem"),
+            baseline=baseline,
+        )
+        retest_html = ""
+        if args.retest:
+            sim2 = simulate_ski_run(mode=args.sim, fault=args.fault, slope_deg=22.0, duration_ski_s=24.0, seed=99)
+            out2 = run_offline_pipeline(sim2.imu_104, sim2.gps_1hz, ski_sidecut_radius_m=15.0, skier_level=args.level)
+            retest_html = render_test_retest_card_html("Run 1", out.summary, "Run 2 (Retest)", out2.summary)
+        if args.baseline:
+            update_skier_baseline(baseline, out.summary, session_label=f"sim_{args.sim}_{args.fault}").save_json(args.baseline)
         html_doc = render_imu_run_html(
-            title=f"Slope — Simulation 3D ({args.sim.upper()})",
-            subtitle="Piste 22° · Clip désaligné (18°, -14°, 11°) · Filtre Mahony adaptatif & Géométrie 3D",
+            title=f"Slope — Simulation 3D ({args.sim.upper()} · fault={args.fault})",
+            subtitle="Piste 22° · Clip désaligné (18°, -14°, 11°) · Filtre Mahony adaptatif & Diagnostic Piste",
             t_s=sim.imu_104.t_s,
             accel_b_mps2=accel_b,
             vib_rms_mps2=sim.imu_104.vib_rms_mps2,
             out=out,
             true_edge_rad=sim.true_edge_angle_104_rad,
+            diagnostic=diag,
+            retest_html=retest_html,
         )
     elif args.slp and args.watch:
         imu = decode_slp_bytes(args.slp.read_bytes(), verify_crc=True)

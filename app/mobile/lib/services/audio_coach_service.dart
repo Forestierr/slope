@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
 import 'package:slope_mobile/core/models/ski_session.dart';
 
@@ -51,6 +52,10 @@ abstract final class TelemetrySpeechFormatter {
     }
     return parts.join('. ');
   }
+
+  /// Short external-cue spoken prompt for a persistent Piste defect (`docs/model.md` § 8.5).
+  static String formatDiagnosticCue(PisteFocusFeedback focus) =>
+      '${focus.title}. ${focus.message}';
 }
 
 /// Abstract audio speech service for clean dependency injection & testing.
@@ -121,10 +126,16 @@ class LiveRunTelemetryTracker {
   LiveRunTelemetryTracker({
     this.minCueIntervalS = 1.8,
     this.endOfRunStillS = 4.0,
+    this.diagnosticCooldownS = 30.0,
+    this.minConsecutiveDefectTurns = 4,
+    this.skierLevel = 2,
   });
 
   final double minCueIntervalS;
   final double endOfRunStillS;
+  final double diagnosticCooldownS;
+  final int minConsecutiveDefectTurns;
+  final int skierLevel;
 
   // Turn tracking state
   double _smoothEdgeDeg = 0.0;
@@ -134,6 +145,8 @@ class LiveRunTelemetryTracker {
   double _turnVibSumMg = 0.0;
   int _turnVibCount = 0;
   double _lastCueTimeS = -999.0;
+  double _lastDiagnosticCueTimeS = -999.0;
+  final List<double> _recentSkidSeverities = [];
 
   // Current descent accumulation
   double? _runStartS;
@@ -158,7 +171,33 @@ class LiveRunTelemetryTracker {
     _turnVibSumMg = 0.0;
     _turnVibCount = 0;
     _lastCueTimeS = -999.0;
+    _lastDiagnosticCueTimeS = -999.0;
+    _recentSkidSeverities.clear();
     _resetRunAccumulators();
+  }
+
+  /// Evaluates the 30 s / >= 4 consecutive turns diagnostic audio gate (`docs/model.md` § 8.5).
+  /// Returns a concise external-cue prompt only when a defect persists with high data quality.
+  String? evaluateLiveDiagnosticCue({
+    required double timeS,
+    required double qualityOverall,
+  }) {
+    if (skierLevel <= 1) {
+      return null; // Pas de feedback d'angle/dérapage pour un débutant niveau 1
+    }
+    final ok = shouldEmitLiveAudioCue(
+      _recentSkidSeverities,
+      timeS - _lastDiagnosticCueTimeS,
+      qualityOverall,
+      minIntervalS: diagnosticCooldownS,
+      minConsecutiveTurns: minConsecutiveDefectTurns,
+    );
+    if (!ok) {
+      return null;
+    }
+    _lastDiagnosticCueTimeS = timeS;
+    return 'Dérapage détecté sur $minConsecutiveDefectTurns virages. '
+        'Cherche à dessiner deux rails fins dans la neige.';
   }
 
   void _resetRunAccumulators() {
@@ -248,6 +287,13 @@ class LiveRunTelemetryTracker {
             ((1.0 - (meanVib - 60.0) / 240.0).clamp(0.0, 1.0)) * 100.0;
         _turnEdgesDeg.add(_turnPeakEdgeDeg);
         _turnCarvingPcts.add(carvingPct);
+        // Sévérité sigmoïde de dérapage pour le gate temps réel (30 s / >= 4 virages)
+        final skidSev =
+            1.0 / (1.0 + math.exp(-(8.0 * ((1.0 - carvingPct / 100.0) - 0.45))));
+        _recentSkidSeverities.add(skidSev);
+        if (_recentSkidSeverities.length > 16) {
+          _recentSkidSeverities.removeAt(0);
+        }
         if (_activeTurnSign < 0) {
           _leftPeaksDeg.add(_turnPeakEdgeDeg);
         } else {
@@ -317,7 +363,8 @@ class LiveRunTelemetryTracker {
     final meanCarve = _mean(_turnCarvingPcts);
     double? score;
     if (meanEdge != null && meanCarve != null) {
-      final edgeTerm = (meanEdge / 60.0).clamp(0.0, 1.0) * 55.0;
+      final cap = levelTargetEdgeDeg[skierLevel.clamp(1, 4)] ?? 60.0;
+      final edgeTerm = (meanEdge / cap).clamp(0.0, 1.0) * 55.0;
       final carveTerm = (meanCarve / 100.0).clamp(0.0, 1.0) * 45.0;
       score = (edgeTerm + carveTerm).clamp(0.0, 100.0);
     }
