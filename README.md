@@ -13,6 +13,10 @@
 
 Inspiré de l'architecture *Carv 2*, Slope s'appuie uniquement sur **un IMU 6 axes par chaussure** (sans semelle de pression fragile), couplé à de la fusion de capteurs, une modélisation géométrique 3D rigoureuse et une analyse spectrale des vibrations de la neige.
 
+<p align="center">
+  <img alt="Capteur Slope monté sur le strap d'une chaussure de ski" src="docs/assets/branding/slope-hero-boot.jpg" width="840">
+</p>
+
 ---
 
 ## Points clés techniques
@@ -32,6 +36,7 @@ Inspiré de l'architecture *Carv 2*, Slope s'appuie uniquement sur **un IMU 6 ax
 slope/
 ├── docs/                           # Documentation scientifique, protocole & identité visuelle
 │   ├── assets/logo/                # Kit logo Slope (SVG/PNG couleur, monochrome, S seul, lockups)
+│   ├── assets/branding/            # Visuels produit 3D (chaussure, vues avant/arrière, duo, alpin)
 │   ├── roadmap.md                  # Feuille de route globale (MVP -> V1 -> V2 + sauts/rando/fond)
 │   ├── model.md                    # Modèle physique 3D, auto-calibration PCA & Score Slope
 │   ├── protocol-ble.md             # Contrat binaire GATT BLE, FlashDump 134 o & format .slp
@@ -45,7 +50,7 @@ slope/
 │   │   ├── hal_storage.h           # Stockage persistant .slp (LittleFS ESP32 / InternalFS nRF52)
 │   │   └── hal_ble.h               # Serveur BLE 5.0 (Arduino-ESP32 4.0 <BLE.h> / Bluefruit)
 │   └── src/main.cpp                # Boucle temps réel 416 Hz, FlashDump non bloquant, CLI USB
-├── python/                         # Pipeline scientifique hors-ligne & CLI (8 tests unitaires)
+├── python/                         # Pipeline scientifique hors-ligne & CLI (tests unitaires)
 │   ├── src/slope/
 │   │   ├── io/                     # Codecs .slp (CRC-16), BLE LiveData, parseurs natifs .fit / .gpx
 │   │   ├── calibration/            # Auto-calibration PCA, synchro NTP, chocs & recalage IMU<->Montre
@@ -56,26 +61,40 @@ slope/
 │   ├── scripts/                    # demo_simulation, analyze_watch, plot_run, ble_monitor, dump_flash
 │   └── tests/                      # Suite de tests déterministes (unittest / pytest)
 ├── app/                            # Applications mobiles — Design System COROS
-│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, .fit/.gpx/.slp, 13 tests)
+│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, .fit/.gpx/.slp, 14 tests)
 │   ├── server.py                   # Backend local Python zéro dépendance (API fusion + analyse PWA)
 │   └── web/                        # PWA Dark Mode (Web Bluetooth, carte fluo, Coach)
 ├── .github/workflows/              # CI/CD manuelle mobile-build.yml (format/lint/tests, APK & iOS TestFlight)
-├── hardware/                       # Électronique (pcb/) et mécanique 3D (cad/)
+├── hardware/                       # Électronique (pcb/) et CAO 3D paramétrique build123d (cad/sources & exports STEP/STL)
 ├── data/                           # Sessions terrain (raw/ et processed/, ignorés par Git)
 └── AGENTS.md                       # Invariants physiques et conventions pour les assistants IA
 ```
 
 ---
 
-## Matériel (P1 immédiat $\to$ V1 $\to$ V2)
+## Matériel & Conception 3D (P1 immédiat $\to$ V1 $\to$ V2)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img alt="Capteur Slope — Vues 3/4 avant silicone et arrière PA12" src="docs/assets/branding/slope-front-rear.jpg" width="420"><br>
+      <sub><b>Coque PA12 + surmoulage silicone RTV-2</b> : logo « S » en creux, tunnel strap 50 mm monobloc, 4 vis M2.5 &amp; évent ePTFE rétro-éclairé</sub>
+    </td>
+    <td align="center" width="50%">
+      <img alt="Paire de capteurs Slope gauche et droite" src="docs/assets/branding/slope-duo-front.jpg" width="420"><br>
+      <sub><b>Paire dual-sensor (<code>SLOPE-L</code> &amp; <code>SLOPE-R</code>)</b> : synchro BLE &lt; 5 ms, clapet USB-C étanche à rétention &amp; languette grip</sub>
+    </td>
+  </tr>
+</table>
 
 | Composant | Prototype P1 immédiat | Cible V1 (Autonomie 4 j) | Cible V2 (PCB Custom) |
 | :--- | :--- | :--- | :--- |
 | **MCU + BLE** | Seeed XIAO ESP32C3 (+ antenne U.FL) | Seeed XIAO nRF52840 Sense | Nordic nRF52840 / nRF52833 |
-| **IMU 6 axes** | Module externe `GY-LSM6DS3` (I²C $3,3\text{ V}$) | LSM6DS3 intégré XIAO | TDK ICM-42688-P ou BMI270 |
+| **IMU 6 axes** | Module externe `GY-LSM6DS3` (I²C $3,3\text{ V}$) | LSM6DS3TR-C intégré XIAO | TDK ICM-42688-P ou BMI270 |
+| **Baromètre** | Module externe `BMP390` (+ évent ePTFE) | `BMP390` / `CMAltimeter` iPhone | `BMP390` / `DPS310` intégré |
 | **Mémoire locale** | Flash interne 4 Mo (LittleFS) | Flash QSPI 2 Mo intégrée | Flash SPI NOR 16 Mo |
-| **Alimentation** | LiPo 350–500 mAh + PCM | LiPo 350–500 mAh + PCM | LiPo + PCM + NTC ($0\,^\circ\text{C}$ cutoff) |
-| **Boîtier** | Impression 3D PETG + patin TPU | Impression 3D PETG + TPU | PC/ABS IP67 + évent Gore + Pogo |
+| **Alimentation** | LiPo `502535` (400–500 mAh) + PCM | LiPo `502535` + PCM | LiPo + PCM + NTC ($0\,^\circ\text{C}$ cutoff) |
+| **Boîtier 3D** | PA12 MJF / PETG + silicone RTV-2 (moule 3 parties, [`hardware/cad/`](hardware/cad/README.md)) | PA12 MJF + silicone RTV-2 + joint torique | PC/ABS IP67 + évent Gore + Pogo |
 
 ---
 
