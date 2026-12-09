@@ -26,7 +26,7 @@ FLASH_HEADER_FORMAT = "<IHIQHBB"
 FLASH_HEADER_SIZE = struct.calcsize(FLASH_HEADER_FORMAT)
 assert FLASH_HEADER_SIZE == 22
 
-FLASH_FOOTER_FORMAT = "<Hh4sH"
+FLASH_FOOTER_FORMAT = "<HhIH"
 FLASH_FOOTER_SIZE = struct.calcsize(FLASH_FOOTER_FORMAT)
 assert FLASH_FOOTER_SIZE == 10
 
@@ -40,6 +40,8 @@ GYRO_FULL_SCALE_DPS = 2000.0
 FLAG_BOOT_RIGHT = 1 << 0
 FLAG_FLASH_ACTIVE = 1 << 1
 FLAG_IMU_SIMULATED = 1 << 3
+FLAG_AUTO_PAUSED = 1 << 4
+FLAG_BARO_PRESENT = 1 << 5
 
 # Base FIT epoch: 1989-12-31 00:00:00 UTC
 _FIT_EPOCH_UNIX = 631065600
@@ -69,11 +71,12 @@ class ImuStream:
     """Série temporelle IMU calibrée en unités SI (s, m/s², rad/s)."""
 
     t_s: NDArray[np.float64]
-    accel_mps2: NDArray[np.float64]      # Forme (N, 3) en m/s²
-    gyro_rads: NDArray[np.float64]       # Forme (N, 3) en rad/s
-    vib_rms_mps2: NDArray[np.float64]    # Forme (N,) en m/s² (bande 50-190 Hz)
+    accel_mps2: NDArray[np.float64]                 # Forme (N, 3) en m/s²
+    gyro_rads: NDArray[np.float64]                  # Forme (N, 3) en rad/s
+    vib_rms_mps2: NDArray[np.float64]               # Forme (N,) en m/s² (bande 50-190 Hz)
     boot_side: str = "R"
     is_simulated: bool = False
+    pressure_pa: NDArray[np.float64] | None = None  # Forme (N,) en Pa (BMP390 si présent)
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,8 @@ def encode_slp_blocks(stream: ImuStream, session_id: int = 1) -> bytes:
         mode_flags |= FLAG_BOOT_RIGHT
     if stream.is_simulated:
         mode_flags |= FLAG_IMU_SIMULATED
+    if stream.pressure_pa is not None:
+        mode_flags |= FLAG_BARO_PRESENT
 
     dt_us = int(round(1e6 / STREAM_ODR_HZ))
 
@@ -152,7 +157,10 @@ def encode_slp_blocks(stream: ImuStream, session_id: int = 1) -> bytes:
                 )
             )
 
-        body_without_crc = bytes(block) + struct.pack("<Hh4s", 3950, -200, b"\x00\x00\x00\x00")
+        press_dpa = 0
+        if stream.pressure_pa is not None:
+            press_dpa = int(max(0, round(float(stream.pressure_pa[i0]) * 10.0)))
+        body_without_crc = bytes(block) + struct.pack("<HhI", 3950, -200, press_dpa)
         crc = crc16_ccitt_false(body_without_crc)
         full_block = body_without_crc + struct.pack("<H", crc)
         assert len(full_block) == FLASH_BLOCK_SIZE
@@ -171,6 +179,8 @@ def decode_slp_bytes(raw: bytes, verify_crc: bool = True) -> ImuStream:
     acc_rows: list[tuple[int, int, int]] = []
     gyr_rows: list[tuple[int, int, int]] = []
     vib_rows: list[int] = []
+    press_rows: list[float] = []
+    has_baro = False
     boot_side = "L"
     is_simulated = False
 
@@ -183,15 +193,19 @@ def decode_slp_bytes(raw: bytes, verify_crc: bool = True) -> ImuStream:
         if magic != FLASH_MAGIC:
             raise ValueError(f"Magic invalide au bloc {b}: 0x{magic:08X}")
 
+        (_batt, _temp, press_dpa, crc_stored) = struct.unpack_from(
+            FLASH_FOOTER_FORMAT, page, FLASH_BLOCK_SIZE - FLASH_FOOTER_SIZE
+        )
         if verify_crc:
-            (_batt, _temp, _res, crc_stored) = struct.unpack_from(
-                FLASH_FOOTER_FORMAT, page, FLASH_BLOCK_SIZE - FLASH_FOOTER_SIZE
-            )
             crc_calc = crc16_ccitt_false(page[: FLASH_BLOCK_SIZE - 2])
             if crc_calc != crc_stored:
                 raise ValueError(
                     f"CRC-16 invalide au bloc {b}: attendu 0x{crc_stored:04X}, calculé 0x{crc_calc:04X}"
                 )
+
+        if press_dpa > 0:
+            has_baro = True
+        press_pa = press_dpa * 0.1
 
         boot_side = "R" if (flags & FLAG_BOOT_RIGHT) else "L"
         is_simulated = bool(flags & FLAG_IMU_SIMULATED)
@@ -204,6 +218,7 @@ def decode_slp_bytes(raw: bytes, verify_crc: bool = True) -> ImuStream:
             acc_rows.append((ax, ay, az))
             gyr_rows.append((gx, gy, gz))
             vib_rows.append(vib_mg)
+            press_rows.append(press_pa)
 
     acc_lsb = np.asarray(acc_rows, dtype=np.float64)
     gyr_lsb = np.asarray(gyr_rows, dtype=np.float64)
@@ -220,6 +235,7 @@ def decode_slp_bytes(raw: bytes, verify_crc: bool = True) -> ImuStream:
         vib_rms_mps2=vib_mps2,
         boot_side=boot_side,
         is_simulated=is_simulated,
+        pressure_pa=np.asarray(press_rows, dtype=np.float64) if has_baro else None,
     )
 
 

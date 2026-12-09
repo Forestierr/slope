@@ -42,6 +42,17 @@ constexpr uint8_t  kBigMotionMinSamples104  = 5u;     // Maintenu >= ~48 ms @ 10
 constexpr uint8_t  kWomThresholdLsb         = 8u;
 constexpr uint8_t  kWomDurationCycles       = 2u;
 
+// Baromètre BMP390 : polling 10 Hz + auto-pause télésiège (uniquement si auto_pause_en == true,
+// désactivable pour ski de rando / ski de fond afin d'enregistrer les montées)
+constexpr uint32_t kBaroPollPeriodMs        = 100u;    // 10 Hz non bloquant
+constexpr uint8_t  kBaroVzWindowSamples     = 50u;     // Fenêtre glissante 5.0 s @ 10 Hz
+constexpr float    kBaroLiftClimbMinMps     = 0.35f;   // Montée soutenue > +0.35 m/s (télésiège/télécabine)
+constexpr uint32_t kBaroLiftConfirmMs       = 6000u;   // Maintenu >= 6 s avant pause télésiège
+constexpr uint16_t kBaroLiftMaxVibMg        = 150u;    // Faible vibration neige (distingue glisse/marche)
+constexpr float    kBaroDescentResumeMps    = -0.35f;  // Reprise immédiate au début de descente
+constexpr uint16_t kBaroDescentResumeVibMg  = 300u;    // Ou reprise immédiate sur appui/carving franc
+constexpr uint16_t kBatteryLowMv            = 3550u;   // Seuil alerte LED orange batterie faible (~15 % au froid)
+
 constexpr uint8_t  kLiveBatchSamples   = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
 constexpr uint8_t  kFlashBlockSamples  = 16;     // 16 échantillons par page Flash de 256 o
 
@@ -66,7 +77,8 @@ constexpr uint8_t kFlagBootRight     = (1u << 0); // 0 = Left, 1 = Right
 constexpr uint8_t kFlagFlashActive   = (1u << 1); // Enregistrement Flash armé / actif
 constexpr uint8_t kFlagImuSaturated  = (1u << 2); // Saturation accel (+/-16g) ou gyro (+/-2000 dps)
 constexpr uint8_t kFlagImuSimulated  = (1u << 3); // 1 = Mode synthétique (pas d'IMU physique détecté)
-constexpr uint8_t kFlagAutoPaused    = (1u << 4); // 1 = Enregistrement Flash en pause auto (immobile)
+constexpr uint8_t kFlagAutoPaused    = (1u << 4); // 1 = Enregistrement Flash en pause auto (immobile ou télésiège)
+constexpr uint8_t kFlagBaroPresent   = (1u << 5); // 1 = Baromètre BMP390/BMP388 physique détecté sur I2C
 
 // Commandes de contrôle pour la caractéristique `Config` (1er octet)
 enum class ConfigOpcode : uint8_t {
@@ -75,8 +87,8 @@ enum class ConfigOpcode : uint8_t {
     EraseFlash      = 0x02,
     SetBootLeft     = 0x10,
     SetBootRight    = 0x11,
-    SetAutoPauseOff = 0x20,
-    SetAutoPauseOn  = 0x21,
+    SetAutoPauseOff = 0x20, // Désactive auto-pause arrêt + télésiège (ski de rando / ski de fond)
+    SetAutoPauseOn  = 0x21, // Active auto-pause arrêt + télésiège (ski alpin de piste, défaut)
 };
 
 // ============================================================================
@@ -122,19 +134,20 @@ struct SlopeSyncFrame {
 static_assert(sizeof(SlopeSyncFrame) == 16, "SlopeSyncFrame must be exactly 16 bytes");
 
 /**
- * État capteur exposé sur la caractéristique `Status` (16 octets).
+ * État capteur exposé sur la caractéristique `Status` (20 octets, rétrocompatible >= 16 o).
  */
 struct SlopeStatusPayload {
     uint8_t  fw_major;
     uint8_t  fw_minor;
     uint8_t  boot_side;
-    uint8_t  state_flags;      // kFlagBootRight | kFlagFlashActive | kFlagImuSimulated
+    uint8_t  state_flags;      // kFlagBootRight | kFlagFlashActive | ... | kFlagBaroPresent
     uint16_t batt_mv;
     int16_t  temp_c_x100;
     uint32_t flash_blocks_used;
     uint32_t sample_counter;
+    uint32_t pressure_dpa;     // Pression baro en 0.1 Pa (1 LSB ≈ 0.8 cm ; 0 = baromètre absent)
 };
-static_assert(sizeof(SlopeStatusPayload) == 16, "SlopeStatusPayload must be exactly 16 bytes");
+static_assert(sizeof(SlopeStatusPayload) == 20, "SlopeStatusPayload must be exactly 20 bytes");
 
 /**
  * Bloc de page Flash NOR / LittleFS (256 octets exactement = 1 page standard).
@@ -152,7 +165,7 @@ struct SlopeFlashBlock {
     SlopeSample samples[kFlashBlockSamples];  // 22..245: 16 * 14 = 224 octets
     uint16_t    batt_mv;                      // 246..247: Tension batterie (mV)
     int16_t     temp_c_x100;                  // 248..249: Température (0.01 °C)
-    uint8_t     reserved[4];                  // 250..253: Alignement futur
+    uint32_t    pressure_dpa;                 // 250..253: Pression BMP390 en 0.1 Pa (0 = absent)
     uint16_t    crc16;                        // 254..255: CRC-16/CCITT-FALSE sur [0..253]
 };
 static_assert(sizeof(SlopeFlashBlock) == 256, "SlopeFlashBlock must be exactly 256 bytes");

@@ -221,7 +221,8 @@ public:
      */
     bool push_sample(uint64_t timestamp_us, const SlopeSample& s,
                      uint8_t mode_flags, uint16_t batt_mv, int16_t temp_c_x100,
-                     SlopeFlashBlock* completed_block) {
+                     SlopeFlashBlock* completed_block,
+                     uint32_t pressure_dpa = 0u) {
         if (block_.sample_count == 0u) {
             memset(&block_, 0, sizeof(block_));
             block_.magic       = kFlashMagic;
@@ -236,8 +237,9 @@ public:
         ++block_.sample_count;
 
         if (block_.sample_count >= kFlashBlockSamples) {
-            block_.batt_mv     = batt_mv;
-            block_.temp_c_x100 = temp_c_x100;
+            block_.batt_mv      = batt_mv;
+            block_.temp_c_x100  = temp_c_x100;
+            block_.pressure_dpa = pressure_dpa;
             block_.crc16       = crc16_ccitt_false(
                 reinterpret_cast<const uint8_t*>(&block_),
                 sizeof(SlopeFlashBlock) - sizeof(uint16_t));

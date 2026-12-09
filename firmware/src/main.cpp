@@ -1,8 +1,10 @@
 #include <Arduino.h>
 #include <math.h>
 
+#include "hal_baro.h"
 #include "hal_ble.h"
 #include "hal_imu.h"
+#include "hal_led.h"
 #include "hal_power.h"
 #include "hal_storage.h"
 #include "slope_config.h"
@@ -11,6 +13,8 @@
 namespace {
 
 slope::HalImu               g_imu;
+slope::HalBaro              g_baro;
+slope::HalLed               g_led;
 slope::HalStorage           g_storage;
 slope::HalBle               g_ble;
 slope::HalPower             g_power;
@@ -23,13 +27,27 @@ uint16_t                    g_live_seq         = 0u;
 uint32_t                    g_samples_104      = 0u;
 int16_t                     g_last_temp_c      = 2000;
 uint16_t                    g_last_batt_mv     = 0u;
+uint16_t                    g_last_vib_rms_mg  = 0u;
 bool                        g_imu_saturated    = false;
 
-// Auto-pause Flash sur télésiège / immobilité (préserve la capacité Flash 2 Mo)
+// Baromètre BMP390 (10 Hz non bloquant + buffer circulaire 5 s pour vitesse verticale vz)
+uint32_t                    g_last_baro_ms     = 0u;
+uint32_t                    g_last_press_dpa   = 0u;
+float                       g_last_alt_m       = 0.0f;
+float                       g_baro_vz_mps      = 0.0f;
+float                       g_alt_hist[slope::kBaroVzWindowSamples]{};
+uint8_t                     g_alt_hist_idx     = 0u;
+uint8_t                     g_alt_hist_count   = 0u;
+
+// Auto-pause Flash sur arrêt / télésiège (désactivable pour ski de rando / ski de fond)
 bool                        g_auto_pause_en    = true;
 bool                        g_auto_paused      = false;
+bool                        g_still_paused     = false;
 bool                        g_still_tracking   = false;
 uint32_t                    g_still_since_ms   = 0u;
+bool                        g_lift_paused      = false;
+bool                        g_lift_tracking    = false;
+uint32_t                    g_lift_since_ms    = 0u;
 
 // Gestion d'énergie : Wake-on-Motion & Deep Sleep adaptatif (1 min idle / 3 min BLE ou REC)
 slope::WakeupReason         g_wakeup_reason      = slope::WakeupReason::PowerOn;
@@ -101,6 +119,16 @@ void save_persisted_config() {
     (void)g_power.save_config(cfg);
 }
 
+void reset_auto_pause_state() {
+    g_auto_paused    = false;
+    g_still_paused   = false;
+    g_still_tracking = false;
+    g_still_since_ms = 0u;
+    g_lift_paused    = false;
+    g_lift_tracking  = false;
+    g_lift_since_ms  = 0u;
+}
+
 uint8_t current_flags() {
     uint8_t flags = 0u;
     if (g_boot_side == slope::BootSide::Right) {
@@ -118,33 +146,108 @@ uint8_t current_flags() {
     if (g_auto_paused) {
         flags |= slope::kFlagAutoPaused;
     }
+    if (g_baro.is_present()) {
+        flags |= slope::kFlagBaroPresent;
+    }
     return flags;
 }
 
 void update_status_led(uint32_t now_ms) {
-#if defined(LED_BUILTIN)
-    bool on = false;
-    if (g_storage.is_recording() && !g_auto_paused) {
-        // Clignotement rapide (4 Hz) : enregistrement actif
-        on = ((now_ms / 125u) % 2u) == 0u;
+    slope::LedState state = slope::LedState::Ready;
+    if (g_last_batt_mv > 0u && g_last_batt_mv < slope::kBatteryLowMv) {
+        state = slope::LedState::LowBattery;
+    } else if (g_storage.is_recording()) {
+        state = g_auto_paused ? slope::LedState::AutoPaused : slope::LedState::Recording;
     } else if (g_ble.is_connected()) {
-        // Fixe : connecté BLE
-        on = true;
-    } else {
-        // Flash court toutes les 2 s : prêt / advertising / auto-pause
-        on = (now_ms % 2000u) < 80u;
+        state = slope::LedState::BleConnected;
     }
-    digitalWrite(LED_BUILTIN, on ? LOW : HIGH); // LED active-bas sur XIAO
-#else
-    (void)now_ms;
-#endif
+    g_led.update(state, now_ms);
+}
+
+/**
+ * Polling barométrique BMP390 non bloquant à 10 Hz + détection de remontée mécanique.
+ * Strictement désactivée si `g_auto_pause_en == false` (ski de rando / ski de fond).
+ */
+void service_barometer(uint32_t now_ms) {
+    if (!g_baro.is_present()) {
+        return;
+    }
+    if (now_ms - g_last_baro_ms < slope::kBaroPollPeriodMs) {
+        return;
+    }
+    g_last_baro_ms = now_ms;
+
+    uint32_t press_dpa = 0u;
+    float    alt_m     = 0.0f;
+    int16_t  baro_temp = g_last_temp_c;
+    if (!g_baro.read_sample(&press_dpa, &alt_m, &baro_temp)) {
+        return;
+    }
+
+    g_last_press_dpa = press_dpa;
+    g_last_alt_m     = alt_m;
+    g_last_temp_c    = baro_temp; // Température ambiante BMP390 plus fidèle que le die IMU
+
+    // Calcul de la vitesse verticale lissée vz sur fenêtre glissante de 5.0 s (50 éch. @ 10 Hz)
+    if (g_alt_hist_count < slope::kBaroVzWindowSamples) {
+        g_alt_hist[g_alt_hist_idx] = alt_m;
+        g_alt_hist_idx = static_cast<uint8_t>((g_alt_hist_idx + 1u) % slope::kBaroVzWindowSamples);
+        ++g_alt_hist_count;
+        g_baro_vz_mps = 0.0f;
+    } else {
+        const float oldest_alt_m = g_alt_hist[g_alt_hist_idx];
+        g_alt_hist[g_alt_hist_idx] = alt_m;
+        g_alt_hist_idx = static_cast<uint8_t>((g_alt_hist_idx + 1u) % slope::kBaroVzWindowSamples);
+        const float window_s = static_cast<float>(slope::kBaroVzWindowSamples) *
+                               (static_cast<float>(slope::kBaroPollPeriodMs) * 1e-3f);
+        g_baro_vz_mps = (alt_m - oldest_alt_m) / window_s;
+    }
+
+    // Détection télésiège / télécabine uniquement si auto-pause activée (ski de piste)
+    if (!g_auto_pause_en) {
+        g_lift_paused   = false;
+        g_lift_tracking = false;
+        g_auto_paused   = g_still_paused;
+        return;
+    }
+
+    const bool climbing_smoothly =
+        (g_baro_vz_mps > slope::kBaroLiftClimbMinMps) &&
+        (g_last_vib_rms_mg < slope::kBaroLiftMaxVibMg);
+
+    if (g_lift_paused) {
+        // Maintien éveillé pendant une longue télécabine / télésiège si REC est armé
+        if (g_storage.is_recording() && g_baro_vz_mps > slope::kBaroLiftClimbMinMps) {
+            g_last_big_motion_ms = now_ms;
+        }
+        // Reprise immédiate au début de descente ou sur vibration franche de glisse/carving
+        if (g_baro_vz_mps < slope::kBaroDescentResumeMps ||
+            g_last_vib_rms_mg >= slope::kBaroDescentResumeVibMg) {
+            g_lift_paused   = false;
+            g_lift_tracking = false;
+        }
+    } else if (climbing_smoothly) {
+        if (!g_lift_tracking) {
+            g_lift_tracking = true;
+            g_lift_since_ms = now_ms;
+        } else if (now_ms - g_lift_since_ms >= slope::kBaroLiftConfirmMs) {
+            g_lift_paused = true;
+            if (g_storage.is_recording()) {
+                g_storage.flush();
+            }
+        }
+    } else {
+        g_lift_tracking = false;
+    }
+
+    g_auto_paused = g_still_paused || g_lift_paused;
 }
 
 void update_motion_state(const slope::SlopeSample& decimated, uint32_t now_ms) {
+    g_last_vib_rms_mg = decimated.vib_rms;
+
     if (g_imu.is_simulated()) {
-        g_auto_paused        = false;
-        g_still_tracking     = false;
-        g_still_since_ms     = 0u;
+        reset_auto_pause_state();
         g_big_motion_streak  = 0u;
         g_last_big_motion_ms = now_ms;
         return;
@@ -162,10 +265,9 @@ void update_motion_state(const slope::SlopeSample& decimated, uint32_t now_ms) {
     const float acc_delta_g = fabsf(acc_norm_g - 1.0f);
     const float gyro_norm   = sqrtf(gx_dps * gx_dps + gy_dps * gy_dps + gz_dps * gz_dps);
 
-    // 1. Auto-pause REC (immobilité fine sur télésiège / file d'attente pendant 30 s)
+    // 1. Auto-pause REC sur immobilité fine (file d'attente / arrêt pendant 30 s)
     if (!g_auto_pause_en) {
-        g_auto_paused    = false;
-        g_still_tracking = false;
+        reset_auto_pause_state();
     } else {
         const bool is_still =
             (acc_delta_g < slope::kStillAccelTolG) && (gyro_norm < slope::kStillGyroMaxDps);
@@ -173,15 +275,18 @@ void update_motion_state(const slope::SlopeSample& decimated, uint32_t now_ms) {
             if (!g_still_tracking) {
                 g_still_tracking = true;
                 g_still_since_ms = now_ms;
-            } else if (!g_auto_paused &&
+            } else if (!g_still_paused &&
                        (now_ms - g_still_since_ms >= slope::kAutoPauseTimeoutMs)) {
-                g_auto_paused = true;
-                g_storage.flush();
+                g_still_paused = true;
+                if (g_storage.is_recording()) {
+                    g_storage.flush();
+                }
             }
         } else {
             g_still_tracking = false;
-            g_auto_paused    = false;
+            g_still_paused   = false;
         }
+        g_auto_paused = g_still_paused || g_lift_paused;
     }
 
     // 2. Détection de gros mouvement soutenu (>= ~48 ms) pour maintenir l'appareil éveillé
@@ -239,16 +344,17 @@ void enter_deep_sleep(const char* reason) {
         return;
     }
 
-    // 3. Extinction propre : fermeture Flash/QSPI DPD, arrêt BLE, LED OFF, puis Deep Sleep
+    // 3. Extinction propre : BMP390 Sleep (<2 uA), Flash DPD, arrêt BLE, LED OFF, puis Deep Sleep
+    (void)g_baro.enter_sleep();
     g_storage.enter_low_power();
     g_ble.stop();
-#if defined(LED_BUILTIN)
-    digitalWrite(LED_BUILTIN, HIGH); // LED active-bas sur XIAO -> OFF
-#endif
+    g_led.enter_sleep();
     Serial.println("[PWR] Entree en Deep Sleep (Wake-on-Motion actif)...");
     if (!g_power.enter_deep_sleep(int1_pin)) {
         Serial.println("[PWR] Echec entree deep sleep MCU -> reprise active");
+        (void)g_baro.wake_normal();
         (void)g_imu.reconfigure_active();
+        g_led.begin();
         g_last_big_motion_ms = millis();
     }
 }
@@ -314,8 +420,13 @@ void process_imu_sample_416hz(float ax_g, float ay_g, float az_g,
     // 2. Écriture page de 256 octets (.slp) si l'enregistrement Flash est actif et hors auto-pause
     if (g_storage.is_recording() && !g_auto_paused) {
         slope::SlopeFlashBlock block{};
-        if (g_block_builder.push_sample(
-                ts64_us, decimated, current_flags(), g_last_batt_mv, g_last_temp_c, &block)) {
+        if (g_block_builder.push_sample(ts64_us,
+                                        decimated,
+                                        current_flags(),
+                                        g_last_batt_mv,
+                                        g_last_temp_c,
+                                        &block,
+                                        g_last_press_dpa)) {
             g_storage.write_block(block);
         }
     }
@@ -327,15 +438,14 @@ void on_config_command(slope::ConfigOpcode opcode) {
         case slope::ConfigOpcode::StartRecording:
             ++g_session_id;
             g_block_builder.reset(g_session_id);
-            g_auto_paused    = false;
-            g_still_tracking = false;
-            g_still_since_ms = 0u;
+            reset_auto_pause_state();
             g_storage.start_recording();
             Serial.printf("[CMD] Recording STARTED (session=%u)\n",
                           static_cast<unsigned>(g_session_id));
             break;
         case slope::ConfigOpcode::StopRecording:
             g_storage.stop_recording();
+            reset_auto_pause_state();
             Serial.println("[CMD] Recording STOPPED");
             break;
         case slope::ConfigOpcode::EraseFlash:
@@ -354,16 +464,15 @@ void on_config_command(slope::ConfigOpcode opcode) {
             Serial.println("[CMD] Boot side = RIGHT (saved)");
             break;
         case slope::ConfigOpcode::SetAutoPauseOff:
-            g_auto_pause_en  = false;
-            g_auto_paused    = false;
-            g_still_tracking = false;
+            g_auto_pause_en = false;
+            reset_auto_pause_state();
             save_persisted_config();
-            Serial.println("[CMD] Auto-pause OFF (saved)");
+            Serial.println("[CMD] Auto-pause OFF — mode rando/fond (montees enregistrees, saved)");
             break;
         case slope::ConfigOpcode::SetAutoPauseOn:
             g_auto_pause_en = true;
             save_persisted_config();
-            Serial.println("[CMD] Auto-pause ON (saved)");
+            Serial.println("[CMD] Auto-pause ON — mode piste (arret + telesiege, saved)");
             break;
     }
 }
@@ -391,8 +500,13 @@ void handle_serial_cli() {
             const uint32_t timeout_ms = current_sleep_timeout_ms();
             const uint32_t idle_ms    = now_ms - g_last_big_motion_ms;
             const uint32_t rem_s      = (idle_ms < timeout_ms) ? ((timeout_ms - idle_ms) / 1000u) : 0u;
+            const char*    pause_str  = g_lift_paused  ? "PAUSED_LIFT"
+                                      : g_still_paused ? "PAUSED_STILL"
+                                      : g_auto_pause_en ? "ARMED"
+                                                        : "OFF";
             Serial.printf(
-                "[INFO] Side=%s | Wake=%s | IMU=%s (FIFO=%s INT1=%s overruns=%lu) | BLE=%s | "
+                "[INFO] Side=%s | Wake=%s | IMU=%s (FIFO=%s INT1=%s overruns=%lu) | "
+                "Baro=%s (%.2f hPa, alt=%.1f m, vz=%+.2f m/s) | BLE=%s | "
                 "Rec=%s (AutoPause=%s) | Sleep=%s (%lus/%lus) | Flash=%lu/%lu blk | "
                 "Batt=%u mV | Temp=%.2f C\n",
                 g_boot_side == slope::BootSide::Left ? "L" : "R",
@@ -401,9 +515,13 @@ void handle_serial_cli() {
                 g_imu.uses_fifo() ? "ON" : "OFF",
                 g_imu.is_int1_wired() ? "OK" : "NO",
                 static_cast<unsigned long>(g_imu.fifo_overruns()),
+                g_baro.is_present() ? "BMP390" : "NONE",
+                static_cast<float>(g_last_press_dpa) / 1000.0f,
+                g_last_alt_m,
+                g_baro_vz_mps,
                 g_ble.is_connected() ? "CONNECTED" : "ADV",
                 g_storage.is_recording() ? "ON" : "OFF",
-                g_auto_paused ? "PAUSED" : (g_auto_pause_en ? "ARMED" : "OFF"),
+                pause_str,
                 !g_can_deep_sleep ? "BLOCKED" : (g_auto_sleep_en ? "ARMED" : "OFF"),
                 static_cast<unsigned long>(rem_s),
                 static_cast<unsigned long>(timeout_ms / 1000u),
@@ -514,10 +632,7 @@ void setup() {
     g_wakeup_reason = g_power.detect_wakeup_reason();
 
     Serial.begin(115200);
-#if defined(LED_BUILTIN)
-    pinMode(LED_BUILTIN, OUTPUT);
-    digitalWrite(LED_BUILTIN, HIGH);
-#endif
+    g_led.begin();
 
     // Sur réveil Wake-on-Motion sur neige, on n'attend pas le port USB afin
     // de démarrer l'advertising BLE en < 100 ms.
@@ -534,10 +649,13 @@ void setup() {
 
     const int  int1_pin = slope::HalPower::imu_int1_pin();
     const bool imu_ok   = g_imu.begin(int1_pin);
+    const bool baro_ok  = g_baro.begin(&Wire);
     const bool flash_ok = g_storage.begin();
     g_session_id        = g_storage.last_session_id();
     g_last_batt_mv      = read_battery_mv();
-    (void)g_imu.read_temperature(&g_last_temp_c);
+    if (!baro_ok || !g_baro.read_sample(&g_last_press_dpa, &g_last_alt_m, &g_last_temp_c)) {
+        (void)g_imu.read_temperature(&g_last_temp_c);
+    }
     const bool ble_ok   = g_ble.begin(g_boot_side, on_config_command, on_dump_request);
 
     // Garde-fou strict : jamais de deep sleep sans IMU physique ET broche INT1 câblée/valide
@@ -562,11 +680,18 @@ void setup() {
                   g_imu.is_int1_wired() ? "OK" : "NOT_WIRED",
                   int1_pin,
                   imu_ok ? 1 : 0);
-    Serial.printf(" Power  : DeepSleep=%s (idle=%lus, BLE/REC=%lus, auto-pause=%lus)\n",
+    Serial.printf(" Baro   : %s (addr=0x%02X, id=0x%02X, P=%.2f hPa)\n",
+                  baro_ok ? "Physical BMP390/388 @ 25 Hz" : "NOT DETECTED (optional)",
+                  static_cast<unsigned>(g_baro.i2c_address()),
+                  static_cast<unsigned>(g_baro.chip_id()),
+                  static_cast<float>(g_last_press_dpa) / 1000.0f);
+    Serial.printf(" LED    : RGB pin=%d (Vert=pret, Bleu=BLE, Rouge=REC, Ambre=pause, Orange=batt)\n",
+                  slope::HalLed::rgb_pin());
+    Serial.printf(" Power  : DeepSleep=%s (idle=%lus, BLE/REC=%lus, auto-pause=%s)\n",
                   g_can_deep_sleep ? "ARMED (Wake-on-Motion)" : "DISABLED (no IMU/INT1)",
                   static_cast<unsigned long>(slope::kSleepTimeoutIdleMs / 1000u),
                   static_cast<unsigned long>(slope::kSleepTimeoutConnectedMs / 1000u),
-                  static_cast<unsigned long>(slope::kAutoPauseTimeoutMs / 1000u));
+                  g_auto_pause_en ? "ON (piste: arret+telesiege)" : "OFF (rando/fond)");
     Serial.printf(" Flash  : %s (%lu/%lu blocks, last_session=%u)\n",
                   flash_ok ? "OK" : "ERR",
                   static_cast<unsigned long>(g_storage.blocks_used()),
@@ -580,6 +705,7 @@ void setup() {
 
     const uint32_t boot_ms = millis();
     g_next_imu_us          = micros();
+    g_last_baro_ms         = boot_ms;
     g_last_stat_ms         = boot_ms;
     g_last_big_motion_ms   = boot_ms;
     g_prev_ble_connected   = g_ble.is_connected();
@@ -632,16 +758,19 @@ void loop() {
         }
     }
 
-    // 2. Service non bloquant du téléchargement FlashDump BLE
+    // 2. Lecture baromètre BMP390 non bloquante (10 Hz) + auto-pause télésiège (si activée)
+    service_barometer(now_ms);
+
+    // 3. Service non bloquant du téléchargement FlashDump BLE
     service_flash_dump(now_ms);
 
-    // 3. LED d'état
+    // 4. LED RGB d'état
     update_status_led(now_ms);
 
-    // 4. Mise à jour périodique de la caractéristique `Status` + temp/batterie (1 Hz)
+    // 5. Mise à jour périodique de la caractéristique `Status` + temp/batterie/pression (1 Hz)
     if (now_ms - g_last_stat_ms >= 1000u) {
         g_last_stat_ms = now_ms;
-        if (g_imu.uses_fifo()) {
+        if (!g_baro.is_present() && g_imu.uses_fifo()) {
             (void)g_imu.read_temperature(&g_last_temp_c);
         }
         g_last_batt_mv = read_battery_mv();
@@ -655,9 +784,10 @@ void loop() {
         st.temp_c_x100       = g_last_temp_c;
         st.flash_blocks_used = g_storage.blocks_used();
         st.sample_counter    = g_samples_104;
+        st.pressure_dpa      = g_last_press_dpa;
         g_ble.update_status(st);
     }
 
-    // 5. Gestion d'énergie (deep sleep adaptatif + Wake-on-Motion)
+    // 6. Gestion d'énergie (deep sleep adaptatif + Wake-on-Motion)
     service_power_management(now_ms);
 }

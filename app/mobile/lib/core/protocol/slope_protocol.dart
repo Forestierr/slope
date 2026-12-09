@@ -53,6 +53,7 @@ abstract final class SlopeProtocol {
   static const int flagImuSaturated = 1 << 2;
   static const int flagImuSimulated = 1 << 3;
   static const int flagAutoPaused = 1 << 4;
+  static const int flagBaroPresent = 1 << 5;
 }
 
 /// Boot side assignment matching `BootSide` in `slope_config.h`.
@@ -164,7 +165,7 @@ class SlopeLivePacket {
   bool get isAutoPaused => (flags & SlopeProtocol.flagAutoPaused) != 0;
 }
 
-/// Decoded `Status` characteristic payload (16 bytes).
+/// Decoded `Status` characteristic payload (16 bytes v0.3 or 20 bytes v0.4+ with BMP390).
 class SlopeStatus {
   const SlopeStatus({
     required this.fwMajor,
@@ -175,6 +176,7 @@ class SlopeStatus {
     required this.tempC,
     required this.flashBlocksUsed,
     required this.sampleCounter,
+    this.pressurePa,
   });
 
   final int fwMajor;
@@ -185,10 +187,12 @@ class SlopeStatus {
   final double tempC;
   final int flashBlocksUsed;
   final int sampleCounter;
+  final double? pressurePa;
 
   bool get isRecording => (stateFlags & SlopeProtocol.flagFlashActive) != 0;
   bool get isSimulated => (stateFlags & SlopeProtocol.flagImuSimulated) != 0;
   bool get isAutoPaused => (stateFlags & SlopeProtocol.flagAutoPaused) != 0;
+  bool get hasBaro => (stateFlags & SlopeProtocol.flagBaroPresent) != 0;
 
   String get fwVersion => 'v$fwMajor.$fwMinor';
 }
@@ -306,12 +310,19 @@ SlopeLivePacket parseLivePacket(Uint8List payload) {
   );
 }
 
-/// Parses a BLE `Status` characteristic payload (16 bytes).
+/// Parses a BLE `Status` characteristic payload (16 bytes v0.3 or 20 bytes v0.4+).
 SlopeStatus parseStatusPayload(Uint8List payload) {
   if (payload.length < SlopeProtocol.statusPayloadSize) {
     throw const FormatException('Paquet BLE Status trop court (< 16 octets).');
   }
   final bd = ByteData.sublistView(payload);
+  double? pressurePa;
+  if (payload.length >= 20) {
+    final pressDpa = bd.getUint32(16, Endian.little);
+    if (pressDpa > 0) {
+      pressurePa = pressDpa * 0.1;
+    }
+  }
   return SlopeStatus(
     fwMajor: bd.getUint8(0),
     fwMinor: bd.getUint8(1),
@@ -321,6 +332,7 @@ SlopeStatus parseStatusPayload(Uint8List payload) {
     tempC: bd.getInt16(6, Endian.little) / 100.0,
     flashBlocksUsed: bd.getUint32(8, Endian.little),
     sampleCounter: bd.getUint32(12, Endian.little),
+    pressurePa: pressurePa,
   );
 }
 

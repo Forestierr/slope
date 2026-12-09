@@ -46,17 +46,19 @@ pio device monitor -d firmware
 pio run -d firmware -e xiao_ble_sense
 ```
 
-### Gestion d'énergie (Wake-on-Motion & Deep Sleep)
+### Gestion d'énergie (Wake-on-Motion, Baromètre BMP390 & Deep Sleep)
 - **Sécurité anti-blocage** : au démarrage, le firmware vérifie la présence d'un IMU physique **et** sonde électriquement la broche `INT1`. En l'absence de capteur physique ou si `INT1` n'est pas câblée, le deep sleep est **strictement désactivé**.
-- **Réveil sur gros mouvement uniquement** : avant de dormir, le LSM6DS3 / LSM6DS3TR-C passe en mode Low-Power ($26\text{ Hz}$, $\pm 4\,g$, gyro et FIFO coupés) avec un seuil de $0{,}50\,g$ maintenu $\approx 77\text{ ms}$ ($2$ cycles) pour ignorer les micro-chocs.
-- **Timeouts adaptatifs** :
-  - **1 min** sans gros mouvement si **non connecté BLE** et hors enregistrement ;
-  - **3 min** sans gros mouvement si **connecté BLE** ou en **enregistrement** (fermeture/flush propre avant veille) ;
-  - **30 s** d'immobilité fine $\rightarrow$ **auto-pause** d'écriture Flash sur télésiège (reprise automatique au mouvement).
+- **Réveil sur gros mouvement uniquement** : avant de dormir, le `BMP390` passe en mode *Sleep* ($< 2\,\mu\text{A}$) et le `LSM6DS3` / `LSM6DS3TR-C` passe en mode Low-Power ($26\text{ Hz}$, $\pm 4\,g$, gyro et FIFO coupés) avec un seuil de $0{,}50\,g$ maintenu $\approx 77\text{ ms}$ ($2$ cycles) pour ignorer les micro-chocs.
+- **Auto-pause intelligente débrayable (`[a]` / BLE `Config 0x20`/`0x21`)** :
+  - **Activée (défaut — ski de piste)** : pause automatique de l'écriture Flash après **$30\text{ s}$ d'immobilité** *ou* après **$6\text{ s}$ de montée fluide en télésiège/télécabine** ($v_z > +0{,}35\text{ m/s}$ mesurée par le `BMP390`, faible vibration neige) ; reprise instantanée dès la descente ($v_z < -0{,}35\text{ m/s}$) ou vibration de glisse.
+  - **Désactivée (`SetAutoPauseOff` — ski de rando / ski de fond)** : coupe à la fois la pause immobilité **et** la pause télésiège afin d'enregistrer intégralement les montées et plats.
+- **Timeouts Deep Sleep adaptatifs** : **1 min** sans gros mouvement si non connecté BLE hors REC · **3 min** si connecté BLE ou en REC (maintenu éveillé durant une montée télécabine/télésiège en mode REC).
 - **Persistance L/R et auto-pause** : sauvegardées en NVS (`Preferences`) sur ESP32-C3 et sur `InternalFS` (Flash interne indépendante de la QSPI `.slp`) sur nRF52840.
 
-### Codes LED d'état (`LED_BUILTIN`)
-- **Clignotement rapide ($4\text{ Hz}$)** : enregistrement Flash actif en cours de descente.
-- **Allumée fixe** : connecté BLE (hors enregistrement actif).
-- **Flash court toutes les $2\text{ s}$** : prêt / advertising BLE / auto-pause (télésiège ou arrêt).
+### Codes LED RGB d'état (`hal_led.h` — WS2812B sur `D2`/`GPIO4` ESP32-C3 · RGB interne nRF52840)
+- **Rouge clignotant ($4\text{ Hz}$)** : enregistrement Flash actif en cours de descente.
+- **Ambre / Jaune (flash lent / $2\text{ s}$)** : auto-pause active (arrêt ou télésiège).
+- **Bleu doux fixe** : connecté BLE (hors enregistrement actif).
+- **Vert (flash court / $2\text{ s}$)** : prêt / advertising BLE.
+- **Orange (double-flash prioritaire / $2\text{ s}$)** : batterie faible ($< 3{,}55\text{ V}$).
 - **Éteinte** : veille profonde (*Deep Sleep* / *System OFF*).

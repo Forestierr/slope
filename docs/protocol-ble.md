@@ -62,13 +62,17 @@ Pour minimiser l'overhead radio et la consommation BLE, les notifications `LiveD
 | `2` | `t0_us` | `uint32` | 4 o | Timestamp local MCU ($\mu\text{s}$) du 1ᵉʳ échantillon du lot |
 | `6` | `dt_us` | `uint16` | 2 o | Pas temporel nominal entre échantillons ($\approx 9615\,\mu\text{s}$) |
 | `8` | `count` | `uint8` | 1 o | Nombre d'échantillons valides dans le paquet ($1\text{ à }15$, défaut $10$) |
-| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : Flash actif, Bit 2 : saturation IMU, Bit 3 : IMU simulé, Bit 4 : auto-pause |
+| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : Flash actif, Bit 2 : saturation IMU, Bit 3 : IMU simulé, Bit 4 : auto-pause (arrêt ou télésiège), Bit 5 : baromètre BMP390 présent |
 | `10` | `samples` | `SlopeSample[K]` | $14 \times K$ | Tableau des échantillons décimés |
 
 **Commandes `Config` (1er octet écrit sur `534C0002-...`) :**
 - `0x00` : Stop Flash · `0x01` : Start Flash · `0x02` : Erase Flash
 - `0x10` : Set Boot Left (`SLOPE-L`) · `0x11` : Set Boot Right (`SLOPE-R`)
-- `0x20` : Auto-pause OFF · `0x21` : Auto-pause ON (défaut)
+- `0x20` : Auto-pause OFF *(ski de rando / ski de fond : enregistre aussi les montées)* · `0x21` : Auto-pause ON *(ski alpin de piste : arrêt 30 s + télésiège baro, défaut)*
+
+**Payload `Status` (`534C0006-...`, $20\text{ octets}$, rétrocompatible $\ge 16\text{ o}$)** :
+- `0..15` : `fw_major (u8)`, `fw_minor (u8)`, `boot_side (u8)`, `state_flags (u8)`, `batt_mv (u16)`, `temp_c_x100 (i16)`, `flash_blocks_used (u32)`, `sample_counter (u32)`
+- `16..19` : `pressure_dpa (u32)` — pression BMP390 en $0,1\text{ Pa}$ ($1\text{ LSB} \approx 0,8\text{ cm}$ ; `0` = baromètre absent)
 
 ### 3.3 Protocole de synchronisation d'horloge (`Sync` — $16\text{ octets}$)
 
@@ -106,12 +110,12 @@ La mémoire Flash est découpée en pages/blocs de **$256\text{ octets}$** align
 | `6` | `block_idx` | `uint32` | 4 o | Index séquentiel du bloc dans la session |
 | `10` | `t0_us` | `uint64` | 8 o | Timestamp local ($\mu\text{s}$) du 1ᵉʳ échantillon du bloc |
 | `18` | `dt_us` | `uint16` | 2 o | Période d'échantillonnage ($\approx 9615\,\mu\text{s}$ à $104\text{ Hz}$, ou $2404\,\mu\text{s}$ en mode brut $416\text{ Hz}$ P1) |
-| `20` | `mode_flags` | `uint8` | 1 o | Mode (`0x01` = $104\text{ Hz}$ + RMS, `0x02` = $416\text{ Hz}$ brut debug P1), côté L/R |
+| `20` | `mode_flags` | `uint8` | 1 o | Mode (`0x01` = $104\text{ Hz}$ + RMS, `0x02` = $416\text{ Hz}$ brut debug P1), côté L/R, baro |
 | `21` | `sample_count` | `uint8` | 1 o | Nombre d'échantillons (`max 16` de $14\text{ o}$ = $224\text{ o}$) |
 | `22` | `samples` | `SlopeSample[16]` | 224 o | Données utiles |
 | `246` | `batt_mv` | `uint16` | 2 o | Tension batterie en mV |
-| `248` | `temp_c_x100` | `int16` | 2 o | Température die/IMU en centièmes de $^\circ\text{C}$ |
-| `250` | `reserved` | `uint8[4]` | 4 o | Réservé (alignement) |
+| `248` | `temp_c_x100` | `int16` | 2 o | Température ambiante BMP390 (ou die IMU) en centièmes de $^\circ\text{C}$ |
+| `250` | `pressure_dpa` | `uint32` | 4 o | Pression atmosphérique BMP390 en $0,1\text{ Pa}$ ($0$ = absent, rétrocompatible v0.3) |
 | `254` | `crc16` | `uint16` | 2 o | CRC-16/CCITT-FALSE sur les octets `0..253` |
 
 **Capacité sur XIAO nRF52840 Sense ($2\text{ Mo}$ = $8192\text{ pages}$ de $256\text{ o}$)** :
