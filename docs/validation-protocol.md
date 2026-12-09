@@ -36,8 +36,8 @@ Pour synchroniser au milliseconde près l'IMU, la trace GPS et la caméra (GoPro
 
 | ID Scénario | Technique demandée | Piste cible | Objectif algorithmique |
 | :--- | :--- | :--- | :--- |
-| **RUN-01 (Fixation)** | 2 capteurs sur la **même chaussure** : un sur collier rigide, un sur sangle Velcro | Bleue / Rouge damée | Quantifier l'atténuation/parasitage de la bande $50\text{–}200\text{ Hz}$ par le Velcro |
-| **RUN-02 (Dérapage)** | Virages larges volontairement dérapés (*skidded turns*) | Bleue / Rouge damée | Établir la distribution haute de $E_{\text{vib}}$ ($50\text{–}200\text{ Hz}$) |
+| **RUN-01 (Fixation)** | 2 capteurs sur la **même chaussure** : un sur collier rigide, un sur sangle Velcro | Bleue / Rouge damée | Quantifier l'atténuation/parasitage de la bande $50\text{–}190\text{ Hz}$ par le Velcro |
+| **RUN-02 (Dérapage)** | Virages larges volontairement dérapés (*skidded turns*) | Bleue / Rouge damée | Établir la distribution haute de $E_{\text{vib}}$ ($50\text{–}190\text{ Hz}$) |
 | **RUN-03 (Carving pur)** | Grands virages coupés sur la carre (traces fines dans la neige, zéro dérapage) | Bleue / Rouge large | Valider la faible vibration transversale malgré $\|\vec{a}\| > 1,5\,g$ et vérifier $\theta_{\text{carre}}$ |
 | **RUN-04 (Mixte alterné)** | 4 virages coupés $\to$ 4 virages dérapés $\to$ 4 virages coupés | Rouge damée | Tester le pouvoir discriminant de l'Indice de Carving $I_{\text{carve}}$ au sein d'un même run |
 | **RUN-05 (Effet pente)** | Traversée oblique à ski plat, puis trace directe, puis godille | Rouge soutenue ($> 20^\circ$) | Vérifier que $\theta_{\text{carre}} \approx 0^\circ$ en traversée à plat sur la pente (test du piège géométrique) |

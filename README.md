@@ -61,8 +61,9 @@ slope/
 │   │   ├── calibration/            # Auto-calibration PCA, synchro NTP, chocs & recalage IMU<->Montre
 │   │   ├── filters/                # Biquads 416->104 Hz & filtre Mahony 6-DoF adaptatif centripète
 │   │   ├── geometry/               # Normales piste 3D (GPS) & angle de carre exact θ_carre
-│   │   ├── metrics/                # Virages & Score Slope, sauts/figures (jumps), chutes (falls), coach
-│   │   └── simulator.py            # Jumeau numérique 3D d'un skieur sur piste inclinée
+│   │   ├── metrics/                # Virages & Score Slope, sauts/figures (jumps), chutes (falls), dual, coach
+│   │   ├── disciplines/            # Analyses séparées par sport (piste, freeride, freestyle, rando, nordic)
+│   │   └── simulator.py            # Jumeau numérique 3D d'un skieur sur piste inclinée (+ défauts simulés)
 │   ├── scripts/                    # demo_simulation, analyze_watch, plot_run, ble_monitor, dump_flash
 │   └── tests/                      # Suite de tests déterministes (unittest / pytest)
 ├── app/                            # Applications mobiles — Design System COROS
