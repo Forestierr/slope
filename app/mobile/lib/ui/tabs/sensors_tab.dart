@@ -2,14 +2,16 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/services/ble_ota_service.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/ski_trail_map.dart';
 
-/// Tab 1: Dual-sensor BLE connection (`SLOPE-R` / `SLOPE-L`), recording controls,
-/// FlashDump, BLE-only OTA firmware update, live 50-190 Hz telemetry, and BLE log.
+/// Tab 2: Live session cockpit (sport selector, session settings, real-time map
+/// during recording, dual-sensor BLE `SLOPE-R`/`SLOPE-L`, BLE OTA, and telemetry).
 class SensorsTab extends StatelessWidget {
   const SensorsTab({required this.controller, super.key});
 
@@ -26,18 +28,35 @@ class SensorsTab extends StatelessWidget {
     final isOta = controller.isOtaUpdating;
     final otaProgress = controller.otaProgress;
     final totalBlocks = controller.totalFlashBlocks;
+    final discipline = controller.selectedDiscipline;
+    final settings = controller.settings;
 
-    final (recLabel, recTone) = !anyConnected && !controller.isPhoneRecording
-        ? ('Hors ligne', PillTone.muted)
-        : isOta
-            ? ('↑ OTA BLE...', PillTone.amber)
-            : isDumping
-                ? ('↓ Transfert...', PillTone.amber)
-                : anyRec && allAutoPaused
-                    ? ('⏸ Auto-pause', PillTone.amber)
-                    : anyRec
-                        ? ('● REC actif', PillTone.red)
-                        : ('À l\'arrêt', PillTone.green);
+    final (recLabel, recTone) = isOta
+        ? ('↑ OTA BLE', PillTone.amber)
+        : isDumping
+            ? ('↓ Transfert', PillTone.amber)
+            : anyRec && allAutoPaused
+                ? ('⏸ Auto-pause', PillTone.amber)
+                : anyRec
+                    ? ('● En cours', PillTone.red)
+                    : !anyConnected && !controller.recordPhoneGps
+                        ? ('Hors ligne', PillTone.muted)
+                        : ('Prêt', PillTone.muted);
+
+    final activeGear = controller.userProfile.gear
+        .where((g) => g.id == controller.userProfile.defaultGearId)
+        .firstOrNull;
+    final summaryParts = <String>[
+      if (settings.recordPhoneGps) 'GPS',
+      if (settings.useIphoneBarometer) 'Baro',
+      if (settings.audioCoachMode != AudioCoachMode.off)
+        'Audio ${settings.audioCoachMode == AudioCoachMode.realtime ? 'live' : 'fin piste'}',
+      if (settings.autoPauseSensors) 'Auto-pause',
+      if (activeGear != null) activeGear.name,
+    ];
+    final summaryLine = summaryParts.isEmpty
+        ? 'Aucun capteur téléphone actif'
+        : summaryParts.join(' · ');
 
     final vibMg = controller.liveVibMg;
     final (styleLabel, styleTone) = vibMg == null
@@ -51,7 +70,171 @@ class SensorsTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
       children: [
-        // 1. BLE Sensors Card
+        // 0. Real-time Map & Telemetry HUD (shown automatically while recording)
+        if (anyRec) ...[
+          LiveSessionMapCard(
+            disciplineLabel: discipline.label,
+            elapsed: controller.sessionElapsed,
+            fixes: controller.liveGpsFixes,
+            gpsEnabled: controller.recordPhoneGps,
+            speedKmh: controller.liveSpeedKmh,
+            altitudeM: controller.liveAltitudeM,
+            verticalDropM: controller.liveVerticalDropM,
+            distanceKm: controller.liveDistanceKm,
+            vibMg: controller.liveVibMg,
+            loadG: controller.liveLoadG,
+            isAutoPaused: allAutoPaused,
+            useOpenSkiMap: settings.useOpenSkiMap,
+          ),
+          const SizedBox(height: 12),
+        ],
+
+        // 1. Clean Session Control & Sport Selector Card
+        CorosCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Text('Session', style: CorosText.cardTitle),
+                  const SizedBox(width: 8),
+                  CorosPill(label: recLabel, tone: recTone),
+                  const Spacer(),
+                  if (controller.lastSyncRttMs != null) ...[
+                    Text(
+                      '${controller.lastSyncRttMs!.toStringAsFixed(0)} ms',
+                      style: CorosText.subLabel,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  InkWell(
+                    onTap:
+                        isOta ? null : () => _showSessionSettingsSheet(context),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: CorosColors.buttonBg,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.tune,
+                            size: 14,
+                            color: CorosColors.muted,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'Réglages',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: CorosColors.text,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  for (var i = 0; i < SkiDiscipline.values.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Expanded(
+                      child: _SportChip(
+                        discipline: SkiDiscipline.values[i],
+                        selected: discipline == SkiDiscipline.values[i],
+                        enabled: !anyRec && !isOta,
+                        onTap: () => controller
+                            .setSelectedDiscipline(SkiDiscipline.values[i]),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                summaryLine,
+                style: CorosText.subLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (anyRec && controller.lastAudioCue != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '🔊 ${controller.lastAudioCue!}',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: CorosColors.sky,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+              const SizedBox(height: 12),
+              _ActionButton(
+                label: anyRec
+                    ? '■ Arrêter la session'
+                    : '● Démarrer · ${discipline.label}',
+                bgColor:
+                    anyRec ? CorosColors.corosRed : const Color(0xFF1A3F2B),
+                fgColor: anyRec ? Colors.white : CorosColors.neonGreen,
+                onPressed: anyRec
+                    ? (isDumping || isOta
+                        ? null
+                        : controller.stopRecordingSession)
+                    : ((!anyConnected && !controller.recordPhoneGps) ||
+                            isDumping ||
+                            isOta
+                        ? null
+                        : controller.startRecordingSession),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _ActionButton(
+                      label: controller.dumpProgressLabel ??
+                          (totalBlocks > 0
+                              ? '↓ Importer Flash ($totalBlocks blocs)'
+                              : '↓ Importer Flash (.slp)'),
+                      onPressed: !anyConnected || isDumping || isOta || anyRec
+                          ? null
+                          : controller.runFlashDumpBle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionButton(
+                    label: 'Effacer',
+                    fgColor: CorosColors.muted,
+                    onPressed: !anyConnected || anyRec || isDumping || isOta
+                        ? null
+                        : () => _confirmErase(context),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (otaProgress != null) ...[
+          const SizedBox(height: 12),
+          _OtaProgressCard(
+            progress: otaProgress,
+            onAbort: controller.abortFirmwareOta,
+            onDismiss: controller.clearOtaStatus,
+          ),
+        ],
+        const SizedBox(height: 12),
+
+        // 2. BLE Sensors Card
         CorosCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -143,176 +326,6 @@ class SensorsTab extends StatelessWidget {
                         !controller.isDownloadingFirmware
                     ? () => _showOtaSheet(context, BootSide.left)
                     : null,
-              ),
-            ],
-          ),
-        ),
-        if (otaProgress != null) ...[
-          const SizedBox(height: 12),
-          _OtaProgressCard(
-            progress: otaProgress,
-            onAbort: controller.abortFirmwareOta,
-            onDismiss: controller.clearOtaStatus,
-          ),
-        ],
-        const SizedBox(height: 12),
-
-        // 2. Recording & FlashDump Card
-        CorosCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Flexible(
-                    child: Row(
-                      children: [
-                        const Flexible(
-                          child: Text(
-                            'Enregistrement & Flash',
-                            style: CorosText.cardTitle,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        CorosPill(label: recLabel, tone: recTone),
-                      ],
-                    ),
-                  ),
-                  Text(
-                    controller.lastSyncRttMs != null
-                        ? 'RTT: ${controller.lastSyncRttMs!.toStringAsFixed(1)} ms'
-                        : 'RTT: -- ms',
-                    style: CorosText.subLabel,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      controller.isPhoneRecording && controller.recordPhoneGps
-                          ? 'GPS téléphone actif (${controller.recordedGpsPoints} pts)'
-                          : 'Enregistrer la trace GPS téléphone',
-                      style: CorosText.subLabel,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Switch.adaptive(
-                    value: controller.recordPhoneGps,
-                    activeTrackColor: CorosColors.corosRed,
-                    onChanged: anyRec ? null : controller.setRecordPhoneGps,
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      controller.settings.autoPauseSensors
-                          ? 'Auto-pause Piste (arrêt + télésiège BMP390)'
-                          : 'Mode Rando / Fond (montées enregistrées)',
-                      style: CorosText.subLabel,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Switch.adaptive(
-                    value: controller.settings.autoPauseSensors,
-                    activeTrackColor: CorosColors.neonGreen,
-                    onChanged: isOta ? null : controller.setAutoPauseOnSensors,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  CorosPill(
-                    label: controller.isBarometerActive &&
-                            controller.liveBaroPressureHpa != null
-                        ? 'Baro ${controller.liveBaroPressureHpa!.round()} hPa'
-                            ' (${controller.liveBaroAltDeltaM?.toStringAsFixed(1) ?? '0.0'} m)'
-                        : controller.settings.useIphoneBarometer
-                            ? 'Baro iPhone ON'
-                            : 'Baro OFF',
-                    tone: controller.settings.useIphoneBarometer
-                        ? PillTone.green
-                        : PillTone.muted,
-                  ),
-                  CorosPill(
-                    label: 'Audio: ${controller.settings.audioCoachMode.label}',
-                    tone: controller.settings.audioCoachMode.id == 'off'
-                        ? PillTone.muted
-                        : PillTone.amber,
-                  ),
-                  if (controller.settings.autoPauseSensors)
-                    const CorosPill(label: 'Auto-pause', tone: PillTone.green),
-                  if (controller.lastAudioCue != null)
-                    CorosPill(
-                      label: '🔊 ${controller.lastAudioCue!}',
-                      tone: PillTone.green,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: _ActionButton(
-                      label: anyRec
-                          ? (allAutoPaused ? '⏸ Auto-pause' : '● En cours...')
-                          : '● Start Rec',
-                      bgColor: anyRec
-                          ? CorosColors.pillRedBg
-                          : const Color(0xFF1A3F2B),
-                      fgColor: anyRec
-                          ? CorosColors.pillRedText
-                          : CorosColors.neonGreen,
-                      onPressed:
-                          (!anyConnected && !controller.recordPhoneGps) ||
-                                  anyRec ||
-                                  isDumping ||
-                                  isOta
-                              ? null
-                              : controller.startRecordingSession,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _ActionButton(
-                      label: '■ Stop',
-                      bgColor:
-                          anyRec ? CorosColors.corosRed : CorosColors.buttonBg,
-                      onPressed: !anyRec || isDumping || isOta
-                          ? null
-                          : controller.stopRecordingSession,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _ActionButton(
-                      label: 'Effacer',
-                      onPressed: !anyConnected || anyRec || isDumping || isOta
-                          ? null
-                          : () => _confirmErase(context),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              _ActionButton(
-                label: controller.dumpProgressLabel ??
-                    (totalBlocks > 0
-                        ? '↓ Télécharger & Analyser Flash ($totalBlocks blocs)'
-                        : '↓ Télécharger & Analyser Flash (.slp)'),
-                bgColor: const Color(0xFF143044),
-                fgColor: CorosColors.sky,
-                onPressed: !anyConnected || isDumping || isOta
-                    ? null
-                    : controller.runFlashDumpBle,
               ),
             ],
           ),
@@ -480,6 +493,258 @@ class SensorsTab extends StatelessWidget {
     );
   }
 
+  Future<void> _showSessionSettingsSheet(BuildContext context) async {
+    await showCorosBottomSheet<void>(
+      context: context,
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+      builder: (sheetCtx) => ListenableBuilder(
+        listenable: controller,
+        builder: (ctx, _) {
+          final s = controller.settings;
+          final profile = controller.userProfile;
+          final anyRec = controller.anyRecording;
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.tune, size: 19, color: CorosColors.sky),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Réglages de la session',
+                          style: CorosText.cardTitle,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                        child: const Text('OK'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  // 1. Sport / Discipline
+                  const Text('Type de session', style: CorosText.subLabel),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      for (var i = 0; i < SkiDiscipline.values.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 6),
+                        Expanded(
+                          child: _SportChip(
+                            discipline: SkiDiscipline.values[i],
+                            selected:
+                                s.defaultDiscipline == SkiDiscipline.values[i],
+                            enabled: !anyRec,
+                            onTap: () => controller
+                                .setSelectedDiscipline(SkiDiscipline.values[i]),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  // 2. Equipment selector
+                  if (profile.gear.isNotEmpty) ...[
+                    const Text('Équipement utilisé', style: CorosText.subLabel),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final g in profile.gear)
+                          ChoiceChip(
+                            label: Text(g.name),
+                            selected: profile.defaultGearId == g.id,
+                            selectedColor: const Color(0xFF1A3248),
+                            backgroundColor: CorosColors.card,
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              color: profile.defaultGearId == g.id
+                                  ? CorosColors.sky
+                                  : CorosColors.muted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            side: BorderSide(
+                              color: profile.defaultGearId == g.id
+                                  ? CorosColors.sky.withValues(alpha: 0.6)
+                                  : CorosColors.grid,
+                            ),
+                            onSelected: anyRec
+                                ? null
+                                : (_) => controller.updateUserProfile(
+                                      profile.copyWith(defaultGearId: g.id),
+                                    ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+
+                  // 3. Audio coaching
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Son & Coaching vocal',
+                          style: CorosText.subLabel,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: s.audioCoachMode == AudioCoachMode.off
+                            ? null
+                            : controller.testAudioCoachCue,
+                        icon: const Icon(Icons.volume_up_outlined, size: 15),
+                        label: const Text('Tester'),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final mode in AudioCoachMode.values)
+                        ChoiceChip(
+                          label: Text(mode.label),
+                          selected: s.audioCoachMode == mode,
+                          selectedColor: const Color(0xFF1A3248),
+                          backgroundColor: CorosColors.card,
+                          labelStyle: TextStyle(
+                            fontSize: 12,
+                            color: s.audioCoachMode == mode
+                                ? CorosColors.sky
+                                : CorosColors.muted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          side: BorderSide(
+                            color: s.audioCoachMode == mode
+                                ? CorosColors.sky.withValues(alpha: 0.6)
+                                : CorosColors.grid,
+                          ),
+                          onSelected: (_) => controller.updateSettings(
+                            s.copyWith(audioCoachMode: mode),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (s.audioCoachMode != AudioCoachMode.off) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final focus in AudioCoachFocus.values)
+                          ChoiceChip(
+                            label: Text(focus.label),
+                            selected: s.audioCoachFocus == focus,
+                            selectedColor: const Color(0xFF1A3248),
+                            backgroundColor: CorosColors.card,
+                            labelStyle: TextStyle(
+                              fontSize: 11.5,
+                              color: s.audioCoachFocus == focus
+                                  ? CorosColors.sky
+                                  : CorosColors.muted,
+                            ),
+                            side: BorderSide(
+                              color: s.audioCoachFocus == focus
+                                  ? CorosColors.sky.withValues(alpha: 0.6)
+                                  : CorosColors.grid,
+                            ),
+                            onSelected: (_) => controller.updateSettings(
+                              s.copyWith(audioCoachFocus: focus),
+                            ),
+                          ),
+                      ],
+                    ),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      activeTrackColor: CorosColors.sky,
+                      title: const Text(
+                        'Baisser la musique pendant les annonces',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                      value: s.audioDuckMusic,
+                      onChanged: (v) => controller.updateSettings(
+                        s.copyWith(audioDuckMusic: v),
+                      ),
+                    ),
+                  ],
+                  const Divider(height: 18, color: CorosColors.grid),
+
+                  // 4. Phone & Sensor Recording Toggles
+                  const Text('Capteurs & Carte', style: CorosText.subLabel),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeTrackColor: CorosColors.sky,
+                    title: const Text(
+                      'GPS téléphone (carte temps réel & trace)',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                    value: s.recordPhoneGps,
+                    onChanged: anyRec ? null : controller.setRecordPhoneGps,
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeTrackColor: CorosColors.sky,
+                    title: const Text(
+                      'Baromètre iPhone (altitude ±0,1 m)',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                    value: s.useIphoneBarometer,
+                    onChanged: anyRec
+                        ? null
+                        : (v) => controller.updateSettings(
+                              s.copyWith(useIphoneBarometer: v),
+                            ),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeTrackColor: CorosColors.sky,
+                    title: const Text(
+                      'Auto-pause capteur (arrêt + télésiège)',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                    subtitle: Text(
+                      s.autoPauseSensors
+                          ? 'Activée (idéal ski de piste)'
+                          : 'Désactivée (enregistre aussi les montées)',
+                      style: CorosText.subLabel,
+                    ),
+                    value: s.autoPauseSensors,
+                    onChanged: controller.setAutoPauseOnSensors,
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    activeTrackColor: CorosColors.sky,
+                    title: const Text(
+                      'Calque pistes & remontées OpenSnowMap',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                    value: s.useOpenSkiMap,
+                    onChanged: (v) => controller.updateSettings(
+                      s.copyWith(useOpenSkiMap: v),
+                    ),
+                  ),
+                ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _confirmErase(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -515,13 +780,9 @@ class SensorsTab extends StatelessWidget {
       controller.checkLatestFirmwareRelease().ignore();
     }
 
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
       builder: (sheetCtx) => ListenableBuilder(
         listenable: controller,
         builder: (ctx, _) {
@@ -533,13 +794,10 @@ class SensorsTab extends StatelessWidget {
           final err = controller.firmwareReleaseError;
           final hasNewer = rel != null && rel.isNewerThan(st);
 
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
                   Row(
                     children: [
                       const Icon(
@@ -701,8 +959,6 @@ class SensorsTab extends StatelessWidget {
                     style: CorosText.subLabel,
                   ),
                 ],
-              ),
-            ),
           );
         },
       ),
@@ -819,7 +1075,10 @@ class _SensorRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       side.bleName,
@@ -828,7 +1087,6 @@ class _SensorRow extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(width: 8),
                     CorosPill(label: pillText, tone: pillTone),
                   ],
                 ),
@@ -1062,4 +1320,71 @@ class _ActionButton extends StatelessWidget {
         ),
         child: Text(label, textAlign: TextAlign.center, maxLines: 2),
       );
+}
+
+class _SportChip extends StatelessWidget {
+  const _SportChip({
+    required this.discipline,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final SkiDiscipline discipline;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  IconData get _icon => switch (discipline) {
+        SkiDiscipline.alpine => Icons.downhill_skiing,
+        SkiDiscipline.freeride => Icons.terrain,
+        SkiDiscipline.touring => Icons.hiking,
+        SkiDiscipline.crossCountry => Icons.nordic_walking,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = selected ? const Color(0xFF172C40) : CorosColors.bg;
+    final border =
+        selected ? CorosColors.sky.withValues(alpha: 0.7) : CorosColors.grid;
+    final fg = selected
+        ? CorosColors.text
+        : enabled
+            ? CorosColors.muted
+            : CorosColors.muted.withValues(alpha: 0.45);
+
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: border),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _icon,
+              size: 16,
+              color: selected ? CorosColors.sky : fg,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              discipline.shortLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

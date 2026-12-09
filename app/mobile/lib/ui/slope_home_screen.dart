@@ -115,83 +115,75 @@ class _SlopeHomeScreenState extends State<SlopeHomeScreen>
 
   Future<void> _showSmartMergeSheet(PendingMergeSuggestion sug) async {
     var handled = false;
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.auto_fix_high, size: 19, color: CorosColors.sky),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Fusion intelligente détectée',
-                      style: CorosText.cardTitle,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Le fichier « ${sug.importedFileName} » correspond à la sortie '
-                '« ${sug.candidateSession.title} » enregistrée aujourd\'hui.\n\n'
-                'Veux-tu les fusionner pour obtenir l\'angle de carre 3D exact '
-                'et la carte GPS sur la même fiche ?',
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: CorosColors.muted,
-                  height: 1.4,
+              Icon(Icons.auto_fix_high, size: 19, color: CorosColors.sky),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Fusion intelligente détectée',
+                  style: CorosText.cardTitle,
                 ),
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton.icon(
-                onPressed: () {
-                  handled = true;
-                  Navigator.of(ctx).pop();
-                  unawaited(widget.controller.confirmMergeSuggestion());
-                },
-                icon: const Icon(Icons.hub, size: 17),
-                label: const Text('Fusionner dans cette sortie'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1A3F2B),
-                  foregroundColor: CorosColors.neonGreen,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              ElevatedButton(
-                onPressed: () {
-                  handled = true;
-                  Navigator.of(ctx).pop();
-                  unawaited(widget.controller.declineMergeAndOpenStandalone());
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: CorosColors.buttonBg,
-                  foregroundColor: CorosColors.text,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                child: const Text('Créer une sortie séparée'),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 8),
+          Text(
+            'Le fichier « ${sug.importedFileName} » correspond à la sortie '
+            '« ${sug.candidateSession.title} » enregistrée aujourd\'hui.\n\n'
+            'Veux-tu les fusionner pour obtenir l\'angle de carre 3D exact '
+            'et la carte GPS sur la même fiche ?',
+            style: const TextStyle(
+              fontSize: 13,
+              color: CorosColors.muted,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 16),
+          ElevatedButton.icon(
+            onPressed: () {
+              handled = true;
+              Navigator.of(ctx).pop();
+              unawaited(widget.controller.confirmMergeSuggestion());
+            },
+            icon: const Icon(Icons.hub, size: 17),
+            label: const Text('Fusionner dans cette sortie'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF1A3F2B),
+              foregroundColor: CorosColors.neonGreen,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          ElevatedButton(
+            onPressed: () {
+              handled = true;
+              Navigator.of(ctx).pop();
+              unawaited(widget.controller.declineMergeAndOpenStandalone());
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: CorosColors.buttonBg,
+              foregroundColor: CorosColors.text,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: const Text('Créer une sortie séparée'),
+          ),
+        ],
       ),
     );
     _mergeSheetOpen = false;

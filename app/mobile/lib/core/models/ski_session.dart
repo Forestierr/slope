@@ -4,15 +4,21 @@ library;
 
 /// Supported snow sports disciplines (aligned with `docs/roadmap.md` § 9).
 enum SkiDiscipline {
-  alpine('alpine', 'Ski Alpin'),
-  freeride('freeride', 'Freeride'),
-  touring('touring', 'Ski de rando'),
-  crossCountry('cross_country', 'Ski de fond');
+  alpine('alpine', 'Ski Alpin', 'Alpin'),
+  freeride('freeride', 'Freeride', 'Freeride'),
+  touring('touring', 'Ski de rando', 'Rando'),
+  crossCountry('cross_country', 'Ski de fond', 'Fond');
 
-  const SkiDiscipline(this.id, this.label);
+  const SkiDiscipline(this.id, this.label, this.shortLabel);
 
   final String id;
   final String label;
+  final String shortLabel;
+
+  /// Piste & Freeride benefit from lift + stillness auto-pause;
+  /// Touring & Cross-Country record climbs continuously.
+  bool get prefersAutoPause =>
+      this == SkiDiscipline.alpine || this == SkiDiscipline.freeride;
 
   static SkiDiscipline fromId(String? raw) => SkiDiscipline.values.firstWhere(
         (d) => d.id == raw,
@@ -95,7 +101,7 @@ class SkiGear {
 /// Skier profile persisted locally on device.
 class UserProfile {
   const UserProfile({
-    this.displayName = 'Skieur Slope',
+    this.displayName = 'Skieur Alpin',
     this.skiLevel = 'Confirmé',
     this.heightCm = 178,
     this.weightKg = 74,
@@ -112,6 +118,7 @@ class UserProfile {
 
   factory UserProfile.fromJson(Map<String, Object?> json) {
     final rawGear = json['gear'];
+    final hasExplicitGear = rawGear is List;
     final gearList = <SkiGear>[];
     if (rawGear is List) {
       for (final item in rawGear) {
@@ -120,13 +127,17 @@ class UserProfile {
         }
       }
     }
+    final resolvedGear = hasExplicitGear ? gearList : const UserProfile().gear;
+    final storedName = (json['displayName'] as String?) ?? 'Skieur Alpin';
     return UserProfile(
-      displayName: (json['displayName'] as String?) ?? 'Skieur Slope',
+      displayName: storedName == 'Skieur Slope' ? 'Skieur Alpin' : storedName,
       skiLevel: (json['skiLevel'] as String?) ?? 'Confirmé',
       heightCm: (json['heightCm'] as num?)?.toInt() ?? 178,
       weightKg: (json['weightKg'] as num?)?.toInt() ?? 74,
-      gear: gearList.isNotEmpty ? gearList : const UserProfile().gear,
-      defaultGearId: (json['defaultGearId'] as String?) ?? 'gear_default',
+      gear: resolvedGear,
+      defaultGearId: resolvedGear.isEmpty
+          ? null
+          : (json['defaultGearId'] as String?) ?? resolvedGear.first.id,
     );
   }
 
@@ -146,12 +157,13 @@ class UserProfile {
     if (parts.isEmpty) {
       return 'SL';
     }
-    if (parts.length == 1) {
-      return parts.first
-          .substring(0, parts.first.length >= 2 ? 2 : 1)
-          .toUpperCase();
-    }
-    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    final raw = parts.length == 1
+        ? parts.first
+            .substring(0, parts.first.length >= 2 ? 2 : 1)
+            .toUpperCase()
+        : '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    // Avoid ambiguous/unwanted "SS" monogram in avatar badge.
+    return raw == 'SS' ? 'SL' : raw;
   }
 
   UserProfile copyWith({
@@ -161,6 +173,7 @@ class UserProfile {
     int? weightKg,
     List<SkiGear>? gear,
     String? defaultGearId,
+    bool clearDefaultGearId = false,
   }) =>
       UserProfile(
         displayName: displayName ?? this.displayName,
@@ -168,7 +181,8 @@ class UserProfile {
         heightCm: heightCm ?? this.heightCm,
         weightKg: weightKg ?? this.weightKg,
         gear: gear ?? this.gear,
-        defaultGearId: defaultGearId ?? this.defaultGearId,
+        defaultGearId:
+            clearDefaultGearId ? null : (defaultGearId ?? this.defaultGearId),
       );
 
   Map<String, Object?> toJson() => {
@@ -184,6 +198,7 @@ class UserProfile {
 /// Application preferences persisted locally on device.
 class AppSettings {
   const AppSettings({
+    this.defaultDiscipline = SkiDiscipline.alpine,
     this.recordPhoneGps = true,
     this.useIphoneBarometer = true,
     this.audioCoachMode = AudioCoachMode.endOfRun,
@@ -194,6 +209,8 @@ class AppSettings {
   });
 
   factory AppSettings.fromJson(Map<String, Object?> json) => AppSettings(
+        defaultDiscipline:
+            SkiDiscipline.fromId(json['defaultDiscipline'] as String?),
         recordPhoneGps: (json['recordPhoneGps'] as bool?) ?? true,
         useIphoneBarometer: (json['useIphoneBarometer'] as bool?) ?? true,
         audioCoachMode:
@@ -205,6 +222,7 @@ class AppSettings {
         useOpenSkiMap: (json['useOpenSkiMap'] as bool?) ?? true,
       );
 
+  final SkiDiscipline defaultDiscipline;
   final bool recordPhoneGps;
   final bool useIphoneBarometer;
   final AudioCoachMode audioCoachMode;
@@ -214,6 +232,7 @@ class AppSettings {
   final bool useOpenSkiMap;
 
   AppSettings copyWith({
+    SkiDiscipline? defaultDiscipline,
     bool? recordPhoneGps,
     bool? useIphoneBarometer,
     AudioCoachMode? audioCoachMode,
@@ -223,6 +242,7 @@ class AppSettings {
     bool? useOpenSkiMap,
   }) =>
       AppSettings(
+        defaultDiscipline: defaultDiscipline ?? this.defaultDiscipline,
         recordPhoneGps: recordPhoneGps ?? this.recordPhoneGps,
         useIphoneBarometer: useIphoneBarometer ?? this.useIphoneBarometer,
         audioCoachMode: audioCoachMode ?? this.audioCoachMode,
@@ -233,6 +253,7 @@ class AppSettings {
       );
 
   Map<String, Object?> toJson() => {
+        'defaultDiscipline': defaultDiscipline.id,
         'recordPhoneGps': recordPhoneGps,
         'useIphoneBarometer': useIphoneBarometer,
         'audioCoachMode': audioCoachMode.id,

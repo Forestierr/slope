@@ -116,9 +116,9 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 | `LiveData` | Read / Notify | Timestamp local ($\mu\text{s}$) + lot d'échantillons IMU ($104\text{ Hz}$) + énergie vibration ($50\text{–}190\text{ Hz}$) |
 | `Sync` | WriteNR / Write / Notify | Ping-pong d'horodatage pour mesurer la dérive thermique d'horloge ($< 5\text{ ms}$) |
 | `FlashDump` | Write / Notify | Téléchargement sans perte des blocs `.slp` (256 o, CRC-16, pression `BMP390`) par fragments de 134 o |
-| `Status` | Read / Notify | Niveau batterie, température interne, pression barométrique (`pressure_dpa`), flags (auto-pause, baro), état mémoire, version firmware |
-| `OtaControl` *(prévu v0.5)* | Write / Notify | Contrôle de mise à jour firmware **BLE-only** (`START`, `ACK_WINDOW`, `COMMIT`, `ABORT` + vérification SHA-256 & rollback) |
-| `OtaData` *(prévu v0.5)* | WriteNR | Flux binaire du firmware découpé par paquets de $240\text{ o}$ (MTU 247) |
+| `Status` | Read / Notify | Niveau batterie, température interne, pression barométrique (`pressure_dpa`), flags (auto-pause, baro, OTA), état mémoire, version firmware |
+| `OtaControl` | Write / Notify | Contrôle de mise à jour firmware **BLE-only** (`START`, `ACK_WINDOW`, `COMMIT`, `ABORT` + vérification SHA-256 & rollback) |
+| `OtaData` | WriteNR / Write | Flux binaire du firmware découpé par paquets de $240\text{ o}$ (MTU 247, fenêtres $3\,840\text{ o}$) |
 
 ### 4.3 Synchronisation temporelle des deux capteurs
 - À $-10\,^\circ\text{C}$, les quartz des deux capteurs dérivent différemment.
@@ -196,9 +196,9 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 
 | Phase | Statut | Objectifs et livrables |
 | :--- | :--- | :--- |
-| **P1 – Prototype & Log Terrain** | 🟡 Quasiment prêt | **Fait :** Firmware **v0.4.0** (FIFO $416\text{ Hz}$, DSP, FlashDump, **Wake-on-Motion / Deep Sleep**, **baromètre `BMP390`** + auto-pause télésiège débrayable piste/rando, **LED RGB `WS2812B`**), **CAO 3D paramétrique `build123d`** (boîtier PA12 + surcouche silicone RTV-2 + **moule 3 parties** + logo « S » + 0 collision), **schéma de câblage vectoriel** (`hardware/pcb/slope_p1_esp32c3_wiring.svg`) et branding 3D. **Reste :** **OTA firmware BLE-only** (USB-C étanche charge seule), impression 3D/soudure/banc, et 3 descentes réelles filmées. |
-| **P2 – Algorithmes Python** | 🟡 Cœur prêt | Import `.slp` (avec `pressure_pa` BMP390) / `.fit` / `.gpx`, PCA, Mahony centripète, carre 3D, virages, sauts, chutes, coach & PWA codés (tests synthétiques OK). **Reste :** calibration de `carving_gamma` & du Score sur runs réels + fixtures terrain. |
-| **P3 – Dual-Sensor & App Native** | 🟡 Bien avancé | App native **Flutter** (`app/mobile/`, BLE 5 dual-sensor, GPS arrière-plan, **baromètre iPhone `CMAltimeter`**, moteur 3D `Isolate`, partage `.fit` direct depuis COROS, export `.fit`/`.gpx`/`.slp` + CI `.ipa`/`.apk`) et métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) codés. **Reste :** intégration UI v0.4.0 (switch Piste/Rando + pression `BMP390` + **OTA BLE**), 2ᵉ capteur matériel (XIAO nRF52840 Sense), et validation synchro $< 5\text{ ms}$ sur neige. |
+| **P1 – Prototype & Log Terrain** | 🟢 Logiciel & CAO prêts | **Fait :** Firmware **v0.5.0** (FIFO $416\text{ Hz}$, DSP, FlashDump, Wake-on-Motion/Deep Sleep, `BMP390` + auto-pause télésiège piste/rando, `WS2812B`, **OTA BLE-only anti-brick + rollback** + **CI GitHub Releases**), **CAO 3D `build123d`** (boîtier PA12 + surcouche silicone RTV-2 + moule 3 parties + logo « S ») et **schéma câblage** (`hardware/pcb/`). **Reste :** fabrication physique (impression 3D, moulage silicone, soudure), tests au banc & 3 descentes filmées. |
+| **P2 – Algorithmes Python** | 🟡 Cœur prêt | Import `.slp` (avec `pressure_pa` BMP390) / `.fit` / `.gpx`, PCA, Mahony centripète, carre 3D, virages, sauts, chutes, coach & PWA codés (9 tests synthétiques OK). **Reste :** calibration de `carving_gamma` & du Score sur runs réels + fixtures terrain. |
+| **P3 – Dual-Sensor & App Native** | 🟡 Bien avancé | App native **Flutter v0.5.0** (`app/mobile/`, 19 tests, BLE 5 dual-sensor, **OTA BLE + GitHub Releases 1-clic**, switch Piste/Rando, pression `BMP390`, GPS + `CMAltimeter`, moteur 3D `Isolate`, partage `.fit` COROS, export `.fit`/`.gpx`/`.slp` + CI `.ipa`/`.apk`) et métriques bi-pieds codés. **Reste :** 2ᵉ capteur matériel (XIAO nRF52840 Sense ou 2ᵉ ESP32-C3) et validation synchro $< 5\text{ ms}$ sur neige. |
 | **P4 – Coaching Audio, Carte Pistes & Strava** | 🟡 En cours | **Déjà implémenté :** **coaching vocal TTS** (`audio_coach_service.dart`, *audio ducking* + résumé fin de piste) et **carte interactive des pistes OpenSnowMap** (`ski_trail_map.dart`). **Reste :** parcours d'exercices (*drills*), export `.fit` enrichi (champs dev) + upload OAuth Strava, et import Apple Santé / Health Connect *(compte Apple Developer requis pour HealthKit)*. |
 | **P5 – PCB Custom (V2)** | ⬜ À faire | Routage KiCad (`nRF52840` + `ICM-42688-P` + Flash $16\text{ Mo}$ + `BMP390` + NTC coupure $0\text{–}45\,^\circ\text{C}$ + Pogo pins), DFU OTA BLE MCUmgr/SMP. |
 | **P6 – Boîtier IP67 & ML** | ⬜ Continu | Validation IP67 (joint torique + membrane ePTFE), jeu de données vidéo étiqueté, modèle léger (CNN 1D) de classification technique et type de neige. |
@@ -207,11 +207,11 @@ Les applications tierces (Strava, Apple Exercice) n'acceptent pas les profils Bl
 
 ## 8. Prochaines actions immédiates
 
-1. **OTA Firmware BLE-only (v0.5.0) :** ajouter la mise à jour firmware sans fil par Bluetooth uniquement (table de partitions dual-OTA 4 Mo anti-brick avec rollback automatique sur ESP32-C3 + service `BleOtaService` dans l'app Flutter) — indispensable avant de fermer définitivement le boîtier P1 dont l'USB-C panneau est câblé en charge seule.
-2. **UI Mobile v0.4.0 (`app/mobile/`) :** exposer le sélecteur **Piste (Auto-Pause) / Rando-Fond (Continu)** (`ConfigOpcode` `0x20`/`0x21`) et afficher la pression/altitude `BMP390` remontée dans `Status` (20 octets).
-3. **Fabrication & banc P1 (`hardware/`) :** imprimer la coque + les 3 pièces du moule RTV-2, couler le silicone, souder le prototype selon [`hardware/pcb/slope_p1_esp32c3_wiring.svg`](../hardware/pcb/slope_p1_esp32c3_wiring.svg), puis valider sur table (bande $50\text{–}190\text{ Hz}$, `BMP390`, LED `WS2812B`, Wake-on-Motion, OTA BLE).
-4. **Validation neige & calibration P2 :** enregistrer 3 descentes filmées (dérapé, carving moyen, carving engagé) selon [`docs/validation-protocol.md`](validation-protocol.md) avec trace montre `.fit`, créer les fixtures anonymisées dans `python/tests/fixtures/` et calibrer `carving_gamma` + le Score Slope.
-5. **Dual-Sensor P3 :** assembler le 2ᵉ capteur (sur **XIAO nRF52840 Sense**) et valider la synchro $< 5\text{ ms}$ ainsi que les métriques bi-pieds sur neige.
+1. **Fabrication & banc P1 (`hardware/`) :** imprimer la coque + les 3 pièces du moule RTV-2, couler le silicone, souder le prototype selon [`hardware/pcb/slope_p1_esp32c3_wiring.svg`](../hardware/pcb/slope_p1_esp32c3_wiring.svg), flasher une première fois par USB (`pio run -d firmware -e xiao_esp32c3 -t upload`), puis valider sur table (bande $50\text{–}190\text{ Hz}$, `BMP390`, LED `WS2812B`, Wake-on-Motion, et 1ʳᵉ mise à jour **OTA BLE depuis GitHub Releases**).
+2. **Tests réels sur neige & calibration P2 :** enregistrer 3 descentes filmées (dérapé, carving moyen, carving engagé) selon [`docs/validation-protocol.md`](validation-protocol.md) avec trace montre `.fit`, créer des fixtures anonymisées dans `python/tests/fixtures/` et calibrer `carving_gamma` + les pondérations du Score Slope.
+3. **Dual-Sensor P3 :** assembler le 2ᵉ capteur (`SLOPE-L`) et valider la synchro $< 5\text{ ms}$ + les métriques bi-pieds (*Edge Similarity*, *Parallel*, *Outside Ski Balance*) sur neige.
+4. **Intégration Strava & Drills P4 (`app/mobile/`) :** ajouter les champs développeur Slope dans l'export `.fit`, l'upload direct OAuth Strava, et un mode d'exercices guidés (*drills* : angle de carre cible, symétrie G/D, carving pur).
+5. **Transition matériel V1 (`XIAO nRF52840 Sense`) :** valider la cible `xiao_ble_sense` (autonomie 4 jours) + DFU BLE natif, avant le PCB custom KiCad (P5).
 
 ---
 

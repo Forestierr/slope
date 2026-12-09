@@ -248,121 +248,108 @@ class _ProfileTabState extends State<ProfileTab> {
     var level = profile.skiLevel;
     const levels = ['Débutant', 'Intermédiaire', 'Confirmé', 'Expert'];
 
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            16,
-            16,
-            MediaQuery.of(ctx).viewInsets.bottom + 20,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Mon profil skieur', style: CorosText.cardTitle),
-              const SizedBox(height: 12),
-              TextField(
-                controller: nameCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Nom / Pseudo',
-                  filled: true,
-                  fillColor: CorosColors.bg,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+        builder: (ctx, setModalState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Mon profil skieur', style: CorosText.cardTitle),
+            const SizedBox(height: 12),
+            TextField(
+              controller: nameCtrl,
+              decoration: InputDecoration(
+                labelText: 'Nom / Pseudo',
+                filled: true,
+                fillColor: CorosColors.bg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: heightCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Taille (cm)',
-                        filled: true,
-                        fillColor: CorosColors.bg,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: heightCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Taille (cm)',
+                      filled: true,
+                      fillColor: CorosColors.bg,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: weightCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Poids (kg)',
-                        filled: true,
-                        fillColor: CorosColors.bg,
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              const Text('Niveau technique', style: CorosText.subLabel),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final lv in levels)
-                    ChoiceChip(
-                      label: Text(lv),
-                      selected: level == lv,
-                      selectedColor: const Color(0xFF143044),
-                      onSelected: (_) => setModalState(() => level = lv),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () {
-                  final nextName = nameCtrl.text.trim();
-                  final h =
-                      int.tryParse(heightCtrl.text.trim()) ?? profile.heightCm;
-                  final w =
-                      int.tryParse(weightCtrl.text.trim()) ?? profile.weightKg;
-                  Navigator.of(ctx).pop();
-                  unawaited(
-                    widget.controller.updateUserProfile(
-                      profile.copyWith(
-                        displayName:
-                            nextName.isEmpty ? profile.displayName : nextName,
-                        skiLevel: level,
-                        heightCm: h.clamp(100, 230),
-                        weightKg: w.clamp(30, 160),
-                      ),
-                    ),
-                  );
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: CorosColors.corosRed,
-                  foregroundColor: CorosColors.text,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-                child: const Text('Enregistrer'),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: weightCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Poids (kg)',
+                      filled: true,
+                      fillColor: CorosColors.bg,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Text('Niveau technique', style: CorosText.subLabel),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final lv in levels)
+                  ChoiceChip(
+                    label: Text(lv),
+                    selected: level == lv,
+                    selectedColor: const Color(0xFF143044),
+                    onSelected: (_) => setModalState(() => level = lv),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: () {
+                final nextName = nameCtrl.text.trim();
+                final h =
+                    int.tryParse(heightCtrl.text.trim()) ?? profile.heightCm;
+                final w =
+                    int.tryParse(weightCtrl.text.trim()) ?? profile.weightKg;
+                Navigator.of(ctx).pop();
+                unawaited(
+                  widget.controller.updateUserProfile(
+                    profile.copyWith(
+                      displayName:
+                          nextName.isEmpty ? profile.displayName : nextName,
+                      skiLevel: level,
+                      heightCm: h.clamp(100, 230),
+                      weightKg: w.clamp(30, 160),
+                    ),
+                  ),
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CorosColors.corosRed,
+                foregroundColor: CorosColors.text,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
-            ],
-          ),
+              child: const Text('Enregistrer'),
+            ),
+          ],
         ),
       ),
     );
@@ -372,101 +359,159 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 
   Future<void> _showGearSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => ListenableBuilder(
         listenable: widget.controller,
         builder: (ctx, _) {
           final profile = widget.controller.userProfile;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  const Text(
+                    'Matériel (Skis & Chaussures)',
+                    style: CorosText.cardTitle,
+                  ),
+                  TextButton.icon(
+                    onPressed: () => _showGearFormDialog(ctx),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('Ajouter'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (profile.gear.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Text(
+                    'Aucun équipement enregistré. Appuie sur « Ajouter » '
+                    'pour configurer tes skis et chaussures.',
+                    style: CorosText.subLabel,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              for (final g in profile.gear) ...[
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    profile.defaultGearId == g.id
+                        ? Icons.check_circle
+                        : Icons.radio_button_unchecked,
+                    color: profile.defaultGearId == g.id
+                        ? CorosColors.neonGreen
+                        : CorosColors.muted,
+                  ),
+                  title: Text(
+                    g.name,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '${g.category} · ${g.lengthCm} cm · R${g.radiusM.toStringAsFixed(1)}m'
+                    '${g.bootModel.isNotEmpty ? ' · ${g.bootModel}' : ''}',
+                    style: CorosText.subLabel,
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text(
-                        'Matériel (Skis & Chaussures)',
-                        style: CorosText.cardTitle,
+                      IconButton(
+                        tooltip: 'Modifier',
+                        icon: const Icon(
+                          Icons.edit_outlined,
+                          size: 18,
+                          color: CorosColors.sky,
+                        ),
+                        onPressed: () => _showGearFormDialog(ctx, existing: g),
                       ),
-                      TextButton.icon(
-                        onPressed: () => _showAddGearDialog(ctx),
-                        icon: const Icon(Icons.add, size: 16),
-                        label: const Text('Ajouter'),
+                      IconButton(
+                        tooltip: 'Supprimer',
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          size: 18,
+                          color: CorosColors.pillRedText,
+                        ),
+                        onPressed: () => _confirmDeleteGear(ctx, g),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  for (final g in profile.gear) ...[
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        profile.defaultGearId == g.id
-                            ? Icons.check_circle
-                            : Icons.radio_button_unchecked,
-                        color: profile.defaultGearId == g.id
-                            ? CorosColors.neonGreen
-                            : CorosColors.muted,
-                      ),
-                      title: Text(
-                        g.name,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: Text(
-                        '${g.category} · ${g.lengthCm} cm · R${g.radiusM.toStringAsFixed(1)}m'
-                        '${g.bootModel.isNotEmpty ? ' · ${g.bootModel}' : ''}',
-                        style: CorosText.subLabel,
-                      ),
-                      trailing: profile.gear.length > 1
-                          ? IconButton(
-                              icon: const Icon(
-                                Icons.delete_outline,
-                                size: 18,
-                                color: CorosColors.pillRedText,
-                              ),
-                              onPressed: () =>
-                                  widget.controller.removeSkiGear(g.id),
-                            )
-                          : null,
-                      onTap: () => widget.controller.updateUserProfile(
-                        profile.copyWith(defaultGearId: g.id),
-                      ),
-                    ),
-                    const Divider(height: 1, color: CorosColors.grid),
-                  ],
-                ],
-              ),
-            ),
+                  onTap: () => widget.controller.updateUserProfile(
+                    profile.copyWith(defaultGearId: g.id),
+                  ),
+                ),
+                const Divider(height: 1, color: CorosColors.grid),
+              ],
+            ],
           );
         },
       ),
     );
   }
 
-  Future<void> _showAddGearDialog(BuildContext context) async {
-    final nameCtrl = TextEditingController();
-    final lenCtrl = TextEditingController(text: '175');
-    final radCtrl = TextEditingController(text: '15.0');
-    final bootCtrl = TextEditingController();
-    var category = 'Piste / Carving';
+  Future<void> _confirmDeleteGear(BuildContext context, SkiGear gear) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CorosColors.cardElev,
+        title: const Text('Supprimer cet équipement ?'),
+        content: Text(
+          '« ${gear.name} » sera retiré de ton profil matériel.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: CorosColors.corosRed),
+            child: const Text('Supprimer'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed ?? false) {
+      await widget.controller.removeSkiGear(gear.id);
+    }
+  }
+
+  Future<void> _showGearFormDialog(
+    BuildContext context, {
+    SkiGear? existing,
+  }) async {
+    const categories = [
+      'Piste / Carving',
+      'All-Mountain',
+      'Freeride',
+      'Rando',
+      'Ski de fond',
+    ];
+    final isEdit = existing != null;
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final lenCtrl = TextEditingController(
+      text: '${existing?.lengthCm ?? 175}',
+    );
+    final radCtrl = TextEditingController(
+      text: (existing?.radiusM ?? 15.0).toStringAsFixed(1),
+    );
+    final bootCtrl = TextEditingController(text: existing?.bootModel ?? '');
+    var category = existing != null && categories.contains(existing.category)
+        ? existing.category
+        : categories.first;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
           backgroundColor: CorosColors.cardElev,
-          title: const Text('Ajouter une paire de skis'),
+          title: Text(
+            isEdit ? 'Modifier l\'équipement' : 'Ajouter une paire de skis',
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -482,18 +527,9 @@ class _ProfileTabState extends State<ProfileTab> {
                   initialValue: category,
                   dropdownColor: CorosColors.card,
                   decoration: const InputDecoration(labelText: 'Catégorie'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'Piste / Carving',
-                      child: Text('Piste / Carving'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'All-Mountain',
-                      child: Text('All-Mountain'),
-                    ),
-                    DropdownMenuItem(
-                        value: 'Freeride', child: Text('Freeride')),
-                    DropdownMenuItem(value: 'Rando', child: Text('Rando')),
+                  items: [
+                    for (final c in categories)
+                      DropdownMenuItem(value: c, child: Text(c)),
                   ],
                   onChanged: (v) {
                     if (v != null) {
@@ -547,21 +583,27 @@ class _ProfileTabState extends State<ProfileTab> {
                   return;
                 }
                 final gear = SkiGear(
-                  id: 'gear_${DateTime.now().millisecondsSinceEpoch}',
+                  id: existing?.id ??
+                      'gear_${DateTime.now().millisecondsSinceEpoch}',
                   name: name,
                   category: category,
                   lengthCm: int.tryParse(lenCtrl.text.trim()) ?? 175,
                   radiusM: double.tryParse(
-                          radCtrl.text.trim().replaceAll(',', '.')) ??
+                        radCtrl.text.trim().replaceAll(',', '.'),
+                      ) ??
                       15.0,
                   bootModel: bootCtrl.text.trim(),
                 );
                 Navigator.of(ctx).pop();
-                unawaited(widget.controller.addSkiGear(gear));
+                unawaited(
+                  isEdit
+                      ? widget.controller.updateSkiGear(gear)
+                      : widget.controller.addSkiGear(gear),
+                );
               },
-              child: const Text(
-                'Ajouter',
-                style: TextStyle(color: CorosColors.sky),
+              child: Text(
+                isEdit ? 'Enregistrer' : 'Ajouter',
+                style: const TextStyle(color: CorosColors.sky),
               ),
             ),
           ],
@@ -578,160 +620,142 @@ class _ProfileTabState extends State<ProfileTab> {
     BuildContext context,
     PersonalRecords pr,
   ) async {
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Records personnels', style: CorosText.cardTitle),
-              const SizedBox(height: 12),
-              _RecordRow(
-                label: 'Meilleur Score Slope',
-                value: pr.bestSlopeScore > 0
-                    ? '${pr.bestSlopeScore.toStringAsFixed(1)} / 100'
-                    : '--',
-              ),
-              _RecordRow(
-                label: 'Meilleur angle de carre moyen',
-                value: pr.bestMaxEdgeDeg > 0
-                    ? '${pr.bestMaxEdgeDeg.toStringAsFixed(1)}°'
-                    : '--',
-              ),
-              _RecordRow(
-                label: 'Vitesse maximale',
-                value: pr.maxSpeedKmh > 0
-                    ? '${pr.maxSpeedKmh.toStringAsFixed(1)} km/h'
-                    : '--',
-              ),
-              _RecordRow(
-                label: 'Dénivelé négatif cumulé',
-                value: '${pr.totalDropM.round()} m',
-              ),
-              _RecordRow(
-                label: 'Distance totale skiée',
-                value: '${pr.totalDistKm.toStringAsFixed(1)} km',
-              ),
-              _RecordRow(
-                label: 'Virages analysés',
-                value: '${pr.totalTurns}',
-              ),
-              _RecordRow(
-                label: 'Sauts détectés',
-                value: '${pr.totalJumps}',
-              ),
-            ],
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Records personnels', style: CorosText.cardTitle),
+          const SizedBox(height: 12),
+          _RecordRow(
+            label: 'Meilleur Score Slope',
+            value: pr.bestSlopeScore > 0
+                ? '${pr.bestSlopeScore.toStringAsFixed(1)} / 100'
+                : '--',
           ),
-        ),
+          _RecordRow(
+            label: 'Meilleur angle de carre moyen',
+            value: pr.bestMaxEdgeDeg > 0
+                ? '${pr.bestMaxEdgeDeg.toStringAsFixed(1)}°'
+                : '--',
+          ),
+          _RecordRow(
+            label: 'Vitesse maximale',
+            value: pr.maxSpeedKmh > 0
+                ? '${pr.maxSpeedKmh.toStringAsFixed(1)} km/h'
+                : '--',
+          ),
+          _RecordRow(
+            label: 'Dénivelé négatif cumulé',
+            value: '${pr.totalDropM.round()} m',
+          ),
+          _RecordRow(
+            label: 'Distance totale skiée',
+            value: '${pr.totalDistKm.toStringAsFixed(1)} km',
+          ),
+          _RecordRow(
+            label: 'Virages analysés',
+            value: '${pr.totalTurns}',
+          ),
+          _RecordRow(
+            label: 'Sauts détectés',
+            value: '${pr.totalJumps}',
+          ),
+        ],
       ),
     );
   }
 
   Future<void> _showAudioCoachSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => ListenableBuilder(
         listenable: widget.controller,
         builder: (ctx, _) {
           final s = widget.controller.settings;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('Coaching Audio', style: CorosText.cardTitle),
+              const SizedBox(height: 4),
+              const Text(
+                'Annonces vocales dans les écouteurs (stats en fin de piste '
+                'ou coaching par virage).',
+                style: CorosText.subLabel,
+              ),
+              const SizedBox(height: 12),
+              const Text('Mode de déclenchement', style: CorosText.subLabel),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
-                  const Text('Coaching Audio', style: CorosText.cardTitle),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Annonces vocales dans les écouteurs (stats en fin de piste '
-                    'ou coaching par virage).',
-                    style: CorosText.subLabel,
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('Mode de déclenchement',
-                      style: CorosText.subLabel),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final mode in AudioCoachMode.values)
-                        ChoiceChip(
-                          label: Text(mode.label),
-                          selected: s.audioCoachMode == mode,
-                          selectedColor: const Color(0xFF143044),
-                          onSelected: (_) => widget.controller.updateSettings(
-                            s.copyWith(audioCoachMode: mode),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('Objectif prioritaire', style: CorosText.subLabel),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final focus in AudioCoachFocus.values)
-                        ChoiceChip(
-                          label: Text(focus.label),
-                          selected: s.audioCoachFocus == focus,
-                          selectedColor: const Color(0xFF1A3F2B),
-                          onSelected: (_) => widget.controller.updateSettings(
-                            s.copyWith(audioCoachFocus: focus),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Baisser la musique pendant les annonces',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
-                    subtitle: const Text(
-                      'Audio ducking iOS / Android par-dessus Spotify & Apple Music',
-                      style: CorosText.subLabel,
-                    ),
-                    value: s.audioDuckMusic,
-                    activeTrackColor: CorosColors.corosRed,
-                    onChanged: (v) => widget.controller.updateSettings(
-                      s.copyWith(audioDuckMusic: v),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  ElevatedButton.icon(
-                    onPressed: s.audioCoachMode == AudioCoachMode.off
-                        ? null
-                        : widget.controller.testAudioCoachCue,
-                    icon: const Icon(Icons.volume_up, size: 17),
-                    label: const Text('Tester l\'annonce (valeurs)'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF143044),
-                      foregroundColor: CorosColors.sky,
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                  for (final mode in AudioCoachMode.values)
+                    ChoiceChip(
+                      label: Text(mode.label),
+                      selected: s.audioCoachMode == mode,
+                      selectedColor: const Color(0xFF143044),
+                      onSelected: (_) => widget.controller.updateSettings(
+                        s.copyWith(audioCoachMode: mode),
                       ),
                     ),
-                  ),
                 ],
               ),
-            ),
+              const SizedBox(height: 12),
+              const Text('Objectif prioritaire', style: CorosText.subLabel),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final focus in AudioCoachFocus.values)
+                    ChoiceChip(
+                      label: Text(focus.label),
+                      selected: s.audioCoachFocus == focus,
+                      selectedColor: const Color(0xFF1A3F2B),
+                      onSelected: (_) => widget.controller.updateSettings(
+                        s.copyWith(audioCoachFocus: focus),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Baisser la musique pendant les annonces',
+                  style: TextStyle(fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Audio ducking iOS / Android par-dessus Spotify & Apple Music',
+                  style: CorosText.subLabel,
+                ),
+                value: s.audioDuckMusic,
+                activeTrackColor: CorosColors.corosRed,
+                onChanged: (v) => widget.controller.updateSettings(
+                  s.copyWith(audioDuckMusic: v),
+                ),
+              ),
+              const SizedBox(height: 10),
+              ElevatedButton.icon(
+                onPressed: s.audioCoachMode == AudioCoachMode.off
+                    ? null
+                    : widget.controller.testAudioCoachCue,
+                icon: const Icon(Icons.volume_up, size: 17),
+                label: const Text('Tester l\'annonce (valeurs)'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF143044),
+                  foregroundColor: CorosColors.sky,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ],
           );
         },
       ),
@@ -739,91 +763,82 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 
   Future<void> _showSensorsSettingsSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => ListenableBuilder(
         listenable: widget.controller,
         builder: (ctx, _) {
           final s = widget.controller.settings;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'GPS, Baromètre iPhone & Capteurs',
-                    style: CorosText.cardTitle,
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'GPS téléphone en arrière-plan',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
-                    subtitle: const Text(
-                      'Mode autonome sans montre de sport (vitesse & pente 3D)',
-                      style: CorosText.subLabel,
-                    ),
-                    value: s.recordPhoneGps,
-                    activeTrackColor: CorosColors.corosRed,
-                    onChanged: widget.controller.setRecordPhoneGps,
-                  ),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Baromètre iPhone haute précision',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
-                    subtitle: const Text(
-                      'CMAltimeter (précision ±0.1 m pour pente & télésièges)',
-                      style: CorosText.subLabel,
-                    ),
-                    value: s.useIphoneBarometer,
-                    activeTrackColor: CorosColors.corosRed,
-                    onChanged: (v) => widget.controller.updateSettings(
-                      s.copyWith(useIphoneBarometer: v),
-                    ),
-                  ),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Auto-pause télésiège (capteurs BLE)',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
-                    subtitle: const Text(
-                      'Met en pause la Flash dès que tu es immobile',
-                      style: CorosText.subLabel,
-                    ),
-                    value: s.autoPauseSensors,
-                    activeTrackColor: CorosColors.corosRed,
-                    onChanged: widget.controller.setAutoPauseOnSensors,
-                  ),
-                  SwitchListTile.adaptive(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Carte des pistes (OpenSnowMap)',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
-                    subtitle: const Text(
-                      'Pistes vertes/bleues/rouges/noires & remontées mécaniques',
-                      style: CorosText.subLabel,
-                    ),
-                    value: s.useOpenSkiMap,
-                    activeTrackColor: CorosColors.corosRed,
-                    onChanged: (v) => widget.controller.updateSettings(
-                      s.copyWith(useOpenSkiMap: v),
-                    ),
-                  ),
-                ],
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'GPS, Baromètre iPhone & Capteurs',
+                style: CorosText.cardTitle,
               ),
-            ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'GPS téléphone en arrière-plan',
+                  style: TextStyle(fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Mode autonome sans montre de sport (vitesse & pente 3D)',
+                  style: CorosText.subLabel,
+                ),
+                value: s.recordPhoneGps,
+                activeTrackColor: CorosColors.corosRed,
+                onChanged: widget.controller.setRecordPhoneGps,
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Baromètre iPhone haute précision',
+                  style: TextStyle(fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'CMAltimeter (précision ±0.1 m pour pente & télésièges)',
+                  style: CorosText.subLabel,
+                ),
+                value: s.useIphoneBarometer,
+                activeTrackColor: CorosColors.corosRed,
+                onChanged: (v) => widget.controller.updateSettings(
+                  s.copyWith(useIphoneBarometer: v),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Auto-pause télésiège (capteurs BLE)',
+                  style: TextStyle(fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Met en pause la Flash dès que tu es immobile',
+                  style: CorosText.subLabel,
+                ),
+                value: s.autoPauseSensors,
+                activeTrackColor: CorosColors.corosRed,
+                onChanged: widget.controller.setAutoPauseOnSensors,
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Carte des pistes (OpenSnowMap)',
+                  style: TextStyle(fontSize: 13.5),
+                ),
+                subtitle: const Text(
+                  'Pistes vertes/bleues/rouges/noires & remontées mécaniques',
+                  style: CorosText.subLabel,
+                ),
+                value: s.useOpenSkiMap,
+                activeTrackColor: CorosColors.corosRed,
+                onChanged: (v) => widget.controller.updateSettings(
+                  s.copyWith(useOpenSkiMap: v),
+                ),
+              ),
+            ],
           );
         },
       ),
@@ -831,201 +846,182 @@ class _ProfileTabState extends State<ProfileTab> {
   }
 
   Future<void> _showSyncSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => const SafeArea(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Comptes & Synchronisation',
-                style: CorosText.cardTitle,
-              ),
-              SizedBox(height: 12),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.watch, color: CorosColors.neonGreen),
-                title: Text('COROS (.fit direct)'),
-                subtitle: Text(
-                  'Dans COROS : Sortie → Exporter .fit → Partager vers Slope. '
-                  'Slope propose automatiquement la fusion avec tes capteurs.',
-                  style: CorosText.subLabel,
-                ),
-                trailing: CorosPill(label: 'Actif', tone: PillTone.green),
-              ),
-              Divider(color: CorosColors.grid),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.share, color: CorosColors.orange),
-                title: Text('Strava'),
-                subtitle: Text(
-                  'Partage .fit + résumé technique Slope disponible sur chaque '
-                  'sortie. Sync OAuth2 directe prévue en Phase P5.',
-                  style: CorosText.subLabel,
-                ),
-                trailing: CorosPill(label: 'Export', tone: PillTone.amber),
-              ),
-            ],
+      builder: (ctx) => const Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Comptes & Synchronisation',
+            style: CorosText.cardTitle,
           ),
-        ),
+          SizedBox(height: 12),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.watch, color: CorosColors.neonGreen),
+            title: Text('COROS (.fit direct)'),
+            subtitle: Text(
+              'Dans COROS : Sortie → Exporter .fit → Partager vers Slope. '
+              'Slope propose automatiquement la fusion avec tes capteurs.',
+              style: CorosText.subLabel,
+            ),
+            trailing: CorosPill(label: 'Actif', tone: PillTone.green),
+          ),
+          Divider(color: CorosColors.grid),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.share, color: CorosColors.orange),
+            title: Text('Strava'),
+            subtitle: Text(
+              'Partage .fit + résumé technique Slope disponible sur chaque '
+              'sortie. Sync OAuth2 directe prévue en Phase P5.',
+              style: CorosText.subLabel,
+            ),
+            trailing: CorosPill(label: 'Export', tone: PillTone.amber),
+          ),
+        ],
       ),
     );
   }
 
   Future<void> _showLabSheet(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => ListenableBuilder(
         listenable: widget.controller,
         builder: (ctx, _) {
           final files = widget.controller.storedFiles;
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Labo · Simulateur 3D & Fichiers bruts',
+                style: CorosText.cardTitle,
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Simulateur physique 3D (6-DoF)',
+                style: CorosText.subLabel,
+              ),
+              const SizedBox(height: 8),
+              Row(
                 children: [
-                  const Text(
-                    'Labo · Simulateur 3D & Fichiers bruts',
-                    style: CorosText.cardTitle,
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Simulateur physique 3D (6-DoF)',
-                    style: CorosText.subLabel,
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _SimBtn(
-                          label: 'Carving',
-                          color: CorosColors.neonGreen,
-                          bg: const Color(0xFF1A3F2B),
-                          onTap: () {
-                            Navigator.of(ctx).pop();
-                            widget.onRunSimulation('carving');
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _SimBtn(
-                          label: 'Mixte',
-                          color: CorosColors.amber,
-                          bg: CorosColors.pillAmberBg,
-                          onTap: () {
-                            Navigator.of(ctx).pop();
-                            widget.onRunSimulation('mixed');
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _SimBtn(
-                          label: 'Dérapé',
-                          color: CorosColors.pillRedText,
-                          bg: CorosColors.pillRedBg,
-                          onTap: () {
-                            Navigator.of(ctx).pop();
-                            widget.onRunSimulation('skidding');
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Fichiers locaux bruts (${files.length})',
-                    style: CorosText.subLabel,
-                  ),
-                  const SizedBox(height: 6),
-                  if (files.isEmpty)
-                    const Text(
-                      'Aucun fichier .slp / .fit / .gpx stocké.',
-                      style: CorosText.subLabel,
-                    )
-                  else
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 240),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: files.length,
-                        separatorBuilder: (_, index) =>
-                            const Divider(height: 1, color: CorosColors.grid),
-                        itemBuilder: (_, idx) {
-                          final f = files[idx];
-                          return ListTile(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              f.name,
-                              style: const TextStyle(fontSize: 12.5),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              '${(f.sizeBytes / 1024.0).toStringAsFixed(1)} Ko',
-                              style: CorosText.subLabel,
-                            ),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Builder(
-                                  builder: (btnCtx) => IconButton(
-                                    icon: const Icon(
-                                      Icons.ios_share,
-                                      size: 17,
-                                      color: CorosColors.sky,
-                                    ),
-                                    onPressed: () {
-                                      final box = btnCtx.findRenderObject()
-                                          as RenderBox?;
-                                      final rect = box != null &&
-                                              box.hasSize &&
-                                              !box.size.isEmpty
-                                          ? box.localToGlobal(Offset.zero) &
-                                              box.size
-                                          : null;
-                                      unawaited(
-                                        widget.controller.shareStoredFile(
-                                          f,
-                                          sharePositionOrigin: rect,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                                IconButton(
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    size: 17,
-                                    color: CorosColors.pillRedText,
-                                  ),
-                                  onPressed: () =>
-                                      widget.controller.deleteStoredFile(f),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
+                  Expanded(
+                    child: _SimBtn(
+                      label: 'Carving',
+                      color: CorosColors.neonGreen,
+                      bg: const Color(0xFF1A3F2B),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.onRunSimulation('carving');
+                      },
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _SimBtn(
+                      label: 'Mixte',
+                      color: CorosColors.amber,
+                      bg: CorosColors.pillAmberBg,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.onRunSimulation('mixed');
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _SimBtn(
+                      label: 'Dérapé',
+                      color: CorosColors.pillRedText,
+                      bg: CorosColors.pillRedBg,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        widget.onRunSimulation('skidding');
+                      },
+                    ),
+                  ),
                 ],
               ),
-            ),
+              const SizedBox(height: 14),
+              Text(
+                'Fichiers locaux bruts (${files.length})',
+                style: CorosText.subLabel,
+              ),
+              const SizedBox(height: 6),
+              if (files.isEmpty)
+                const Text(
+                  'Aucun fichier .slp / .fit / .gpx stocké.',
+                  style: CorosText.subLabel,
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: files.length,
+                    separatorBuilder: (_, index) =>
+                        const Divider(height: 1, color: CorosColors.grid),
+                    itemBuilder: (_, idx) {
+                      final f = files[idx];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          f.name,
+                          style: const TextStyle(fontSize: 12.5),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${(f.sizeBytes / 1024.0).toStringAsFixed(1)} Ko',
+                          style: CorosText.subLabel,
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Builder(
+                              builder: (btnCtx) => IconButton(
+                                icon: const Icon(
+                                  Icons.ios_share,
+                                  size: 17,
+                                  color: CorosColors.sky,
+                                ),
+                                onPressed: () {
+                                  final box =
+                                      btnCtx.findRenderObject() as RenderBox?;
+                                  final rect = box != null &&
+                                          box.hasSize &&
+                                          !box.size.isEmpty
+                                      ? box.localToGlobal(Offset.zero) &
+                                          box.size
+                                      : null;
+                                  unawaited(
+                                    widget.controller.shareStoredFile(
+                                      f,
+                                      sharePositionOrigin: rect,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.delete_outline,
+                                size: 17,
+                                color: CorosColors.pillRedText,
+                              ),
+                              onPressed: () =>
+                                  widget.controller.deleteStoredFile(f),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
           );
         },
       ),

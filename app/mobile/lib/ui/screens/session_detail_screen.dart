@@ -815,98 +815,88 @@ class SessionDetailScreen extends StatelessWidget {
       _SourceSlot.gps => null,
     };
 
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Associer $label', style: CorosText.cardTitle),
-              const SizedBox(height: 6),
-              const Text(
-                'Choisis un fichier déjà présent sur le téléphone ou importe un '
-                'fichier externe (COROS .fit, .gpx ou .slp).',
-                style: CorosText.subLabel,
-              ),
-              const SizedBox(height: 12),
-              ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  unawaited(
-                    controller.importAndAttachToSession(
-                      session,
-                      preferredSlpSide: preferredSide,
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.upload_file, size: 17),
-                label: const Text('Importer depuis Fichiers / COROS'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF143044),
-                  foregroundColor: CorosColors.sky,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Associer $label', style: CorosText.cardTitle),
+          const SizedBox(height: 6),
+          const Text(
+            'Choisis un fichier déjà présent sur le téléphone ou importe un '
+            'fichier externe (COROS .fit, .gpx ou .slp).',
+            style: CorosText.subLabel,
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              unawaited(
+                controller.importAndAttachToSession(
+                  session,
+                  preferredSlpSide: preferredSide,
                 ),
+              );
+            },
+            icon: const Icon(Icons.upload_file, size: 17),
+            label: const Text('Importer depuis Fichiers / COROS'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF143044),
+              foregroundColor: CorosColors.sky,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
               ),
-              if (candidates.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                const Text('Fichiers locaux compatibles',
-                    style: CorosText.subLabel),
-                const SizedBox(height: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: candidates.length,
-                    separatorBuilder: (_, index) =>
-                        const Divider(height: 1, color: CorosColors.grid),
-                    itemBuilder: (_, idx) {
-                      final f = candidates[idx];
-                      return ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(
-                          isGps ? Icons.route : Icons.memory,
-                          size: 18,
-                          color: isGps ? CorosColors.gpsFluo : CorosColors.cyan,
-                        ),
-                        title: Text(
+            ),
+          ),
+          if (candidates.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text('Fichiers locaux compatibles', style: CorosText.subLabel),
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: candidates.length,
+                separatorBuilder: (_, index) =>
+                    const Divider(height: 1, color: CorosColors.grid),
+                itemBuilder: (_, idx) {
+                  final f = candidates[idx];
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      isGps ? Icons.route : Icons.memory,
+                      size: 18,
+                      color: isGps ? CorosColors.gpsFluo : CorosColors.cyan,
+                    ),
+                    title: Text(
+                      f.name,
+                      style: const TextStyle(fontSize: 13),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(
+                      Icons.add_circle_outline,
+                      size: 18,
+                      color: CorosColors.sky,
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      unawaited(
+                        controller.attachFileToSession(
+                          session,
                           f.name,
-                          style: const TextStyle(fontSize: 13),
-                          overflow: TextOverflow.ellipsis,
+                          slpSide: preferredSide,
                         ),
-                        trailing: const Icon(
-                          Icons.add_circle_outline,
-                          size: 18,
-                          color: CorosColors.sky,
-                        ),
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          unawaited(
-                            controller.attachFileToSession(
-                              session,
-                              f.name,
-                              slpSide: preferredSide,
-                            ),
-                          );
-                        },
                       );
                     },
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -919,98 +909,85 @@ class SessionDetailScreen extends StatelessWidget {
     var discipline = session.discipline;
     var gearId = session.gearId ?? controller.userProfile.defaultGearId;
 
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            16,
-            16,
-            MediaQuery.of(ctx).viewInsets.bottom + 20,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('Modifier la sortie', style: CorosText.cardTitle),
-              const SizedBox(height: 12),
-              TextField(
-                controller: titleCtrl,
-                decoration: InputDecoration(
-                  labelText: 'Titre de la sortie',
-                  filled: true,
-                  fillColor: CorosColors.bg,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+        builder: (ctx, setModalState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Modifier la sortie', style: CorosText.cardTitle),
+            const SizedBox(height: 12),
+            TextField(
+              controller: titleCtrl,
+              decoration: InputDecoration(
+                labelText: 'Titre de la sortie',
+                filled: true,
+                fillColor: CorosColors.bg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
                 ),
               ),
+            ),
+            const SizedBox(height: 12),
+            const Text('Discipline', style: CorosText.subLabel),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final d in SkiDiscipline.values)
+                  ChoiceChip(
+                    label: Text(d.label),
+                    selected: discipline == d,
+                    selectedColor: const Color(0xFF143044),
+                    onSelected: (_) => setModalState(() => discipline = d),
+                  ),
+              ],
+            ),
+            if (controller.userProfile.gear.isNotEmpty) ...[
               const SizedBox(height: 12),
-              const Text('Discipline', style: CorosText.subLabel),
+              const Text('Matériel utilisé', style: CorosText.subLabel),
               const SizedBox(height: 6),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  for (final d in SkiDiscipline.values)
+                  for (final g in controller.userProfile.gear)
                     ChoiceChip(
-                      label: Text(d.label),
-                      selected: discipline == d,
-                      selectedColor: const Color(0xFF143044),
-                      onSelected: (_) => setModalState(() => discipline = d),
+                      label: Text(g.name),
+                      selected: gearId == g.id,
+                      selectedColor: const Color(0xFF1A3F2B),
+                      onSelected: (_) => setModalState(() => gearId = g.id),
                     ),
                 ],
               ),
-              if (controller.userProfile.gear.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                const Text('Matériel utilisé', style: CorosText.subLabel),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final g in controller.userProfile.gear)
-                      ChoiceChip(
-                        label: Text(g.name),
-                        selected: gearId == g.id,
-                        selectedColor: const Color(0xFF1A3F2B),
-                        onSelected: (_) => setModalState(() => gearId = g.id),
-                      ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: () {
-                  final nextTitle = titleCtrl.text.trim();
-                  Navigator.of(ctx).pop();
-                  unawaited(
-                    controller.updateSessionMetadata(
-                      session,
-                      title: nextTitle.isEmpty ? session.title : nextTitle,
-                      discipline: discipline,
-                      gearId: gearId,
-                    ),
-                  );
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: CorosColors.corosRed,
-                  foregroundColor: CorosColors.text,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                child: const Text('Enregistrer'),
-              ),
             ],
-          ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: () {
+                final nextTitle = titleCtrl.text.trim();
+                Navigator.of(ctx).pop();
+                unawaited(
+                  controller.updateSessionMetadata(
+                    session,
+                    title: nextTitle.isEmpty ? session.title : nextTitle,
+                    discipline: discipline,
+                    gearId: gearId,
+                  ),
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CorosColors.corosRed,
+                foregroundColor: CorosColors.text,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: const Text('Enregistrer'),
+            ),
+          ],
         ),
       ),
     );

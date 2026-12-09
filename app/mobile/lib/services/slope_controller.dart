@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -129,11 +130,18 @@ class SlopeController extends ChangeNotifier {
   final Map<BootSide, _ActiveSensor> _sensors = {};
   final Stopwatch _monotonicClock = Stopwatch()..start();
   Timer? _syncTimer;
+  Timer? _sessionClockTimer;
 
   // Live telemetry state (Skier tab)
   final List<double> _vibHistory = [];
   final List<double> _loadHistory = [];
   final List<String> _bleLogs = [];
+  final List<GpsFix> _liveGpsFixes = [];
+  DateTime? _sessionStartedAt;
+  double? _liveSpeedKmh;
+  double? _liveAltitudeM;
+  double _liveVerticalDropM = 0.0;
+  double _liveDistanceKm = 0.0;
   int? _liveVibMg;
   double? _liveLoadG;
   double? _liveRollDps;
@@ -183,9 +191,19 @@ class SlopeController extends ChangeNotifier {
   bool get isDownloadingFirmware => _isDownloadingFirmware;
   String? get firmwareReleaseError => _firmwareReleaseError;
   bool get isAnalyzing => _isAnalyzing;
+  SkiDiscipline get selectedDiscipline => _settings.defaultDiscipline;
   bool get recordPhoneGps => _settings.recordPhoneGps;
   bool get isPhoneRecording => _isPhoneRecording;
+  DateTime? get sessionStartedAt => _sessionStartedAt;
+  Duration get sessionElapsed => _sessionStartedAt != null
+      ? DateTime.now().difference(_sessionStartedAt!)
+      : Duration.zero;
   int get recordedGpsPoints => _locationService.pointCount;
+  List<GpsFix> get liveGpsFixes => List.unmodifiable(_liveGpsFixes);
+  double? get liveSpeedKmh => _liveSpeedKmh;
+  double? get liveAltitudeM => _liveAltitudeM;
+  double get liveVerticalDropM => _liveVerticalDropM;
+  double get liveDistanceKm => _liveDistanceKm;
   bool get isBarometerActive => _locationService.isBarometerActive;
   double? get liveBaroPressureHpa => _locationService.liveBaroPressureHpa;
   double? get liveBaroAltDeltaM => _locationService.liveBaroAltDeltaM;
@@ -330,9 +348,19 @@ class SlopeController extends ChangeNotifier {
     );
   }
 
+  Future<void> updateSkiGear(SkiGear updated) async {
+    final list = [
+      for (final g in _userProfile.gear) g.id == updated.id ? updated : g,
+    ];
+    await updateUserProfile(_userProfile.copyWith(gear: list));
+  }
+
   Future<void> removeSkiGear(String gearId) async {
     final list = _userProfile.gear.where((g) => g.id != gearId).toList();
     if (list.isEmpty) {
+      await updateUserProfile(
+        _userProfile.copyWith(gear: const [], clearDefaultGearId: true),
+      );
       return;
     }
     await updateUserProfile(
@@ -349,6 +377,13 @@ class SlopeController extends ChangeNotifier {
     _settings = updated;
     await _storage.saveAppSettings(updated);
     notifyListeners();
+  }
+
+  /// Selects the snow sport before a session and aligns sensor auto-pause
+  /// (ON for alpine/freeride piste lifts, OFF for touring/cross-country climbs).
+  Future<void> setSelectedDiscipline(SkiDiscipline discipline) async {
+    await updateSettings(_settings.copyWith(defaultDiscipline: discipline));
+    await setAutoPauseOnSensors(discipline.prefersAutoPause);
   }
 
   Future<void> setRecordPhoneGps(bool enabled) =>
@@ -684,18 +719,35 @@ class SlopeController extends ChangeNotifier {
   // ==========================================================================
 
   Future<void> startRecordingSession() async {
-    if (_isDumping) {
+    if (_isDumping || isOtaUpdating) {
       return;
     }
     _errorBanner = null;
     _liveCoachTracker.reset();
     _lastAudioCue = null;
+    _liveGpsFixes.clear();
+    _liveSpeedKmh = null;
+    _liveAltitudeM = null;
+    _liveVerticalDropM = 0.0;
+    _liveDistanceKm = 0.0;
+    _sessionStartedAt = DateTime.now();
+    _sessionClockTimer?.cancel();
+    _sessionClockTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => notifyListeners(),
+    );
 
+    final autoPauseOp = _settings.autoPauseSensors
+        ? ConfigOpcode.setAutoPauseOn
+        : ConfigOpcode.setAutoPauseOff;
     for (final s in _sensors.values) {
       s.recT.clear();
       s.recAcc.clear();
       s.recGyr.clear();
       s.recVib.clear();
+      try {
+        await s.handle.writeConfig(Uint8List.fromList([autoPauseOp.byte]));
+      } catch (_) {}
       await s.handle.writeConfig(
         Uint8List.fromList([ConfigOpcode.startRecording.byte]),
       );
@@ -712,6 +764,7 @@ class SlopeController extends ChangeNotifier {
             tempC: st.tempC,
             flashBlocksUsed: st.flashBlocksUsed,
             sampleCounter: st.sampleCounter,
+            pressurePa: st.pressurePa,
           ),
         );
       }
@@ -721,7 +774,16 @@ class SlopeController extends ChangeNotifier {
     if (_settings.recordPhoneGps) {
       gpsStarted = await _locationService.startRecording(
         useBarometer: _settings.useIphoneBarometer,
-        onKinematics: _liveCoachTracker.updateKinematics,
+        onKinematics: ({double? altM, double? speedMps}) {
+          _liveCoachTracker.updateKinematics(altM: altM, speedMps: speedMps);
+          if (altM != null && altM.isFinite) {
+            _liveAltitudeM = altM;
+          }
+          if (speedMps != null && speedMps.isFinite && speedMps >= 0) {
+            _liveSpeedKmh = speedMps * 3.6;
+          }
+        },
+        onFix: _handleLiveGpsFix,
       );
     }
     _isPhoneRecording = true;
@@ -729,9 +791,53 @@ class SlopeController extends ChangeNotifier {
     final baroSuffix =
         _locationService.isBarometerActive ? ' + Baro ±0.1m' : '';
     _addLog(
-      '● Enregistrement démarré '
+      '● Session ${_settings.defaultDiscipline.label} démarrée '
       '(${_sensors.length} capteur(s) BLE${gpsStarted ? ' + GPS$baroSuffix' : ''}).',
     );
+  }
+
+  void _handleLiveGpsFix(GpsFix fix) {
+    if (_liveGpsFixes.isNotEmpty) {
+      final prev = _liveGpsFixes.last;
+      final dM = _haversineMeters(
+        prev.latDeg,
+        prev.lonDeg,
+        fix.latDeg,
+        fix.lonDeg,
+      );
+      if (dM.isFinite && dM < 250.0) {
+        _liveDistanceKm += dM / 1000.0;
+      }
+      final dAlt = fix.altM - prev.altM;
+      if (dAlt.isFinite && dAlt < -0.3 && dAlt > -40.0) {
+        _liveVerticalDropM += -dAlt;
+      }
+    }
+    _liveGpsFixes.add(fix);
+    if (fix.altM.isFinite) {
+      _liveAltitudeM = fix.altM;
+    }
+    if (fix.speedMps.isFinite && fix.speedMps >= 0) {
+      _liveSpeedKmh = fix.speedMps * 3.6;
+    }
+    notifyListeners();
+  }
+
+  static double _haversineMeters(
+    double lat1,
+    double lon1,
+    double lat2,
+    double lon2,
+  ) {
+    const earthR = 6371000.0;
+    final dLat = (lat2 - lat1) * math.pi / 180.0;
+    final dLon = (lon2 - lon1) * math.pi / 180.0;
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * math.pi / 180.0) *
+            math.cos(lat2 * math.pi / 180.0) *
+            math.sin(dLon / 2) *
+            math.sin(dLon / 2);
+    return 2.0 * earthR * math.atan2(math.sqrt(a), math.sqrt(1.0 - a));
   }
 
   Future<void> stopRecordingSession() async {
@@ -739,6 +845,10 @@ class SlopeController extends ChangeNotifier {
       return;
     }
     _errorBanner = null;
+    _sessionClockTimer?.cancel();
+    _sessionClockTimer = null;
+    _sessionStartedAt = null;
+
     for (final s in _sensors.values) {
       await s.handle.writeConfig(
         Uint8List.fromList([ConfigOpcode.stopRecording.byte]),
@@ -756,6 +866,7 @@ class SlopeController extends ChangeNotifier {
             tempC: st.tempC,
             flashBlocksUsed: st.flashBlocksUsed,
             sampleCounter: st.sampleCounter,
+            pressurePa: st.pressurePa,
           ),
         );
       }
@@ -817,6 +928,7 @@ class SlopeController extends ChangeNotifier {
         id: 'sess_${stamp.millisecondsSinceEpoch}',
         title: _storage.formatSessionTitle(stamp),
         createdAtUtc: stamp.toUtc(),
+        discipline: _settings.defaultDiscipline,
         gearId: _userProfile.defaultGearId,
         sources: sources,
       );
@@ -1554,6 +1666,7 @@ class SlopeController extends ChangeNotifier {
   @override
   void dispose() {
     _syncTimer?.cancel();
+    _sessionClockTimer?.cancel();
     for (final s in _sensors.values) {
       unawaited(s.cancelSubscriptions());
     }

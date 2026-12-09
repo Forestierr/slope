@@ -27,6 +27,8 @@ class GpsFix {
 abstract class SlopeLocationService {
   bool get isRecording;
   int get pointCount;
+  List<GpsFix> get liveFixes;
+  GpsFix? get latestFix;
   bool get isBarometerActive;
   double? get liveBaroPressureHpa;
   double? get liveBaroAltDeltaM;
@@ -34,6 +36,7 @@ abstract class SlopeLocationService {
   Future<bool> startRecording({
     bool useBarometer = true,
     void Function({double? altM, double? speedMps})? onKinematics,
+    void Function(GpsFix fix)? onFix,
   });
 
   Future<GpsTrack?> stopRecording();
@@ -61,6 +64,12 @@ class GeolocatorLocationService implements SlopeLocationService {
   int get pointCount => _fixes.length;
 
   @override
+  List<GpsFix> get liveFixes => List.unmodifiable(_fixes);
+
+  @override
+  GpsFix? get latestFix => _fixes.isNotEmpty ? _fixes.last : null;
+
+  @override
   bool get isBarometerActive => _baroActive;
 
   @override
@@ -73,6 +82,7 @@ class GeolocatorLocationService implements SlopeLocationService {
   Future<bool> startRecording({
     bool useBarometer = true,
     void Function({double? altM, double? speedMps})? onKinematics,
+    void Function(GpsFix fix)? onFix,
   }) async {
     _altFuser.reset();
     _baroActive = false;
@@ -138,19 +148,19 @@ class GeolocatorLocationService implements SlopeLocationService {
             ? _altFuser.fuseGpsAltitude(pos.altitude)
             : pos.altitude;
         final speedMps = pos.speed >= 0 ? pos.speed : double.nan;
-        _fixes.add(
-          GpsFix(
-            unixS: pos.timestamp.toUtc().millisecondsSinceEpoch / 1000.0,
-            latDeg: pos.latitude,
-            lonDeg: pos.longitude,
-            altM: fusedAltM,
-            speedMps: speedMps,
-          ),
+        final fix = GpsFix(
+          unixS: pos.timestamp.toUtc().millisecondsSinceEpoch / 1000.0,
+          latDeg: pos.latitude,
+          lonDeg: pos.longitude,
+          altM: fusedAltM,
+          speedMps: speedMps,
         );
+        _fixes.add(fix);
         onKinematics?.call(
           altM: fusedAltM,
           speedMps: speedMps.isFinite ? speedMps : null,
         );
+        onFix?.call(fix);
       },
       onError: (_) {},
     );

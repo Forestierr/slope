@@ -101,3 +101,37 @@ ThemeData buildCorosTheme() => ThemeData(
         behavior: SnackBarBehavior.floating,
       ),
     );
+
+/// Displays a COROS-styled modal bottom sheet that never gets clipped at 50%
+/// height on iPhone: always uses `isScrollControlled: true`, `useSafeArea: true`,
+/// a drag handle, keyboard-aware bottom padding, and vertical scrolling so the
+/// bottom-most button is always reachable.
+Future<T?> showCorosBottomSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  EdgeInsetsGeometry padding = const EdgeInsets.fromLTRB(16, 4, 16, 24),
+}) =>
+    showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: CorosColors.cardElev,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: padding.add(
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+            ),
+            child: builder(ctx),
+          ),
+        ),
+      ),
+    );

@@ -164,67 +164,60 @@ class SessionsTab extends StatelessWidget {
     if (others.isEmpty) {
       return;
     }
-    await showModalBottomSheet<void>(
+    await showCorosBottomSheet<void>(
       context: context,
-      backgroundColor: CorosColors.cardElev,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Fusionner dans « ${target.title} »',
-                  style: CorosText.cardTitle),
-              const SizedBox(height: 6),
-              const Text(
-                'Sélectionne la sortie complémentaire (ex. trace GPS .fit ou '
-                '2ᵉ chaussure .slp) à regrouper avec celle-ci.',
-                style: CorosText.subLabel,
-              ),
-              const SizedBox(height: 12),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 260),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: others.length,
-                  separatorBuilder: (_, index) =>
-                      const Divider(height: 1, color: CorosColors.grid),
-                  itemBuilder: (_, idx) {
-                    final src = others[idx];
-                    return ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        src.title,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        _sourceSummaryLabel(src.sources),
-                        style: CorosText.subLabel,
-                      ),
-                      trailing: const Icon(
-                        Icons.merge_type,
-                        color: CorosColors.sky,
-                      ),
-                      onTap: () {
-                        Navigator.of(ctx).pop();
-                        unawaited(controller.mergeSessions(target, src));
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Fusionner dans « ${target.title} »',
+            style: CorosText.cardTitle,
           ),
-        ),
+          const SizedBox(height: 6),
+          const Text(
+            'Sélectionne la sortie complémentaire (ex. trace GPS .fit ou '
+            '2ᵉ chaussure .slp) à regrouper avec celle-ci.',
+            style: CorosText.subLabel,
+          ),
+          const SizedBox(height: 12),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 280),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: others.length,
+              separatorBuilder: (_, index) =>
+                  const Divider(height: 1, color: CorosColors.grid),
+              itemBuilder: (_, idx) {
+                final src = others[idx];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    src.title,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    _sourceSummaryLabel(src.sources),
+                    style: CorosText.subLabel,
+                  ),
+                  trailing: const Icon(
+                    Icons.merge_type,
+                    color: CorosColors.sky,
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    unawaited(controller.mergeSessions(target, src));
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

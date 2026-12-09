@@ -4,6 +4,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:slope_mobile/core/dsp/analysis_engine.dart';
+import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
 
@@ -439,5 +440,379 @@ class _MapActionPill extends StatelessWidget {
             ],
           ),
         ),
+      );
+}
+
+/// Real-time ski trail map + live telemetry HUD displayed on the Skier tab
+/// whenever a recording session is active.
+class LiveSessionMapCard extends StatefulWidget {
+  const LiveSessionMapCard({
+    required this.disciplineLabel,
+    required this.elapsed,
+    required this.fixes,
+    required this.gpsEnabled,
+    this.speedKmh,
+    this.altitudeM,
+    this.verticalDropM = 0.0,
+    this.distanceKm = 0.0,
+    this.vibMg,
+    this.loadG,
+    this.isAutoPaused = false,
+    this.useOpenSkiMap = true,
+    this.tileProvider,
+    super.key,
+  });
+
+  final String disciplineLabel;
+  final Duration elapsed;
+  final List<GpsFix> fixes;
+  final bool gpsEnabled;
+  final double? speedKmh;
+  final double? altitudeM;
+  final double verticalDropM;
+  final double distanceKm;
+  final int? vibMg;
+  final double? loadG;
+  final bool isAutoPaused;
+  final bool useOpenSkiMap;
+  final TileProvider? tileProvider;
+
+  @override
+  State<LiveSessionMapCard> createState() => _LiveSessionMapCardState();
+}
+
+class _LiveSessionMapCardState extends State<LiveSessionMapCard> {
+  static const LatLng _defaultAlpsCenter = LatLng(45.8326, 6.8652);
+
+  final MapController _mapController = MapController();
+  late final TileProvider _tileProvider;
+  SkiMapStyle _style = SkiMapStyle.darkPistes;
+  bool _followUser = true;
+  bool _mapReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tileProvider = widget.tileProvider ?? SkiMapTiles.createSafeTileProvider();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveSessionMapCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_followUser &&
+        _mapReady &&
+        widget.fixes.isNotEmpty &&
+        widget.fixes.length != oldWidget.fixes.length) {
+      final last = widget.fixes.last;
+      final targetZoom =
+          oldWidget.fixes.isEmpty ? 15.0 : _mapController.camera.zoom;
+      _mapController.move(LatLng(last.latDeg, last.lonDeg), targetZoom);
+    }
+  }
+
+  String _formatElapsed(Duration d) {
+    final totalS = math.max(0, d.inSeconds);
+    final h = totalS ~/ 3600;
+    final m = (totalS % 3600) ~/ 60;
+    final s = totalS % 60;
+    if (h > 0) {
+      return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  void _cycleStyle() {
+    setState(() {
+      _style = switch (_style) {
+        SkiMapStyle.darkPistes => SkiMapStyle.snowRelief,
+        SkiMapStyle.snowRelief => SkiMapStyle.satellite,
+        _ => SkiMapStyle.darkPistes,
+      };
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pts = [
+      for (final f in widget.fixes) LatLng(f.latDeg, f.lonDeg),
+    ];
+    final hasFix = pts.isNotEmpty;
+    final center = hasFix ? pts.last : _defaultAlpsCenter;
+    final isLightBase = _style == SkiMapStyle.snowRelief;
+
+    return CorosCard(
+      padding: EdgeInsets.zero,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.isAutoPaused
+                        ? CorosColors.amber
+                        : CorosColors.corosRed,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${widget.disciplineLabel} · En direct',
+                    style: CorosText.cardTitle,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Text(
+                  _formatElapsed(widget.elapsed),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: CorosColors.text,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 220,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: Stack(
+                children: [
+                  FlutterMap(
+                    mapController: _mapController,
+                    options: MapOptions(
+                      initialCenter: center,
+                      initialZoom: hasFix ? 15.0 : 12.0,
+                      minZoom: 4,
+                      maxZoom: 18,
+                      backgroundColor: isLightBase
+                          ? const Color(0xFFE5EEF5)
+                          : const Color(0xFF0E1521),
+                      onMapReady: () => _mapReady = true,
+                      onPositionChanged: (camera, hasGesture) {
+                        if (hasGesture && _followUser) {
+                          setState(() => _followUser = false);
+                        }
+                      },
+                    ),
+                    children: [
+                      ...buildSkiTileLayers(
+                        style: _style,
+                        tileProvider: _tileProvider,
+                        showPistesOverlay: widget.useOpenSkiMap,
+                      ),
+                      if (pts.length >= 2)
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: pts,
+                              strokeWidth: 4.0,
+                              color: isLightBase
+                                  ? const Color(0xFFE62E2D)
+                                  : CorosColors.gpsFluo,
+                              borderStrokeWidth: 1.5,
+                              borderColor: const Color(0xD80D111A),
+                            ),
+                          ],
+                        ),
+                      if (hasFix)
+                        MarkerLayer(
+                          markers: [
+                            Marker(
+                              point: pts.last,
+                              width: 24,
+                              height: 24,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color:
+                                      CorosColors.cyan.withValues(alpha: 0.28),
+                                ),
+                                alignment: Alignment.center,
+                                child: Container(
+                                  width: 12,
+                                  height: 12,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: CorosColors.cyan,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: _OverlayPill(
+                      !widget.gpsEnabled
+                          ? 'GPS désactivé · IMU seul'
+                          : hasFix
+                              ? 'GPS actif · ${pts.length} pts · '
+                                  '${widget.distanceKm.toStringAsFixed(2)} km'
+                              : 'Acquisition signal GPS...',
+                      fontSize: 10.5,
+                    ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (hasFix && !_followUser) ...[
+                          _MapActionPill(
+                            icon: Icons.my_location,
+                            label: 'Suivre',
+                            onTap: () {
+                              setState(() => _followUser = true);
+                              _mapController.move(
+                                pts.last,
+                                _mapController.camera.zoom,
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        _MapActionPill(
+                          icon: Icons.layers_outlined,
+                          label: _style.label,
+                          onTap: _cycleStyle,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: _LiveHudCell(
+                        label: 'Vitesse',
+                        value: widget.speedKmh != null
+                            ? widget.speedKmh!.toStringAsFixed(1)
+                            : '--',
+                        unit: 'km/h',
+                      ),
+                    ),
+                    Expanded(
+                      child: _LiveHudCell(
+                        label: 'Altitude',
+                        value: widget.altitudeM != null
+                            ? widget.altitudeM!.round().toString()
+                            : '--',
+                        unit: 'm',
+                      ),
+                    ),
+                    Expanded(
+                      child: _LiveHudCell(
+                        label: 'Dénivelé',
+                        value: widget.verticalDropM >= 1.0
+                            ? '-${widget.verticalDropM.round()}'
+                            : '0',
+                        unit: 'm',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Divider(height: 1, color: CorosColors.grid),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _LiveHudCell(
+                        label: 'Distance',
+                        value: widget.distanceKm.toStringAsFixed(2),
+                        unit: 'km',
+                      ),
+                    ),
+                    Expanded(
+                      child: _LiveHudCell(
+                        label: 'Vibration',
+                        value: widget.vibMg != null ? '${widget.vibMg}' : '--',
+                        unit: 'mg',
+                      ),
+                    ),
+                    Expanded(
+                      child: _LiveHudCell(
+                        label: 'Charge',
+                        value: widget.loadG != null
+                            ? widget.loadG!.toStringAsFixed(2)
+                            : '--',
+                        unit: 'g',
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveHudCell extends StatelessWidget {
+  const _LiveHudCell({
+    required this.label,
+    required this.value,
+    required this.unit,
+  });
+
+  final String label;
+  final String value;
+  final String unit;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: CorosText.subLabel),
+          const SizedBox(height: 2),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: CorosColors.text,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 3),
+              Text(
+                unit,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: CorosColors.muted,
+                ),
+              ),
+            ],
+          ),
+        ],
       );
 }

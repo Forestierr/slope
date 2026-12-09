@@ -234,12 +234,20 @@ class _FakeBleTransport implements SlopeBleTransport {
 class _FakeLocationService implements SlopeLocationService {
   bool _recording = false;
   bool _baroActive = false;
+  final List<GpsFix> _fixes = [];
 
   @override
   bool get isRecording => _recording;
 
   @override
-  int get pointCount => _recording ? 12 : 0;
+  int get pointCount =>
+      _fixes.isNotEmpty ? _fixes.length : (_recording ? 12 : 0);
+
+  @override
+  List<GpsFix> get liveFixes => List.unmodifiable(_fixes);
+
+  @override
+  GpsFix? get latestFix => _fixes.isNotEmpty ? _fixes.last : null;
 
   @override
   bool get isBarometerActive => _baroActive;
@@ -254,9 +262,28 @@ class _FakeLocationService implements SlopeLocationService {
   Future<bool> startRecording({
     bool useBarometer = true,
     void Function({double? altM, double? speedMps})? onKinematics,
+    void Function(GpsFix fix)? onFix,
   }) async {
     _recording = true;
     _baroActive = useBarometer;
+    _fixes.clear();
+    const f1 = GpsFix(
+      unixS: 1700000000.0,
+      latDeg: 45.8326,
+      lonDeg: 6.8652,
+      altM: 2250.0,
+      speedMps: 12.0,
+    );
+    const f2 = GpsFix(
+      unixS: 1700000002.0,
+      latDeg: 45.8320,
+      lonDeg: 6.8654,
+      altM: 2238.0,
+      speedMps: 14.5,
+    );
+    _fixes.addAll([f1, f2]);
+    onFix?.call(f1);
+    onFix?.call(f2);
     return true;
   }
 
@@ -788,6 +815,125 @@ void main() {
       );
       expect(res?.stage, OtaStage.rebooting);
       expect(fakeDev.lastFlashedFirmware, firmware);
+      controller.dispose();
+    },
+  );
+
+  test(
+    'Profile avoids SS initials, supports gear edit/delete, sport selector and live session map telemetry',
+    () async {
+      // 1. Default profile & legacy "Skieur Slope" never produce "SS" initials.
+      expect(const UserProfile().initials, 'SA');
+      expect(const UserProfile(displayName: 'Skieur Slope').initials, 'SL');
+      expect(
+        UserProfile.fromJson({'displayName': 'Skieur Slope'}).initials,
+        'SA',
+      );
+
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:06', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+      await controller.initialize();
+      await controller.toggleSensorConnection(BootSide.right);
+
+      // 2. Gear edit and full delete (including last remaining gear item).
+      final initialGear = controller.userProfile.gear.first;
+      await controller.updateSkiGear(
+        SkiGear(
+          id: initialGear.id,
+          name: 'Black Crows Mirus Cor',
+          category: 'All-Mountain',
+          lengthCm: 178,
+          radiusM: 13.0,
+          bootModel: 'Tecnica Mach1 130',
+        ),
+      );
+      expect(controller.userProfile.gear.first.name, 'Black Crows Mirus Cor');
+      await controller.removeSkiGear(initialGear.id);
+      expect(controller.userProfile.gear, isEmpty);
+      expect(controller.userProfile.defaultGearId, isNull);
+
+      // 3. Selecting Touring disables auto-pause on connected sensors; Alpine re-enables it.
+      await controller.setSelectedDiscipline(SkiDiscipline.touring);
+      expect(controller.selectedDiscipline, SkiDiscipline.touring);
+      expect(controller.settings.autoPauseSensors, isFalse);
+      expect(fakeDev.writtenOpcodes.last, ConfigOpcode.setAutoPauseOff.byte);
+
+      await controller.setSelectedDiscipline(SkiDiscipline.alpine);
+      expect(controller.settings.autoPauseSensors, isTrue);
+      expect(fakeDev.writtenOpcodes.last, ConfigOpcode.setAutoPauseOn.byte);
+
+      // 4. Starting a session populates live GPS fixes, speed, altitude, drop & distance.
+      await controller.startRecordingSession();
+      expect(controller.liveGpsFixes.length, 2);
+      expect(controller.liveSpeedKmh, closeTo(14.5 * 3.6, 0.1));
+      expect(controller.liveAltitudeM, closeTo(2238.0, 0.1));
+      expect(controller.liveVerticalDropM, closeTo(12.0, 0.1));
+      expect(controller.liveDistanceKm, greaterThan(0.05));
+
+      await controller.stopRecordingSession();
+      expect(controller.activeSession?.discipline, SkiDiscipline.alpine);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Compact iPhone bottom sheets rise high enough so last action button is reachable',
+    (tester) async {
+      // Simulate compact iPhone SE viewport (375x667) with Face-ID style bottom safe area.
+      tester.view.physicalSize = const Size(375 * 2, 667 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      tester.view.viewPadding = const FakeViewPadding(
+        top: 47 * 2,
+        bottom: 34 * 2,
+      );
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewPadding);
+
+      final fakeAudio = _FakeAudioCoachService();
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:07', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+        audioCoach: fakeAudio,
+      );
+
+      await tester.pumpWidget(SlopeApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      // Open Profil -> Coaching Audio and tap the bottom-most test button.
+      await tester.tap(find.text('Profil'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coaching Audio'));
+      await tester.pumpAndSettle();
+
+      final testBtn = find.text('Tester l\'annonce (valeurs)');
+      await tester.ensureVisible(testBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(testBtn);
+      await tester.pumpAndSettle();
+      expect(fakeAudio.spokenCues.length, 1);
+
+      // Dismiss sheet, switch to Skier -> Réglages and reach the last toggle.
+      Navigator.of(tester.element(testBtn)).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Skier').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Réglages'));
+      await tester.pumpAndSettle();
+
+      final lastToggle = find.text('Calque pistes & remontées OpenSnowMap');
+      await tester.ensureVisible(lastToggle);
+      await tester.pumpAndSettle();
+      expect(lastToggle, findsOneWidget);
+
       controller.dispose();
     },
   );

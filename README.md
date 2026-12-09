@@ -41,18 +41,20 @@ slope/
 │   ├── model.md                    # Modèle physique 3D, auto-calibration PCA & Score Slope
 │   ├── protocol-ble.md             # Contrat binaire GATT BLE, FlashDump 134 o & format .slp
 │   └── validation-protocol.md      # Protocole de tests terrain et runs étalons P1/P2
-├── firmware/                       # Code embarqué C++17 (PlatformIO multi-cibles, v0.4.0)
+├── firmware/                       # Code embarqué C++17 (PlatformIO multi-cibles, v0.5.0)
 │   ├── platformio.ini              # Cibles [xiao_esp32c3] (défaut P1) et [xiao_ble_sense] (nRF52)
+│   ├── partitions_slope_4mb.csv    # Table 4 Mo dual-OTA anti-brick (app0/app1 1,5 Mo) + LittleFS 960 Ko
 │   ├── include/
 │   │   ├── slope_config.h          # Constantes 416/104 Hz, UUIDs GATT, structs binaires packées
 │   │   ├── slope_dsp.h             # Filtres Butterworth 30 Hz & 50-190 Hz RMS, CRC-16, blocs 256 o
 │   │   ├── hal_imu.h               # Pilote I2C GY-LSM6DS3 @ 416 Hz + mode synthétique auto
 │   │   ├── hal_baro.h              # Pilote I2C Bosch BMP390/BMP388 @ 25 Hz (auto-pause télésiège)
 │   │   ├── hal_led.h               # LED RGB WS2812B (RMT D2) / RGB embarquée nRF52840
+│   │   ├── hal_ota.h               # OTA firmware BLE-only dual-slot + SHA-256 + rollback matériel
 │   │   ├── hal_power.h             # Deep Sleep + Wake-on-Motion matériel (LSM6DS3 INT1)
 │   │   ├── hal_storage.h           # Stockage persistant .slp (LittleFS ESP32 / InternalFS nRF52)
 │   │   └── hal_ble.h               # Serveur BLE 5.0 (Arduino-ESP32 4.0 <BLE.h> / Bluefruit)
-│   └── src/main.cpp                # Boucle temps réel 416 Hz, auto-pause piste/rando, FlashDump, CLI
+│   └── src/main.cpp                # Boucle temps réel 416 Hz, auto-pause piste/rando, FlashDump, OTA, CLI
 ├── python/                         # Pipeline scientifique hors-ligne & CLI (tests unitaires)
 │   ├── src/slope/
 │   │   ├── io/                     # Codecs .slp (CRC-16 + pression BMP390), BLE LiveData, .fit / .gpx
@@ -64,10 +66,10 @@ slope/
 │   ├── scripts/                    # demo_simulation, analyze_watch, plot_run, ble_monitor, dump_flash
 │   └── tests/                      # Suite de tests déterministes (unittest / pytest)
 ├── app/                            # Applications mobiles — Design System COROS
-│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, OpenSnowMap, TTS, CMAltimeter)
+│   ├── mobile/                     # App native Flutter (iOS / Android / Linux, BLE 5, OTA GitHub, OpenSnowMap, TTS)
 │   ├── server.py                   # Backend local Python zéro dépendance (API fusion + analyse PWA)
 │   └── web/                        # PWA Dark Mode (Web Bluetooth, carte fluo, Coach)
-├── .github/workflows/              # CI/CD manuelle mobile-build.yml (format/lint/tests, APK & iOS TestFlight)
+├── .github/workflows/              # CI/CD mobile-build.yml (APK/TestFlight) & firmware-release.yml (ESP32 OTA)
 ├── hardware/                       # Schéma de câblage P1 (pcb/) & CAO 3D build123d + moule 3 parties (cad/)
 ├── data/                           # Sessions terrain (raw/ et processed/, ignorés par Git)
 └── AGENTS.md                       # Invariants physiques et conventions pour les assistants IA
