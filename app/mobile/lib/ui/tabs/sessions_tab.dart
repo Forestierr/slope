@@ -6,6 +6,7 @@ import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/ski_discipline_icon.dart';
 
 /// Tab 1: Unified Ski Activities feed (`SkiSession` cards with R/L/GPS badges,
 /// cached KPIs, smart merge between outings, and `.fit`/`.gpx`/`.slp` import).
@@ -306,18 +307,16 @@ class _SessionCard extends StatelessWidget {
                             : const Color(0xFF362916),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Icon(
-                    src.isFused
-                        ? Icons.hub
-                        : src.hasAnySlp
-                            ? Icons.memory
-                            : Icons.route,
-                    size: 19,
-                    color: src.isFused
-                        ? CorosColors.neonGreen
-                        : src.hasAnySlp
-                            ? CorosColors.cyan
-                            : CorosColors.gpsFluo,
+                  child: Center(
+                    child: SkiDisciplineIcon(
+                      discipline: session.discipline,
+                      size: 22,
+                      color: src.isFused
+                          ? CorosColors.neonGreen
+                          : src.hasAnySlp
+                              ? CorosColors.cyan
+                              : CorosColors.gpsFluo,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),

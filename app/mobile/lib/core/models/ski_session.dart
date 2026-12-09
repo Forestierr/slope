@@ -4,10 +4,12 @@ library;
 
 /// Supported snow sports disciplines (aligned with `docs/roadmap.md` § 9).
 enum SkiDiscipline {
-  alpine('alpine', 'Ski Alpin', 'Alpin'),
+  alpine('alpine', 'Ski Piste', 'Piste'),
   freeride('freeride', 'Freeride', 'Freeride'),
+  freestyle('freestyle', 'Freestyle', 'Freestyle'),
   touring('touring', 'Ski de rando', 'Rando'),
-  crossCountry('cross_country', 'Ski de fond', 'Fond');
+  crossCountryClassic('cross_country_classic', 'Fond Classique', 'Classique'),
+  crossCountrySkate('cross_country_skate', 'Fond Skating', 'Skating');
 
   const SkiDiscipline(this.id, this.label, this.shortLabel);
 
@@ -15,15 +17,22 @@ enum SkiDiscipline {
   final String label;
   final String shortLabel;
 
-  /// Piste & Freeride benefit from lift + stillness auto-pause;
-  /// Touring & Cross-Country record climbs continuously.
+  /// Piste, Freeride & Freestyle benefit from lift + stillness auto-pause;
+  /// Touring (peaux de phoque) & Cross-Country record climbs continuously.
   bool get prefersAutoPause =>
-      this == SkiDiscipline.alpine || this == SkiDiscipline.freeride;
+      this == SkiDiscipline.alpine ||
+      this == SkiDiscipline.freeride ||
+      this == SkiDiscipline.freestyle;
 
-  static SkiDiscipline fromId(String? raw) => SkiDiscipline.values.firstWhere(
-        (d) => d.id == raw,
-        orElse: () => SkiDiscipline.alpine,
-      );
+  static SkiDiscipline fromId(String? raw) {
+    if (raw == 'cross_country') {
+      return SkiDiscipline.crossCountryClassic;
+    }
+    return SkiDiscipline.values.firstWhere(
+      (d) => d.id == raw,
+      orElse: () => SkiDiscipline.alpine,
+    );
+  }
 }
 
 /// Audio coaching trigger mode (Phase P4).

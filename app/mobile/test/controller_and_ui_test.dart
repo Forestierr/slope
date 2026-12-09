@@ -921,11 +921,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(fakeAudio.spokenCues.length, 1);
 
-      // Dismiss sheet, switch to Skier -> Réglages and reach the last toggle.
+      // Dismiss sheet, switch to Skier -> verify 6 custom sport icons & open Réglages.
       Navigator.of(tester.element(testBtn)).pop();
       await tester.pumpAndSettle();
       await tester.tap(find.text('Skier').last);
       await tester.pumpAndSettle();
+
+      // All 6 snow sports must render cleanly in the 3x2 grid on compact iPhone.
+      for (final d in SkiDiscipline.values) {
+        expect(find.text(d.shortLabel), findsOneWidget);
+      }
+      expect(SkiDiscipline.values.length, 6);
+      expect(SkiDiscipline.fromId('cross_country'),
+          SkiDiscipline.crossCountryClassic);
+      expect(SkiDiscipline.freestyle.prefersAutoPause, isTrue);
+      expect(SkiDiscipline.touring.prefersAutoPause, isFalse);
+      expect(SkiDiscipline.crossCountryClassic.prefersAutoPause, isFalse);
+      expect(SkiDiscipline.crossCountrySkate.prefersAutoPause, isFalse);
+
+      await tester.tap(find.text('Skating'));
+      await tester.pumpAndSettle();
+      expect(controller.selectedDiscipline, SkiDiscipline.crossCountrySkate);
+
       await tester.tap(find.text('Réglages'));
       await tester.pumpAndSettle();
 

@@ -8,6 +8,7 @@ import 'package:slope_mobile/services/ble_ota_service.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/ski_discipline_icon.dart';
 import 'package:slope_mobile/ui/widgets/ski_trail_map.dart';
 
 /// Tab 2: Live session cockpit (sport selector, session settings, real-time map
@@ -144,21 +145,10 @@ class SensorsTab extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  for (var i = 0; i < SkiDiscipline.values.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 6),
-                    Expanded(
-                      child: _SportChip(
-                        discipline: SkiDiscipline.values[i],
-                        selected: discipline == SkiDiscipline.values[i],
-                        enabled: !anyRec && !isOta,
-                        onTap: () => controller
-                            .setSelectedDiscipline(SkiDiscipline.values[i]),
-                      ),
-                    ),
-                  ],
-                ],
+              SkiDisciplineSelectorGrid(
+                selected: discipline,
+                enabled: !anyRec && !isOta,
+                onSelected: controller.setSelectedDiscipline,
               ),
               const SizedBox(height: 10),
               Text(
@@ -529,22 +519,10 @@ class SensorsTab extends StatelessWidget {
                   // 1. Sport / Discipline
                   const Text('Type de session', style: CorosText.subLabel),
                   const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      for (var i = 0; i < SkiDiscipline.values.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 6),
-                        Expanded(
-                          child: _SportChip(
-                            discipline: SkiDiscipline.values[i],
-                            selected:
-                                s.defaultDiscipline == SkiDiscipline.values[i],
-                            enabled: !anyRec,
-                            onTap: () => controller
-                                .setSelectedDiscipline(SkiDiscipline.values[i]),
-                          ),
-                        ),
-                      ],
-                    ],
+                  SkiDisciplineSelectorGrid(
+                    selected: s.defaultDiscipline,
+                    enabled: !anyRec,
+                    onSelected: controller.setSelectedDiscipline,
                   ),
                   const SizedBox(height: 14),
 
@@ -1320,71 +1298,4 @@ class _ActionButton extends StatelessWidget {
         ),
         child: Text(label, textAlign: TextAlign.center, maxLines: 2),
       );
-}
-
-class _SportChip extends StatelessWidget {
-  const _SportChip({
-    required this.discipline,
-    required this.selected,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final SkiDiscipline discipline;
-  final bool selected;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  IconData get _icon => switch (discipline) {
-        SkiDiscipline.alpine => Icons.downhill_skiing,
-        SkiDiscipline.freeride => Icons.terrain,
-        SkiDiscipline.touring => Icons.hiking,
-        SkiDiscipline.crossCountry => Icons.nordic_walking,
-      };
-
-  @override
-  Widget build(BuildContext context) {
-    final bg = selected ? const Color(0xFF172C40) : CorosColors.bg;
-    final border =
-        selected ? CorosColors.sky.withValues(alpha: 0.7) : CorosColors.grid;
-    final fg = selected
-        ? CorosColors.text
-        : enabled
-            ? CorosColors.muted
-            : CorosColors.muted.withValues(alpha: 0.45);
-
-    return InkWell(
-      onTap: enabled ? onTap : null,
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: border),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              _icon,
-              size: 16,
-              color: selected ? CorosColors.sky : fg,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              discipline.shortLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: fg,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

@@ -10,6 +10,7 @@ import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/screens/fullscreen_chart_screen.dart';
 import 'package:slope_mobile/ui/screens/fullscreen_map_screen.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/ski_discipline_icon.dart';
 import 'package:slope_mobile/ui/widgets/ski_trail_map.dart';
 
 /// Full-page COROS session inspection screen:
@@ -938,6 +939,13 @@ class SessionDetailScreen extends StatelessWidget {
               children: [
                 for (final d in SkiDiscipline.values)
                   ChoiceChip(
+                    avatar: SkiDisciplineIcon(
+                      discipline: d,
+                      size: 16,
+                      color: discipline == d
+                          ? CorosColors.sky
+                          : CorosColors.muted,
+                    ),
                     label: Text(d.label),
                     selected: discipline == d,
                     selectedColor: const Color(0xFF143044),

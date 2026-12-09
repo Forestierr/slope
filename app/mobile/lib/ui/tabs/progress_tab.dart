@@ -4,6 +4,7 @@ import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/ski_discipline_icon.dart';
 
 /// Tab 0: COROS-style Progression dashboard with semicircular Score Slope arc,
 /// carving trend mini-bars, symmetry indicator, season PRs, and last outing card.
@@ -398,6 +399,12 @@ class ProgressTab extends StatelessWidget {
                   const SizedBox(height: 6),
                   Row(
                     children: [
+                      SkiDisciplineIcon(
+                        discipline: lastSession.discipline,
+                        size: 20,
+                        color: CorosColors.sky,
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           lastSession.title,
