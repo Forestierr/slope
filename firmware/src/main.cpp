@@ -1,12 +1,9 @@
 #include <Arduino.h>
 #include <math.h>
 
-#if defined(SLOPE_TARGET_ESP32C3)
-#include <Preferences.h>
-#endif
-
 #include "hal_ble.h"
 #include "hal_imu.h"
+#include "hal_power.h"
 #include "hal_storage.h"
 #include "slope_config.h"
 #include "slope_dsp.h"
@@ -16,12 +13,9 @@ namespace {
 slope::HalImu               g_imu;
 slope::HalStorage           g_storage;
 slope::HalBle               g_ble;
+slope::HalPower             g_power;
 slope::ImuPipeline416To104  g_dsp;
 slope::FlashBlockBuilder    g_block_builder;
-
-#if defined(SLOPE_TARGET_ESP32C3)
-Preferences                 g_prefs;
-#endif
 
 slope::BootSide             g_boot_side        = slope::BootSide::Right;
 uint16_t                    g_session_id       = 1u;
@@ -34,7 +28,16 @@ bool                        g_imu_saturated    = false;
 // Auto-pause Flash sur télésiège / immobilité (préserve la capacité Flash 2 Mo)
 bool                        g_auto_pause_en    = true;
 bool                        g_auto_paused      = false;
+bool                        g_still_tracking   = false;
 uint32_t                    g_still_since_ms   = 0u;
+
+// Gestion d'énergie : Wake-on-Motion & Deep Sleep adaptatif (1 min idle / 3 min BLE ou REC)
+slope::WakeupReason         g_wakeup_reason      = slope::WakeupReason::PowerOn;
+bool                        g_auto_sleep_en      = true;
+bool                        g_can_deep_sleep     = false;
+uint32_t                    g_last_big_motion_ms = 0u;
+uint8_t                     g_big_motion_streak  = 0u;
+bool                        g_prev_ble_connected = false;
 
 slope::SlopeLivePacket      g_live_pkt{};
 uint8_t                     g_live_idx         = 0u;
@@ -71,9 +74,13 @@ uint16_t read_battery_mv() {
 #if defined(VBAT_ENABLE)
     pinMode(VBAT_ENABLE, OUTPUT);
     digitalWrite(VBAT_ENABLE, LOW);
+    delayMicroseconds(50);
 #endif
     analogReadResolution(12);
     const uint32_t raw = static_cast<uint32_t>(analogRead(PIN_VBAT));
+#if defined(VBAT_ENABLE)
+    digitalWrite(VBAT_ENABLE, HIGH); // Coupe le pont diviseur pour éviter toute fuite batterie
+#endif
     // Référence 3.6 V (AR_DEFAULT) sur 4095 pas, facteur pont = (1000 + 510) / 510 ≈ 2.9608
     const float mv = (static_cast<float>(raw) * 3600.0f / 4095.0f) * (1510.0f / 510.0f);
     return static_cast<uint16_t>(mv + 0.5f);
@@ -87,31 +94,11 @@ uint16_t read_battery_mv() {
 #endif
 }
 
-void save_boot_side(slope::BootSide side) {
-#if defined(SLOPE_TARGET_ESP32C3)
-    if (g_prefs.begin("slope", false)) {
-        g_prefs.putUChar("side", static_cast<uint8_t>(side));
-        g_prefs.end();
-    }
-#else
-    (void)side;
-#endif
-}
-
-slope::BootSide load_boot_side() {
-#if defined(SLOPE_TARGET_ESP32C3)
-    slope::BootSide side = slope::BootSide::Right;
-    if (g_prefs.begin("slope", true)) {
-        const uint8_t v = g_prefs.getUChar("side", static_cast<uint8_t>(slope::BootSide::Right));
-        if (v <= static_cast<uint8_t>(slope::BootSide::Unconfigured)) {
-            side = static_cast<slope::BootSide>(v);
-        }
-        g_prefs.end();
-    }
-    return side;
-#else
-    return slope::BootSide::Right;
-#endif
+void save_persisted_config() {
+    slope::PersistedConfig cfg{};
+    cfg.boot_side     = g_boot_side;
+    cfg.auto_pause_en = g_auto_pause_en;
+    (void)g_power.save_config(cfg);
 }
 
 uint8_t current_flags() {
@@ -153,28 +140,142 @@ void update_status_led(uint32_t now_ms) {
 #endif
 }
 
-void update_auto_pause(float ax_g, float ay_g, float az_g,
-                       float gx_dps, float gy_dps, float gz_dps,
-                       uint32_t now_ms) {
-    if (!g_auto_pause_en || g_imu.is_simulated()) {
-        g_auto_paused = false;
-        g_still_since_ms = 0u;
+void update_motion_state(const slope::SlopeSample& decimated, uint32_t now_ms) {
+    if (g_imu.is_simulated()) {
+        g_auto_paused        = false;
+        g_still_tracking     = false;
+        g_still_since_ms     = 0u;
+        g_big_motion_streak  = 0u;
+        g_last_big_motion_ms = now_ms;
         return;
     }
-    const float acc_norm_g = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
-    const float gyro_norm  = sqrtf(gx_dps * gx_dps + gy_dps * gy_dps + gz_dps * gz_dps);
-    // Immobile / télésiège calme : ||a|| proche de 1g et rotation < 5 deg/s
-    const bool is_still = (fabsf(acc_norm_g - 1.0f) < 0.06f) && (gyro_norm < 5.0f);
-    if (is_still) {
-        if (g_still_since_ms == 0u) {
-            g_still_since_ms = now_ms;
-        } else if (!g_auto_paused && (now_ms - g_still_since_ms >= slope::kAutoPauseTimeoutMs)) {
-            g_auto_paused = true;
-            g_storage.flush();
+
+    // Travaille sur le signal filtré LP 30 Hz (104 Hz) pour filtrer le bruit haute fréquence
+    const float ax_g   = static_cast<float>(decimated.ax) / slope::kSampleGToInt16;
+    const float ay_g   = static_cast<float>(decimated.ay) / slope::kSampleGToInt16;
+    const float az_g   = static_cast<float>(decimated.az) / slope::kSampleGToInt16;
+    const float gx_dps = static_cast<float>(decimated.gx) / slope::kSampleDpsToInt16;
+    const float gy_dps = static_cast<float>(decimated.gy) / slope::kSampleDpsToInt16;
+    const float gz_dps = static_cast<float>(decimated.gz) / slope::kSampleDpsToInt16;
+
+    const float acc_norm_g  = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
+    const float acc_delta_g = fabsf(acc_norm_g - 1.0f);
+    const float gyro_norm   = sqrtf(gx_dps * gx_dps + gy_dps * gy_dps + gz_dps * gz_dps);
+
+    // 1. Auto-pause REC (immobilité fine sur télésiège / file d'attente pendant 30 s)
+    if (!g_auto_pause_en) {
+        g_auto_paused    = false;
+        g_still_tracking = false;
+    } else {
+        const bool is_still =
+            (acc_delta_g < slope::kStillAccelTolG) && (gyro_norm < slope::kStillGyroMaxDps);
+        if (is_still) {
+            if (!g_still_tracking) {
+                g_still_tracking = true;
+                g_still_since_ms = now_ms;
+            } else if (!g_auto_paused &&
+                       (now_ms - g_still_since_ms >= slope::kAutoPauseTimeoutMs)) {
+                g_auto_paused = true;
+                g_storage.flush();
+            }
+        } else {
+            g_still_tracking = false;
+            g_auto_paused    = false;
+        }
+    }
+
+    // 2. Détection de gros mouvement soutenu (>= ~48 ms) pour maintenir l'appareil éveillé
+    const bool big_motion = (acc_delta_g > slope::kBigMotionAccelDeltaG) ||
+                            (gyro_norm > slope::kBigMotionGyroMinDps);
+    if (big_motion) {
+        if (g_big_motion_streak < 255u) {
+            ++g_big_motion_streak;
+        }
+        if (g_big_motion_streak >= slope::kBigMotionMinSamples104) {
+            g_last_big_motion_ms = now_ms;
         }
     } else {
-        g_still_since_ms = 0u;
-        g_auto_paused    = false;
+        g_big_motion_streak = 0u;
+    }
+}
+
+uint32_t current_sleep_timeout_ms() {
+    if (g_storage.is_recording()) {
+        return slope::kSleepTimeoutRecordingMs; // 3 min (arrêt propre + veille)
+    }
+    if (g_ble.is_connected()) {
+        return slope::kSleepTimeoutConnectedMs; // 3 min (connecté BLE)
+    }
+    return slope::kSleepTimeoutIdleMs;          // 1 min (non connecté hors REC)
+}
+
+void enter_deep_sleep(const char* reason) {
+    if (!g_can_deep_sleep) {
+        Serial.println("[PWR] Deep sleep bloque (IMU absent/simule ou INT1 non cable)");
+        return;
+    }
+
+    const int int1_pin = g_imu.int1_pin();
+    Serial.printf("[PWR] Preparation deep sleep (%s) | BLE=%s | Rec=%s | INT1=GPIO%d\n",
+                  reason,
+                  g_ble.is_connected() ? "CONNECTED" : "ADV",
+                  g_storage.is_recording() ? "ON" : "OFF",
+                  int1_pin);
+
+    // 1. Flush préventif avant d'armer le Wake-on-Motion (permet d'annuler sans rien casser)
+    g_storage.flush();
+    if (!g_imu.enter_wake_on_motion()) {
+        Serial.println("[PWR] Echec config Wake-on-Motion -> veille annulee");
+        (void)g_imu.reconfigure_active();
+        g_last_big_motion_ms = millis();
+        return;
+    }
+
+    // 2. Si un gros mouvement survient pendant la stabilisation WoM (INT1 == HIGH), on annule
+    if (digitalRead(int1_pin) == HIGH) {
+        Serial.println("[PWR] Mouvement detecte pendant preparation -> veille annulee");
+        (void)g_imu.reconfigure_active();
+        g_last_big_motion_ms = millis();
+        return;
+    }
+
+    // 3. Extinction propre : fermeture Flash/QSPI DPD, arrêt BLE, LED OFF, puis Deep Sleep
+    g_storage.enter_low_power();
+    g_ble.stop();
+#if defined(LED_BUILTIN)
+    digitalWrite(LED_BUILTIN, HIGH); // LED active-bas sur XIAO -> OFF
+#endif
+    Serial.println("[PWR] Entree en Deep Sleep (Wake-on-Motion actif)...");
+    if (!g_power.enter_deep_sleep(int1_pin)) {
+        Serial.println("[PWR] Echec entree deep sleep MCU -> reprise active");
+        (void)g_imu.reconfigure_active();
+        g_last_big_motion_ms = millis();
+    }
+}
+
+void service_power_management(uint32_t now_ms) {
+    const bool ble_conn = g_ble.is_connected();
+    if (ble_conn != g_prev_ble_connected) {
+        g_prev_ble_connected = ble_conn;
+        g_last_big_motion_ms = now_ms; // Fenêtre fraîche à chaque connexion/déconnexion BLE
+    }
+
+    // Ne jamais s'endormir pendant un transfert FlashDump BLE
+    if (g_dump_active) {
+        g_last_big_motion_ms = now_ms;
+        return;
+    }
+
+    if (!g_auto_sleep_en || !g_can_deep_sleep) {
+        return;
+    }
+
+    const uint32_t timeout_ms = current_sleep_timeout_ms();
+    if (now_ms - g_last_big_motion_ms >= timeout_ms) {
+        const char* cause = g_storage.is_recording() ? "3 min immobile (REC)"
+                          : ble_conn                 ? "3 min immobile (BLE)"
+                                                     : "1 min immobile (non connecte)";
+        enter_deep_sleep(cause);
     }
 }
 
@@ -191,7 +292,7 @@ void process_imu_sample_416hz(float ax_g, float ay_g, float az_g,
     }
 
     ++g_samples_104;
-    update_auto_pause(ax_g, ay_g, az_g, gx_dps, gy_dps, gz_dps, now_ms);
+    update_motion_state(decimated, now_ms);
 
     // 1. Remplissage du lot BLE LiveData (10 éch. -> ~10.4 paquets/s)
     if (g_live_idx == 0u) {
@@ -221,11 +322,13 @@ void process_imu_sample_416hz(float ax_g, float ay_g, float az_g,
 }
 
 void on_config_command(slope::ConfigOpcode opcode) {
+    g_last_big_motion_ms = millis();
     switch (opcode) {
         case slope::ConfigOpcode::StartRecording:
             ++g_session_id;
             g_block_builder.reset(g_session_id);
             g_auto_paused    = false;
+            g_still_tracking = false;
             g_still_since_ms = 0u;
             g_storage.start_recording();
             Serial.printf("[CMD] Recording STARTED (session=%u)\n",
@@ -242,22 +345,25 @@ void on_config_command(slope::ConfigOpcode opcode) {
             break;
         case slope::ConfigOpcode::SetBootLeft:
             g_boot_side = slope::BootSide::Left;
-            save_boot_side(g_boot_side);
+            save_persisted_config();
             Serial.println("[CMD] Boot side = LEFT (saved)");
             break;
         case slope::ConfigOpcode::SetBootRight:
             g_boot_side = slope::BootSide::Right;
-            save_boot_side(g_boot_side);
+            save_persisted_config();
             Serial.println("[CMD] Boot side = RIGHT (saved)");
             break;
         case slope::ConfigOpcode::SetAutoPauseOff:
-            g_auto_pause_en = false;
-            g_auto_paused   = false;
-            Serial.println("[CMD] Auto-pause OFF");
+            g_auto_pause_en  = false;
+            g_auto_paused    = false;
+            g_still_tracking = false;
+            save_persisted_config();
+            Serial.println("[CMD] Auto-pause OFF (saved)");
             break;
         case slope::ConfigOpcode::SetAutoPauseOn:
             g_auto_pause_en = true;
-            Serial.println("[CMD] Auto-pause ON");
+            save_persisted_config();
+            Serial.println("[CMD] Auto-pause ON (saved)");
             break;
     }
 }
@@ -265,6 +371,7 @@ void on_config_command(slope::ConfigOpcode opcode) {
 void handle_serial_cli() {
     while (Serial.available() > 0) {
         const char ch = static_cast<char>(Serial.read());
+        g_last_big_motion_ms = millis();
         if (ch == 's') {
             on_config_command(slope::ConfigOpcode::StartRecording);
         } else if (ch == 'p') {
@@ -274,16 +381,32 @@ void handle_serial_cli() {
         } else if (ch == 'a') {
             on_config_command(g_auto_pause_en ? slope::ConfigOpcode::SetAutoPauseOff
                                               : slope::ConfigOpcode::SetAutoPauseOn);
+        } else if (ch == 'w') {
+            g_auto_sleep_en = !g_auto_sleep_en;
+            Serial.printf("[CMD] Auto deep-sleep %s\n", g_auto_sleep_en ? "ON" : "OFF");
+        } else if (ch == 'z') {
+            enter_deep_sleep("commande serie [z]");
         } else if (ch == 'i') {
+            const uint32_t now_ms     = millis();
+            const uint32_t timeout_ms = current_sleep_timeout_ms();
+            const uint32_t idle_ms    = now_ms - g_last_big_motion_ms;
+            const uint32_t rem_s      = (idle_ms < timeout_ms) ? ((timeout_ms - idle_ms) / 1000u) : 0u;
             Serial.printf(
-                "[INFO] IMU=%s (FIFO=%s overruns=%lu) | BLE=%s | Rec=%s (AutoPause=%s) | "
-                "Flash=%lu/%lu blk | Batt=%u mV | Temp=%.2f C\n",
+                "[INFO] Side=%s | Wake=%s | IMU=%s (FIFO=%s INT1=%s overruns=%lu) | BLE=%s | "
+                "Rec=%s (AutoPause=%s) | Sleep=%s (%lus/%lus) | Flash=%lu/%lu blk | "
+                "Batt=%u mV | Temp=%.2f C\n",
+                g_boot_side == slope::BootSide::Left ? "L" : "R",
+                slope::HalPower::wakeup_reason_name(g_wakeup_reason),
                 g_imu.is_simulated() ? "SYNTHETIC_416HZ" : "LSM6DS3_416HZ",
                 g_imu.uses_fifo() ? "ON" : "OFF",
+                g_imu.is_int1_wired() ? "OK" : "NO",
                 static_cast<unsigned long>(g_imu.fifo_overruns()),
                 g_ble.is_connected() ? "CONNECTED" : "ADV",
                 g_storage.is_recording() ? "ON" : "OFF",
                 g_auto_paused ? "PAUSED" : (g_auto_pause_en ? "ARMED" : "OFF"),
+                !g_can_deep_sleep ? "BLOCKED" : (g_auto_sleep_en ? "ARMED" : "OFF"),
+                static_cast<unsigned long>(rem_s),
+                static_cast<unsigned long>(timeout_ms / 1000u),
                 static_cast<unsigned long>(g_storage.blocks_used()),
                 static_cast<unsigned long>(g_storage.capacity_blocks()),
                 static_cast<unsigned>(g_last_batt_mv),
@@ -387,24 +510,40 @@ void service_flash_dump(uint32_t now_ms) {
 } // namespace
 
 void setup() {
+    // Détecte la cause du réveil AVANT Bluefruit.begin() (SoftDevice prend NRF_POWER)
+    g_wakeup_reason = g_power.detect_wakeup_reason();
+
     Serial.begin(115200);
 #if defined(LED_BUILTIN)
     pinMode(LED_BUILTIN, OUTPUT);
     digitalWrite(LED_BUILTIN, HIGH);
 #endif
 
-    const uint32_t t_wait = millis();
-    while (!Serial && (millis() - t_wait < 1500u)) {
-        delay(10);
+    // Sur réveil Wake-on-Motion sur neige, on n'attend pas le port USB afin
+    // de démarrer l'advertising BLE en < 100 ms.
+    if (g_wakeup_reason != slope::WakeupReason::Motion) {
+        const uint32_t t_wait = millis();
+        while (!Serial && (millis() - t_wait < 1500u)) {
+            delay(10);
+        }
     }
 
-    g_boot_side         = load_boot_side();
-    const bool imu_ok   = g_imu.begin();
+    const slope::PersistedConfig cfg = g_power.load_config();
+    g_boot_side                      = cfg.boot_side;
+    g_auto_pause_en                  = cfg.auto_pause_en;
+
+    const int  int1_pin = slope::HalPower::imu_int1_pin();
+    const bool imu_ok   = g_imu.begin(int1_pin);
     const bool flash_ok = g_storage.begin();
     g_session_id        = g_storage.last_session_id();
     g_last_batt_mv      = read_battery_mv();
     (void)g_imu.read_temperature(&g_last_temp_c);
     const bool ble_ok   = g_ble.begin(g_boot_side, on_config_command, on_dump_request);
+
+    // Garde-fou strict : jamais de deep sleep sans IMU physique ET broche INT1 câblée/valide
+    g_can_deep_sleep = (!g_imu.is_simulated()) &&
+                       g_imu.is_int1_wired() &&
+                       slope::HalPower::is_valid_wakeup_pin(int1_pin);
 
     Serial.println("====================================================");
     Serial.printf(" Slope Firmware v%d.%d.%d — Ready\n",
@@ -414,12 +553,20 @@ void setup() {
 #elif defined(SLOPE_TARGET_NRF52840)
     Serial.println(" Target : Seeed Studio XIAO nRF52840 Sense");
 #endif
-    Serial.printf(" IMU    : %s (WHO_AM_I=0x%02X, FIFO=%s, init=%d)\n",
+    Serial.printf(" Wake   : %s\n", slope::HalPower::wakeup_reason_name(g_wakeup_reason));
+    Serial.printf(" IMU    : %s (WHO_AM_I=0x%02X, FIFO=%s, INT1=%s/GPIO%d, init=%d)\n",
                   g_imu.is_simulated() ? "SYNTHETIC SKIER (no GY-LSM6DS3 on I2C)"
                                        : "Physical LSM6DS3 @ 416 Hz",
                   static_cast<unsigned>(g_imu.who_am_i()),
                   g_imu.uses_fifo() ? "ON" : "OFF",
+                  g_imu.is_int1_wired() ? "OK" : "NOT_WIRED",
+                  int1_pin,
                   imu_ok ? 1 : 0);
+    Serial.printf(" Power  : DeepSleep=%s (idle=%lus, BLE/REC=%lus, auto-pause=%lus)\n",
+                  g_can_deep_sleep ? "ARMED (Wake-on-Motion)" : "DISABLED (no IMU/INT1)",
+                  static_cast<unsigned long>(slope::kSleepTimeoutIdleMs / 1000u),
+                  static_cast<unsigned long>(slope::kSleepTimeoutConnectedMs / 1000u),
+                  static_cast<unsigned long>(slope::kAutoPauseTimeoutMs / 1000u));
     Serial.printf(" Flash  : %s (%lu/%lu blocks, last_session=%u)\n",
                   flash_ok ? "OK" : "ERR",
                   static_cast<unsigned long>(g_storage.blocks_used()),
@@ -428,11 +575,14 @@ void setup() {
     Serial.printf(" BLE    : %s (%s)\n",
                   ble_ok ? "Advertising" : "ERR",
                   g_boot_side == slope::BootSide::Left ? "SLOPE-L" : "SLOPE-R");
-    Serial.println(" Serial : [i]=info  [s]=start  [p]=stop  [a]=auto-pause  [v]=verify  [e]=erase");
+    Serial.println(" Serial : [i]=info [s]=start [p]=stop [a]=auto-pause [w]=auto-sleep [z]=sleep [v]=verify [e]=erase");
     Serial.println("====================================================");
 
-    g_next_imu_us  = micros();
-    g_last_stat_ms = millis();
+    const uint32_t boot_ms = millis();
+    g_next_imu_us          = micros();
+    g_last_stat_ms         = boot_ms;
+    g_last_big_motion_ms   = boot_ms;
+    g_prev_ble_connected   = g_ble.is_connected();
 }
 
 void loop() {
@@ -507,4 +657,7 @@ void loop() {
         st.sample_counter    = g_samples_104;
         g_ble.update_status(st);
     }
+
+    // 5. Gestion d'énergie (deep sleep adaptatif + Wake-on-Motion)
+    service_power_management(now_ms);
 }

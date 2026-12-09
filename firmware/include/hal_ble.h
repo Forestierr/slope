@@ -50,7 +50,9 @@ public:
         });
         server_.onDisconnect([this](BLEServer srv, const BLEConnInfo& /*conn*/, uint8_t /*reason*/) {
             connected_ = false;
-            srv.startAdvertising();
+            if (!stopping_) {
+                srv.startAdvertising();
+            }
         });
 
         BLEService svc = server_.createService(BLEUUID(kUuidSlopeService));
@@ -178,6 +180,28 @@ public:
 #endif
     }
 
+    /**
+     * Arrête proprement l'advertising et déconnecte un éventuel pair BLE avant deep sleep.
+     */
+    void stop() {
+#if defined(SLOPE_TARGET_ESP32C3)
+        stopping_ = true;
+        if (BLE.isInitialized()) {
+            BLEAdvertising adv = BLE.getAdvertising();
+            adv.stop();
+            BLE.end(false);
+        }
+        connected_ = false;
+#elif defined(SLOPE_TARGET_NRF52840)
+        Bluefruit.Advertising.restartOnDisconnect(false);
+        Bluefruit.Advertising.stop();
+        if (Bluefruit.connected()) {
+            Bluefruit.disconnect(Bluefruit.connHandle());
+            delay(50);
+        }
+#endif
+    }
+
     bool is_connected() const {
 #if defined(SLOPE_TARGET_ESP32C3)
         return connected_;
@@ -260,6 +284,7 @@ private:
     BLECharacteristic chr_dump_;
     BLECharacteristic chr_status_;
     bool              connected_ = false;
+    bool              stopping_  = false;
 
 #elif defined(SLOPE_TARGET_NRF52840)
     static inline HalBle* s_instance_ = nullptr;

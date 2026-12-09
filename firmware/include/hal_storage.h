@@ -184,6 +184,25 @@ public:
         return true;
     }
 
+    /**
+     * Ferme proprement les descripteurs Flash et passe la mémoire en basse consommation
+     * avant le deep sleep (Deep Power-Down 0xB9 sur QSPI P25Q16H nRF52840).
+     */
+    void enter_low_power() {
+        stop_recording();
+        close_dump_reader();
+        if (!mounted_) return;
+#if defined(SLOPE_TARGET_ESP32C3)
+        LittleFS.end();
+#elif defined(SLOPE_TARGET_NRF52840)
+        qspi_flash_.waitUntilReady();
+        // Commande JEDEC Deep Power-Down (0xB9) -> chute de ~1.5 mA à ~1 uA sur P25Q16H
+        (void)qspi_transport_.runCommand(0xB9u);
+        qspi_flash_.end();
+#endif
+        mounted_ = false;
+    }
+
     bool is_recording() const { return recording_; }
     uint32_t blocks_used() const { return blocks_used_; }
     uint32_t capacity_blocks() const { return capacity_blocks_; }

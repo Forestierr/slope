@@ -18,7 +18,7 @@ Ce dossier contient le firmware embarqué C++17 sous **PlatformIO**, conçu avec
 | `SCL` | **`D5` (`GPIO7`)** | Horloge I²C natif ($400\text{ kHz}$) |
 | `CS` | **`3V3`** *(souvent tiré par défaut sur le PCB GY)* | Force le mode I²C du LSM6DS3 |
 | `SDO` / `SA0` | **`GND`** (adresse `0x6A`) ou **`3V3`** (`0x6B`) | Le firmware scanne automatiquement `0x6A` et `0x6B` |
-| `INT1` *(optionnel)* | **`D1` (`GPIO3`)** | Interruption matérielle FIFO / Wake-on-Motion |
+| `INT1` *(requis pour deep sleep)* | **`D1` (`GPIO3`)** | Interruption matérielle FIFO / Wake-on-Motion (auto-détectée au boot : si absente, le deep sleep est bloqué) |
 
 *Conseil montage ski :* soude des broches rigides (header $2,54\text{ mm}$ ou fils courts soudés + colle chaude/gaine thermo) — évite les câbles Dupont femelles qui vibrent.
 
@@ -33,18 +33,30 @@ pio run -d firmware -e xiao_esp32c3 -t upload
 # 2. Ouvrir le moniteur série interactif
 pio device monitor -d firmware
 # Touches interactives dans le moniteur :
-#   [i] Afficher statut (IMU réel/simulé, FIFO, overruns, BLE, Flash, batterie, température)
+#   [i] Afficher statut (côté L/R, cause réveil, IMU, FIFO, INT1, BLE, Rec, Sleep, Flash, batterie, temp)
 #   [s] Démarrer l'enregistrement Flash (auto-pause activée par défaut)
 #   [p] Arrêter l'enregistrement
-#   [a] Activer / désactiver l'auto-pause Flash (immobilité / télésiège)
+#   [a] Activer / désactiver l'auto-pause Flash (30 s d'immobilité / télésiège)
+#   [w] Activer / désactiver la mise en veille profonde automatique (utile au banc)
+#   [z] Forcer la mise en veille profonde immédiate (test Wake-on-Motion)
 #   [v] Vérifier l'intégrité CRC-16 de tous les blocs enregistrés
 #   [e] Effacer la Flash
 
-# 3. Compiler pour le Seeed XIAO nRF52840 Sense (QSPI 2 Mo + BLE complet)
+# 3. Compiler pour le Seeed XIAO nRF52840 Sense (QSPI 2 Mo + BLE complet + InternalFS L/R)
 pio run -d firmware -e xiao_ble_sense
 ```
+
+### Gestion d'énergie (Wake-on-Motion & Deep Sleep)
+- **Sécurité anti-blocage** : au démarrage, le firmware vérifie la présence d'un IMU physique **et** sonde électriquement la broche `INT1`. En l'absence de capteur physique ou si `INT1` n'est pas câblée, le deep sleep est **strictement désactivé**.
+- **Réveil sur gros mouvement uniquement** : avant de dormir, le LSM6DS3 / LSM6DS3TR-C passe en mode Low-Power ($26\text{ Hz}$, $\pm 4\,g$, gyro et FIFO coupés) avec un seuil de $0{,}50\,g$ maintenu $\approx 77\text{ ms}$ ($2$ cycles) pour ignorer les micro-chocs.
+- **Timeouts adaptatifs** :
+  - **1 min** sans gros mouvement si **non connecté BLE** et hors enregistrement ;
+  - **3 min** sans gros mouvement si **connecté BLE** ou en **enregistrement** (fermeture/flush propre avant veille) ;
+  - **30 s** d'immobilité fine $\rightarrow$ **auto-pause** d'écriture Flash sur télésiège (reprise automatique au mouvement).
+- **Persistance L/R et auto-pause** : sauvegardées en NVS (`Preferences`) sur ESP32-C3 et sur `InternalFS` (Flash interne indépendante de la QSPI `.slp`) sur nRF52840.
 
 ### Codes LED d'état (`LED_BUILTIN`)
 - **Clignotement rapide ($4\text{ Hz}$)** : enregistrement Flash actif en cours de descente.
 - **Allumée fixe** : connecté BLE (hors enregistrement actif).
 - **Flash court toutes les $2\text{ s}$** : prêt / advertising BLE / auto-pause (télésiège ou arrêt).
+- **Éteinte** : veille profonde (*Deep Sleep* / *System OFF*).

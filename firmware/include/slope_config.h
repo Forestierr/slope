@@ -23,8 +23,25 @@ constexpr float    kGyroLsbToDps      = 0.070f;    // Sensibilité typique LSM6D
 constexpr float    kSampleGToInt16    = 32767.0f / kAccelRangeG;
 constexpr float    kSampleDpsToInt16  = 32767.0f / kGyroRangeDps;
 
-constexpr uint32_t kSleepTimeoutMs     = 180000; // Veille après 3 min d'immobilité
-constexpr uint32_t kAutoPauseTimeoutMs = 5000;   // Auto-pause Flash après 5 s d'immobilité / télésiège
+// Gestion d'énergie : timeouts adaptatifs & auto-pause Flash
+constexpr uint32_t kSleepTimeoutIdleMs      = 60000;  // 1 min : veille rapide si non connecté BLE & hors REC
+constexpr uint32_t kSleepTimeoutConnectedMs = 180000; // 3 min : veille si connecté BLE
+constexpr uint32_t kSleepTimeoutRecordingMs = 180000; // 3 min : arrêt propre REC + veille après immobilité prolongée
+constexpr uint32_t kSleepTimeoutMs          = kSleepTimeoutConnectedMs;
+constexpr uint32_t kAutoPauseTimeoutMs      = 30000;  // 30 s  : auto-pause Flash sur télésiège / immobilité
+
+// Seuils logiciels sur signal filtré LP 30 Hz (104 Hz)
+constexpr float    kStillAccelTolG          = 0.08f;  // Immobilité fine (auto-pause REC) : |‖a‖ - 1g| < 0.08 g
+constexpr float    kStillGyroMaxDps         = 6.0f;   // Immobilité fine (auto-pause REC) : ‖ω‖ < 6 deg/s
+constexpr float    kBigMotionAccelDeltaG    = 0.25f;  // Gros mouvement (maintien éveillé) : |‖a‖ - 1g| > 0.25 g
+constexpr float    kBigMotionGyroMinDps     = 25.0f;  // Gros mouvement (maintien éveillé) : ‖ω‖ > 25 deg/s
+constexpr uint8_t  kBigMotionMinSamples104  = 5u;     // Maintenu >= ~48 ms @ 104 Hz (filtre micro-chocs)
+
+// Paramètres matériels Wake-on-Motion LSM6DS3 / LSM6DS3TR-C (FS = +/-4g, ODR = 26 Hz)
+// 1 LSB = 4g / 64 = 62.5 mg -> 8 LSB = 0.50 g ; 2 cycles @ 26 Hz ≈ 77 ms continus
+constexpr uint8_t  kWomThresholdLsb         = 8u;
+constexpr uint8_t  kWomDurationCycles       = 2u;
+
 constexpr uint8_t  kLiveBatchSamples   = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
 constexpr uint8_t  kFlashBlockSamples  = 16;     // 16 échantillons par page Flash de 256 o
 

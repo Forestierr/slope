@@ -17,7 +17,10 @@ namespace slope {
  */
 class HalImu {
 public:
-    bool begin() {
+    bool begin(int int1_pin = -1) {
+        int1_pin_   = int1_pin;
+        int1_wired_ = false;
+
 #if defined(PIN_LSM6DS3TR_C_POWER)
         pinMode(PIN_LSM6DS3TR_C_POWER, OUTPUT);
         digitalWrite(PIN_LSM6DS3TR_C_POWER, HIGH);
@@ -48,10 +51,76 @@ public:
     }
 
     bool is_simulated() const { return simulated_; }
+    bool is_int1_wired() const { return int1_wired_; }
+    int  int1_pin() const { return int1_pin_; }
     bool uses_fifo() const { return fifo_enabled_; }
     uint8_t i2c_address() const { return addr_; }
     uint8_t who_am_i() const { return who_am_i_; }
     uint32_t fifo_overruns() const { return fifo_overruns_; }
+
+    /**
+     * Réactive le mode actif 416 Hz + FIFO (utile si une mise en veille est annulée
+     * suite à un mouvement détecté pendant la phase de préparation WoM).
+     */
+    bool reconfigure_active() {
+        if (simulated_) {
+            return true;
+        }
+        return configure_lsm6ds3();
+    }
+
+    /**
+     * Bascule le LSM6DS3 / LSM6DS3TR-C en mode Wake-on-Motion basse consommation
+     * (~30-40 uA : gyro OFF, FIFO OFF, accel Low-Power 26 Hz +/-4g) avec interruption
+     * active-HAUT sur INT1 uniquement lors d'un mouvement franc (seuil + durée).
+     */
+    bool enter_wake_on_motion(uint8_t ths_lsb = kWomThresholdLsb,
+                              uint8_t dur_cycles = kWomDurationCycles) {
+        if (simulated_ || !int1_wired_) {
+            return false;
+        }
+
+        // 1. Couper FIFO, gyroscope et interruptions actives
+        if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+        if (!write_reg(kRegFifoCtrl5, 0x00u)) return false; // FIFO Bypass (OFF)
+        if (!write_reg(kRegCtrl2G, 0x00u)) return false;    // Gyro Power-Down
+        fifo_enabled_ = false;
+
+        // 2. INT1 actif-HAUT en push-pull (BDU=1, IF_INC=1, H_LACTIVE=0, PP_OD=0)
+        if (!write_reg(kRegCtrl3C, 0x44u)) return false;
+        if (who_am_i_ == 0x69u) {
+            if (!write_reg(kRegCtrl4C, 0x00u)) return false;
+        }
+
+        // 3. Accéléromètre en mode Low-Power (XL_HM_MODE=1) @ 26 Hz, +/-4g
+        //    ODR_XL = 0010b (26 Hz), FS_XL = 10b (+/-4g) -> CTRL1_XL = 0x28
+        if (!write_reg(kRegCtrl6C, 0x10u)) return false;
+        if (!write_reg(kRegCtrl1Xl, 0x28u)) return false;
+
+        // 4. Seuil et durée Wake-Up (1 LSB = 4g / 64 = 62.5 mg ; 1 cycle = 1/26 s ≈ 38.5 ms)
+        const uint8_t clamped_ths = (ths_lsb > 0x3Fu) ? 0x3Fu : ((ths_lsb == 0u) ? 1u : ths_lsb);
+        const uint8_t clamped_dur = (dur_cycles > 3u) ? 3u : dur_cycles;
+        if (!write_reg(kRegWakeUpDur, static_cast<uint8_t>(clamped_dur << 5))) return false;
+        if (!write_reg(kRegWakeUpThs, clamped_ths)) return false;
+
+        // 5. Activation du moteur Wake-Up (SLOPE_FDS=0 -> slope filter, LIR=0 -> impulsion 38 ms)
+        //    - LSM6DS3 (0x69) : TAP_CFG = 0x00
+        //    - LSM6DS3TR-C (0x6A) & LSM6DSO (0x6C) : TAP_CFG bit 7 = INTERRUPTS_ENABLE (0x80)
+        const uint8_t tap_cfg = (who_am_i_ == 0x69u) ? 0x00u : 0x80u;
+        if (!write_reg(kRegTapCfg, tap_cfg)) return false;
+
+        // 6. Stabilisation du filtre slope (3 périodes @ 26 Hz ≈ 120 ms) avant routage INT1
+        delay(120);
+        uint8_t src = 0u;
+        (void)read_regs(kRegWakeUpSrc, &src, 1u);
+
+        // 7. Router l'événement Wake-Up sur INT1 (MD1_CFG bit 5 = INT1_WU = 0x20)
+        if (!write_reg(kRegMd1Cfg, 0x20u)) return false;
+        delay(10);
+        (void)read_regs(kRegWakeUpSrc, &src, 1u);
+        return true;
+    }
 
     /**
      * Retourne le nombre d'échantillons 6 axes complets (6 mots int16 = 12 o)
@@ -180,24 +249,32 @@ public:
     }
 
 private:
-    static constexpr uint8_t kRegFifoCtrl1   = 0x06u;
-    static constexpr uint8_t kRegFifoCtrl2   = 0x07u;
-    static constexpr uint8_t kRegFifoCtrl3   = 0x08u;
-    static constexpr uint8_t kRegFifoCtrl4   = 0x09u;
-    static constexpr uint8_t kRegFifoCtrl5   = 0x0Au;
-    static constexpr uint8_t kRegInt1Ctrl    = 0x0Du;
-    static constexpr uint8_t kRegWhoAmI      = 0x0Fu;
-    static constexpr uint8_t kRegCtrl1Xl     = 0x10u;
-    static constexpr uint8_t kRegCtrl2G      = 0x11u;
-    static constexpr uint8_t kRegCtrl3C      = 0x12u;
-    static constexpr uint8_t kRegCtrl4C      = 0x13u;
-    static constexpr uint8_t kRegOutTempL    = 0x20u;
-    static constexpr uint8_t kRegFifoStatus1 = 0x3Au;
+    static constexpr uint8_t kRegFifoCtrl1    = 0x06u;
+    static constexpr uint8_t kRegFifoCtrl2    = 0x07u;
+    static constexpr uint8_t kRegFifoCtrl3    = 0x08u;
+    static constexpr uint8_t kRegFifoCtrl4    = 0x09u;
+    static constexpr uint8_t kRegFifoCtrl5    = 0x0Au;
+    static constexpr uint8_t kRegInt1Ctrl     = 0x0Du;
+    static constexpr uint8_t kRegWhoAmI       = 0x0Fu;
+    static constexpr uint8_t kRegCtrl1Xl      = 0x10u;
+    static constexpr uint8_t kRegCtrl2G       = 0x11u;
+    static constexpr uint8_t kRegCtrl3C       = 0x12u;
+    static constexpr uint8_t kRegCtrl4C       = 0x13u;
+    static constexpr uint8_t kRegCtrl6C       = 0x15u;
+    static constexpr uint8_t kRegWakeUpSrc    = 0x1Bu;
+    static constexpr uint8_t kRegOutTempL     = 0x20u;
+    static constexpr uint8_t kRegFifoStatus1  = 0x3Au;
     static constexpr uint8_t kRegFifoDataOutL = 0x3Eu;
+    static constexpr uint8_t kRegTapCfg       = 0x58u;
+    static constexpr uint8_t kRegWakeUpThs    = 0x5Bu;
+    static constexpr uint8_t kRegWakeUpDur    = 0x5Cu;
+    static constexpr uint8_t kRegMd1Cfg       = 0x5Eu;
 
     TwoWire* bus_           = &Wire;
     uint8_t  addr_          = 0x6Au;
     uint8_t  who_am_i_      = 0x00u;
+    int      int1_pin_      = -1;
+    bool     int1_wired_    = false;
     bool     simulated_     = true;
     bool     fifo_enabled_  = false;
     uint32_t sim_step_      = 0u;
@@ -227,6 +304,38 @@ private:
         return false;
     }
 
+    /**
+     * Vérifie électriquement que la broche MCU `int1_pin_` est bien reliée à `INT1`
+     * du LSM6DS3 en basculant la polarité push-pull au repos (`H_LACTIVE` 0 <-> 1)
+     * contre les résistances pull-up / pull-down internes du MCU.
+     * Empêche toute mise en deep sleep irréversible si INT1 n'est pas câblée.
+     */
+    bool probe_int1_pin() {
+        if (int1_pin_ < 0) {
+            return false;
+        }
+        // Toutes les sources INT1 coupées -> état repos strictement déterminé par H_LACTIVE
+        if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+
+        // 1. H_LACTIVE=0 (repos LOW en push-pull) vs INPUT_PULLUP MCU -> doit lire LOW
+        if (!write_reg(kRegCtrl3C, 0x44u)) return false;
+        pinMode(int1_pin_, INPUT_PULLUP);
+        delay(2);
+        const int low_read = digitalRead(int1_pin_);
+
+        // 2. H_LACTIVE=1 (repos HIGH en push-pull) vs INPUT_PULLDOWN MCU -> doit lire HIGH
+        if (!write_reg(kRegCtrl3C, 0x64u)) return false;
+        pinMode(int1_pin_, INPUT_PULLDOWN);
+        delay(2);
+        const int high_read = digitalRead(int1_pin_);
+
+        // 3. Restauration actif-HAUT (repos LOW)
+        (void)write_reg(kRegCtrl3C, 0x44u);
+        pinMode(int1_pin_, INPUT_PULLDOWN);
+        return (low_read == LOW) && (high_read == HIGH);
+    }
+
     bool write_reg(uint8_t reg, uint8_t val) {
         bus_->beginTransmission(addr_);
         bus_->write(reg);
@@ -250,6 +359,20 @@ private:
     }
 
     bool configure_lsm6ds3() {
+        // Nettoyage complet d'un éventuel état Wake-on-Motion précédent
+        if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+        if (!write_reg(kRegTapCfg, 0x00u)) return false;
+        if (!write_reg(kRegWakeUpThs, 0x00u)) return false;
+        if (!write_reg(kRegWakeUpDur, 0x00u)) return false;
+        if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        // XL_HM_MODE = 0 (High-Performance obligatoire à 416 Hz)
+        if (!write_reg(kRegCtrl6C, 0x00u)) return false;
+        uint8_t dummy_src = 0u;
+        (void)read_regs(kRegWakeUpSrc, &dummy_src, 1u);
+
+        // Détection matérielle du câblage de INT1 avant d'activer les interruptions FIFO
+        int1_wired_ = probe_int1_pin();
+
         // BDU = 1 (Block Data Update), IF_INC = 1 (auto-increment burst read)
         if (!write_reg(kRegCtrl3C, 0x44u)) return false;
 
@@ -282,7 +405,7 @@ private:
             if (!write_reg(kRegFifoCtrl3, 0x09u)) return false;
             if (!write_reg(kRegFifoCtrl4, 0x00u)) return false;
             // Route FIFO Threshold sur INT1 (bit 3 = INT1_FTH) si broche INT1 câblée
-            (void)write_reg(kRegInt1Ctrl, 0x08u);
+            (void)write_reg(kRegInt1Ctrl, int1_wired_ ? 0x08u : 0x00u);
             // ODR_FIFO = 0110b (416 Hz), FIFO_MODE = 110b (Continuous) -> 0x36
             if (!write_reg(kRegFifoCtrl5, 0x36u)) return false;
             fifo_enabled_ = true;
