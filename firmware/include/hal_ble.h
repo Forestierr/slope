@@ -16,6 +16,8 @@ namespace slope {
 
 using ConfigCommandHandler = void (*)(ConfigOpcode opcode);
 using DumpRequestHandler   = void (*)(uint32_t start_block, uint32_t block_count);
+using OtaControlHandler    = void (*)(const uint8_t* data, size_t len);
+using OtaDataHandler       = void (*)(const uint8_t* data, size_t len);
 
 /**
  * Serveur GATT BLE 5.0 unifié implémentant docs/protocol-ble.md :
@@ -26,9 +28,13 @@ class HalBle {
 public:
     bool begin(BootSide side,
                ConfigCommandHandler cmd_handler,
-               DumpRequestHandler dump_handler = nullptr) {
-        cmd_handler_  = cmd_handler;
-        dump_handler_ = dump_handler;
+               DumpRequestHandler dump_handler = nullptr,
+               OtaControlHandler ota_ctrl_handler = nullptr,
+               OtaDataHandler ota_data_handler = nullptr) {
+        cmd_handler_      = cmd_handler;
+        dump_handler_     = dump_handler;
+        ota_ctrl_handler_ = ota_ctrl_handler;
+        ota_data_handler_ = ota_data_handler;
         const char* dev_name = (side == BootSide::Left)  ? "SLOPE-L"
                              : (side == BootSide::Right) ? "SLOPE-R"
                                                          : "SLOPE-U";
@@ -121,6 +127,30 @@ public:
             BLEProperty::Read | BLEProperty::Notify,
             BLEPermission::ReadOpen);
 
+        chr_ota_ctrl_ = svc.createCharacteristic(
+            BLEUUID(kUuidCharOtaCtrl),
+            BLEProperty::Write | BLEProperty::Notify,
+            BLEPermission::WriteOpen);
+        chr_ota_ctrl_.onWrite([this](BLECharacteristic c, const BLEConnInfo& /*conn*/) {
+            size_t len = 0;
+            const uint8_t* data = c.getValue(&len);
+            if (data != nullptr && len >= 1u && ota_ctrl_handler_ != nullptr) {
+                ota_ctrl_handler_(data, len);
+            }
+        });
+
+        chr_ota_data_ = svc.createCharacteristic(
+            BLEUUID(kUuidCharOtaData),
+            BLEProperty::WriteNR | BLEProperty::Write,
+            BLEPermission::WriteOpen);
+        chr_ota_data_.onWrite([this](BLECharacteristic c, const BLEConnInfo& /*conn*/) {
+            size_t len = 0;
+            const uint8_t* data = c.getValue(&len);
+            if (data != nullptr && len > 0u && ota_data_handler_ != nullptr) {
+                ota_data_handler_(data, len);
+            }
+        });
+
         if (!server_.start()) {
             return false;
         }
@@ -165,6 +195,18 @@ public:
         chr_status_.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
         chr_status_.setFixedLen(sizeof(SlopeStatusPayload));
         chr_status_.begin();
+
+        chr_ota_ctrl_.setProperties(CHR_PROPS_WRITE | CHR_PROPS_NOTIFY);
+        chr_ota_ctrl_.setPermission(SECMODE_OPEN, SECMODE_OPEN);
+        chr_ota_ctrl_.setMaxLen(sizeof(SlopeOtaStartReq));
+        chr_ota_ctrl_.setWriteCallback(on_nrf_ota_ctrl_write);
+        chr_ota_ctrl_.begin();
+
+        chr_ota_data_.setProperties(CHR_PROPS_WRITE_WO_RESP | CHR_PROPS_WRITE);
+        chr_ota_data_.setPermission(SECMODE_OPEN, SECMODE_OPEN);
+        chr_ota_data_.setMaxLen(sizeof(uint32_t) + kOtaMaxPayloadBytes);
+        chr_ota_data_.setWriteCallback(on_nrf_ota_data_write);
+        chr_ota_data_.begin();
 
         Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
         Bluefruit.Advertising.addTxPower();
@@ -272,9 +314,26 @@ public:
 #endif
     }
 
+    void notify_ota_ack(const SlopeOtaAck& ack) {
+        if (!is_connected()) return;
+#if defined(SLOPE_TARGET_ESP32C3)
+        if (chr_ota_ctrl_ && chr_ota_ctrl_.getSubscribedCount() > 0) {
+            chr_ota_ctrl_.notify(reinterpret_cast<const uint8_t*>(&ack), sizeof(ack));
+        }
+#elif defined(SLOPE_TARGET_NRF52840)
+        if (chr_ota_ctrl_.notifyEnabled()) {
+            chr_ota_ctrl_.notify(&ack, sizeof(ack));
+        }
+#else
+        (void)ack;
+#endif
+    }
+
 private:
-    ConfigCommandHandler cmd_handler_  = nullptr;
-    DumpRequestHandler   dump_handler_ = nullptr;
+    ConfigCommandHandler cmd_handler_      = nullptr;
+    DumpRequestHandler   dump_handler_     = nullptr;
+    OtaControlHandler    ota_ctrl_handler_ = nullptr;
+    OtaDataHandler       ota_data_handler_ = nullptr;
 
 #if defined(SLOPE_TARGET_ESP32C3)
     BLEServer         server_;
@@ -283,6 +342,8 @@ private:
     BLECharacteristic chr_sync_;
     BLECharacteristic chr_dump_;
     BLECharacteristic chr_status_;
+    BLECharacteristic chr_ota_ctrl_;
+    BLECharacteristic chr_ota_data_;
     bool              connected_ = false;
     bool              stopping_  = false;
 
@@ -340,12 +401,30 @@ private:
         s_instance_->dump_handler_(start_blk, blk_count);
     }
 
+    static void on_nrf_ota_ctrl_write(uint16_t /*conn_hdl*/, BLECharacteristic* /*chr*/,
+                                      uint8_t* data, uint16_t len) {
+        if (s_instance_ != nullptr && s_instance_->ota_ctrl_handler_ != nullptr &&
+            data != nullptr && len >= 1u) {
+            s_instance_->ota_ctrl_handler_(data, len);
+        }
+    }
+
+    static void on_nrf_ota_data_write(uint16_t /*conn_hdl*/, BLECharacteristic* /*chr*/,
+                                      uint8_t* data, uint16_t len) {
+        if (s_instance_ != nullptr && s_instance_->ota_data_handler_ != nullptr &&
+            data != nullptr && len > 0u) {
+            s_instance_->ota_data_handler_(data, len);
+        }
+    }
+
     BLEService        svc_{kUuidSlopeService};
     BLECharacteristic chr_config_{kUuidCharConfig};
     BLECharacteristic chr_live_{kUuidCharLiveData};
     BLECharacteristic chr_sync_{kUuidCharSync};
     BLECharacteristic chr_dump_{kUuidCharFlashDump};
     BLECharacteristic chr_status_{kUuidCharStatus};
+    BLECharacteristic chr_ota_ctrl_{kUuidCharOtaCtrl};
+    BLECharacteristic chr_ota_data_{kUuidCharOtaData};
 #endif
 };
 

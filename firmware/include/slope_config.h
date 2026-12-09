@@ -53,6 +53,16 @@ constexpr float    kBaroDescentResumeMps    = -0.35f;  // Reprise immédiate au 
 constexpr uint16_t kBaroDescentResumeVibMg  = 300u;    // Ou reprise immédiate sur appui/carving franc
 constexpr uint16_t kBatteryLowMv            = 3550u;   // Seuil alerte LED orange batterie faible (~15 % au froid)
 
+// Paramètres OTA firmware BLE-only (v0.5.0+, ESP32-C3 dual-slot anti-brick)
+constexpr uint16_t kOtaMaxPayloadBytes      = 240u;    // 4 o offset + 240 o payload = 244 o <= MTU 247 - 3
+constexpr uint16_t kOtaWindowBufferBytes    = 4096u;   // Tampon RAM statique = 1 secteur Flash 4 Ko
+constexpr uint16_t kOtaDefaultWindowBytes   = 3840u;   // 16 paquets * 240 o par fenêtre ACK
+constexpr uint16_t kOtaMinBatteryMv         = 3650u;   // Refus OTA si batterie mesurée < 3,65 V
+constexpr uint32_t kOtaRollbackConfirmMs    = 3000u;   // Validation anti-rollback après 3 s de boot sain
+constexpr uint32_t kOtaIdleTimeoutMs        = 20000u;  // Abandon auto si silence BLE > 20 s pendant OTA
+constexpr uint32_t kOtaResyncQuietMs        = 30u;     // Drain rafale avant ACK_WINDOW sur paquet manquant
+constexpr uint32_t kOtaPartialFlushMs       = 250u;    // Flush fenêtre partielle si dernier paquet perdu
+
 constexpr uint8_t  kLiveBatchSamples   = 10;     // 10 échantillons par paquet BLE (~10.4 Hz)
 constexpr uint8_t  kFlashBlockSamples  = 16;     // 16 échantillons par page Flash de 256 o
 
@@ -65,6 +75,8 @@ constexpr const char* kUuidCharLiveData  = "534c0003-4500-4000-8000-00805f9b34fb
 constexpr const char* kUuidCharSync      = "534c0004-4500-4000-8000-00805f9b34fb";
 constexpr const char* kUuidCharFlashDump = "534c0005-4500-4000-8000-00805f9b34fb";
 constexpr const char* kUuidCharStatus    = "534c0006-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharOtaCtrl   = "534c0007-4500-4000-8000-00805f9b34fb";
+constexpr const char* kUuidCharOtaData   = "534c0008-4500-4000-8000-00805f9b34fb";
 
 enum class BootSide : uint8_t {
     Left         = 0,
@@ -79,6 +91,7 @@ constexpr uint8_t kFlagImuSaturated  = (1u << 2); // Saturation accel (+/-16g) o
 constexpr uint8_t kFlagImuSimulated  = (1u << 3); // 1 = Mode synthétique (pas d'IMU physique détecté)
 constexpr uint8_t kFlagAutoPaused    = (1u << 4); // 1 = Enregistrement Flash en pause auto (immobile ou télésiège)
 constexpr uint8_t kFlagBaroPresent   = (1u << 5); // 1 = Baromètre BMP390/BMP388 physique détecté sur I2C
+constexpr uint8_t kFlagOtaActive     = (1u << 6); // 1 = Mise à jour firmware OTA BLE en cours
 
 // Commandes de contrôle pour la caractéristique `Config` (1er octet)
 enum class ConfigOpcode : uint8_t {
@@ -89,6 +102,29 @@ enum class ConfigOpcode : uint8_t {
     SetBootRight    = 0x11,
     SetAutoPauseOff = 0x20, // Désactive auto-pause arrêt + télésiège (ski de rando / ski de fond)
     SetAutoPauseOn  = 0x21, // Active auto-pause arrêt + télésiège (ski alpin de piste, défaut)
+};
+
+// Opcodes de contrôle pour `OtaControl` (`534c0007-...`)
+enum class OtaOpcode : uint8_t {
+    Start  = 0x01,
+    Commit = 0x02,
+    Abort  = 0x03,
+};
+
+// Codes d'état notifiés par le capteur sur `OtaControl`
+enum class OtaStatus : uint8_t {
+    OkReady           = 0x00, // START accepté, prêt à recevoir les paquets OtaData
+    AckWindow         = 0x01, // Fenêtre flashée (ou resynchronisation sur next_offset)
+    CommitOkRebooting = 0x02, // SHA-256 validé + partition boot basculée, reboot imminent
+    Aborted           = 0x03, // OTA annulée proprement, reprise acquisition normale
+    ErrUnsupported    = 0x10, // Cible sans OTA BLE custom (ex. nRF52840 DFU natif)
+    ErrLowBattery     = 0x11, // Tension batterie < 3650 mV
+    ErrRecording      = 0x12, // Enregistrement .slp actif (arrêter REC avant OTA)
+    ErrTooLarge       = 0x13, // Taille firmware nulle ou > partition OTA cible
+    ErrNotActive      = 0x14, // COMMIT reçu sans session active ou transfert incomplet
+    ErrFlashWrite     = 0x15, // Échec esp_ota_begin / esp_ota_write / esp_ota_set_boot_partition
+    ErrSha256Mismatch = 0x16, // Empreinte SHA-256 calculée différente de l'attendue
+    ErrInvalidImage   = 0x17, // Validation binaire ESP-IDF échouée (esp_ota_end)
 };
 
 // ============================================================================
@@ -194,6 +230,28 @@ struct SlopeDumpChunk {
     uint8_t  payload[kDumpChunkBytes];
 };
 static_assert(sizeof(SlopeDumpChunk) == 134, "SlopeDumpChunk must be exactly 134 bytes");
+
+/**
+ * Requête START d'une mise à jour OTA BLE écrite sur `OtaControl` (39 octets).
+ */
+struct SlopeOtaStartReq {
+    uint8_t  opcode;        // OtaOpcode::Start (0x01)
+    uint32_t total_size;    // Taille exacte de l'image .bin (octets)
+    uint8_t  sha256[32];    // Empreinte SHA-256 attendue du .bin complet
+    uint16_t window_bytes;  // Taille de fenêtre souhaitée (0 -> kOtaDefaultWindowBytes)
+};
+static_assert(sizeof(SlopeOtaStartReq) == 39, "SlopeOtaStartReq must be exactly 39 bytes");
+
+/**
+ * Acquittement / état OTA notifié par le capteur sur `OtaControl` (8 octets).
+ */
+struct SlopeOtaAck {
+    uint8_t  status;        // OtaStatus
+    uint8_t  reserved;      // 0
+    uint16_t max_chunk;     // Taille max payload utile OtaData (240 o)
+    uint32_t next_offset;   // Prochain octet attendu par le capteur
+};
+static_assert(sizeof(SlopeOtaAck) == 8, "SlopeOtaAck must be exactly 8 bytes");
 
 #pragma pack(pop)
 

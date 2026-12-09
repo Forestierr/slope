@@ -5,21 +5,26 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 
-/// Connected BLE peripheral exposing the 5 Slope GATT characteristics.
+/// Connected BLE peripheral exposing the Slope GATT characteristics (+ optional v0.5 BLE OTA).
 abstract class SlopeBleDeviceHandle {
   String get id;
   String get name;
+
+  bool get supportsBleOta;
 
   Stream<bool> get connectionStream;
   Stream<Uint8List> get statusNotifications;
   Stream<Uint8List> get liveDataNotifications;
   Stream<Uint8List> get syncNotifications;
   Stream<Uint8List> get flashDumpNotifications;
+  Stream<Uint8List> get otaControlNotifications;
 
   Future<Uint8List> readStatus();
   Future<void> writeConfig(Uint8List payload);
   Future<void> writeSync(Uint8List payload);
   Future<void> writeFlashDumpRequest(Uint8List payload);
+  Future<void> writeOtaControl(Uint8List payload);
+  Future<void> writeOtaData(Uint8List payload);
   Future<void> disconnect();
 }
 
@@ -45,6 +50,8 @@ class FlutterBluePlusTransport implements SlopeBleTransport {
   static final Guid _syncGuid = Guid(SlopeProtocol.uuidCharSync);
   static final Guid _dumpGuid = Guid(SlopeProtocol.uuidCharFlashDump);
   static final Guid _statusGuid = Guid(SlopeProtocol.uuidCharStatus);
+  static final Guid _otaCtrlGuid = Guid(SlopeProtocol.uuidCharOtaCtrl);
+  static final Guid _otaDataGuid = Guid(SlopeProtocol.uuidCharOtaData);
 
   @override
   bool get isSupported =>
@@ -253,17 +260,32 @@ class FlutterBluePlusTransport implements SlopeBleTransport {
               throw StateError('Caractéristique GATT $label introuvable.'),
         );
 
+    BluetoothCharacteristic? findOptionalChar(Guid uuid) {
+      for (final c in slopeSvc.characteristics) {
+        if (c.uuid == uuid) {
+          return c;
+        }
+      }
+      return null;
+    }
+
     final chrConfig = findChar(_configGuid, 'Config');
     final chrLive = findChar(_liveGuid, 'LiveData');
     final chrSync = findChar(_syncGuid, 'Sync');
     final chrDump = findChar(_dumpGuid, 'FlashDump');
     final chrStatus = findChar(_statusGuid, 'Status');
+    final chrOtaCtrl = findOptionalChar(_otaCtrlGuid);
+    final chrOtaData = findOptionalChar(_otaDataGuid);
 
     onLog?.call('Activation des notifications (Status, Live, Sync, Dump)...');
     await chrStatus.setNotifyValue(true);
     await chrLive.setNotifyValue(true);
     await chrSync.setNotifyValue(true);
     await chrDump.setNotifyValue(true);
+    if (chrOtaCtrl != null && chrOtaData != null) {
+      await chrOtaCtrl.setNotifyValue(true);
+      onLog?.call('Service OTA BLE v0.5 détecté.');
+    }
 
     return _FbpDeviceHandle(
       device: found,
@@ -272,6 +294,8 @@ class FlutterBluePlusTransport implements SlopeBleTransport {
       chrSync: chrSync,
       chrDump: chrDump,
       chrStatus: chrStatus,
+      chrOtaCtrl: chrOtaCtrl,
+      chrOtaData: chrOtaData,
     );
   }
 }
@@ -284,12 +308,16 @@ class _FbpDeviceHandle implements SlopeBleDeviceHandle {
     required BluetoothCharacteristic chrSync,
     required BluetoothCharacteristic chrDump,
     required BluetoothCharacteristic chrStatus,
+    BluetoothCharacteristic? chrOtaCtrl,
+    BluetoothCharacteristic? chrOtaData,
   })  : _device = device,
         _chrConfig = chrConfig,
         _chrLive = chrLive,
         _chrSync = chrSync,
         _chrDump = chrDump,
-        _chrStatus = chrStatus;
+        _chrStatus = chrStatus,
+        _chrOtaCtrl = chrOtaCtrl,
+        _chrOtaData = chrOtaData;
 
   final BluetoothDevice _device;
   final BluetoothCharacteristic _chrConfig;
@@ -297,6 +325,8 @@ class _FbpDeviceHandle implements SlopeBleDeviceHandle {
   final BluetoothCharacteristic _chrSync;
   final BluetoothCharacteristic _chrDump;
   final BluetoothCharacteristic _chrStatus;
+  final BluetoothCharacteristic? _chrOtaCtrl;
+  final BluetoothCharacteristic? _chrOtaData;
 
   @override
   String get id => _device.remoteId.str;
@@ -304,6 +334,9 @@ class _FbpDeviceHandle implements SlopeBleDeviceHandle {
   @override
   String get name =>
       _device.platformName.isNotEmpty ? _device.platformName : id;
+
+  @override
+  bool get supportsBleOta => _chrOtaCtrl != null && _chrOtaData != null;
 
   @override
   Stream<bool> get connectionStream => _device.connectionState.map(
@@ -327,6 +360,11 @@ class _FbpDeviceHandle implements SlopeBleDeviceHandle {
       _chrDump.onValueReceived.map(Uint8List.fromList);
 
   @override
+  Stream<Uint8List> get otaControlNotifications => _chrOtaCtrl != null
+      ? _chrOtaCtrl.onValueReceived.map(Uint8List.fromList)
+      : const Stream<Uint8List>.empty();
+
+  @override
   Future<Uint8List> readStatus() async =>
       Uint8List.fromList(await _chrStatus.read());
 
@@ -342,6 +380,27 @@ class _FbpDeviceHandle implements SlopeBleDeviceHandle {
   @override
   Future<void> writeFlashDumpRequest(Uint8List payload) =>
       _chrDump.write(payload);
+
+  @override
+  Future<void> writeOtaControl(Uint8List payload) {
+    final chr = _chrOtaCtrl;
+    if (chr == null) {
+      throw UnsupportedError('OTA BLE non supporté par ce capteur.');
+    }
+    return chr.write(payload);
+  }
+
+  @override
+  Future<void> writeOtaData(Uint8List payload) {
+    final chr = _chrOtaData;
+    if (chr == null) {
+      throw UnsupportedError('OTA BLE non supporté par ce capteur.');
+    }
+    return chr.write(
+      payload,
+      withoutResponse: chr.properties.writeWithoutResponse,
+    );
+  }
 
   @override
   Future<void> disconnect() => _device.disconnect();

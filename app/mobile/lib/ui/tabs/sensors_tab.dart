@@ -1,11 +1,15 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
+import 'package:slope_mobile/services/ble_ota_service.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
 
 /// Tab 1: Dual-sensor BLE connection (`SLOPE-R` / `SLOPE-L`), recording controls,
-/// FlashDump, live 50-190 Hz vibration & centrifugal load telemetry, and BLE log.
+/// FlashDump, BLE-only OTA firmware update, live 50-190 Hz telemetry, and BLE log.
 class SensorsTab extends StatelessWidget {
   const SensorsTab({required this.controller, super.key});
 
@@ -19,17 +23,21 @@ class SensorsTab extends StatelessWidget {
     final anyRec = controller.anyRecording;
     final allAutoPaused = controller.allAutoPaused;
     final isDumping = controller.isDumping;
+    final isOta = controller.isOtaUpdating;
+    final otaProgress = controller.otaProgress;
     final totalBlocks = controller.totalFlashBlocks;
 
     final (recLabel, recTone) = !anyConnected && !controller.isPhoneRecording
         ? ('Hors ligne', PillTone.muted)
-        : isDumping
-            ? ('↓ Transfert...', PillTone.amber)
-            : anyRec && allAutoPaused
-                ? ('⏸ Auto-pause', PillTone.amber)
-                : anyRec
-                    ? ('● REC actif', PillTone.red)
-                    : ('À l\'arrêt', PillTone.green);
+        : isOta
+            ? ('↑ OTA BLE...', PillTone.amber)
+            : isDumping
+                ? ('↓ Transfert...', PillTone.amber)
+                : anyRec && allAutoPaused
+                    ? ('⏸ Auto-pause', PillTone.amber)
+                    : anyRec
+                        ? ('● REC actif', PillTone.red)
+                        : ('À l\'arrêt', PillTone.green);
 
     final vibMg = controller.liveVibMg;
     final (styleLabel, styleTone) = vibMg == null
@@ -88,7 +96,7 @@ class SensorsTab extends StatelessWidget {
                       sideLabel: 'SLOPE-R',
                       isConnected: sensorR != null,
                       isScanning: controller.isScanning,
-                      onPressed: controller.isScanning
+                      onPressed: controller.isScanning || isOta
                           ? null
                           : () => controller.toggleSensorConnection(
                                 BootSide.right,
@@ -101,7 +109,7 @@ class SensorsTab extends StatelessWidget {
                       sideLabel: 'SLOPE-L',
                       isConnected: sensorL != null,
                       isScanning: controller.isScanning,
-                      onPressed: controller.isScanning
+                      onPressed: controller.isScanning || isOta
                           ? null
                           : () => controller.toggleSensorConnection(
                                 BootSide.left,
@@ -111,12 +119,42 @@ class SensorsTab extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 12),
-              _SensorRow(side: BootSide.right, snapshot: sensorR),
+              _SensorRow(
+                side: BootSide.right,
+                snapshot: sensorR,
+                onOtaPressed: sensorR != null &&
+                        sensorR.supportsBleOta &&
+                        !anyRec &&
+                        !isDumping &&
+                        !isOta &&
+                        !controller.isDownloadingFirmware
+                    ? () => _showOtaSheet(context, BootSide.right)
+                    : null,
+              ),
               const Divider(height: 1, color: CorosColors.grid),
-              _SensorRow(side: BootSide.left, snapshot: sensorL),
+              _SensorRow(
+                side: BootSide.left,
+                snapshot: sensorL,
+                onOtaPressed: sensorL != null &&
+                        sensorL.supportsBleOta &&
+                        !anyRec &&
+                        !isDumping &&
+                        !isOta &&
+                        !controller.isDownloadingFirmware
+                    ? () => _showOtaSheet(context, BootSide.left)
+                    : null,
+              ),
             ],
           ),
         ),
+        if (otaProgress != null) ...[
+          const SizedBox(height: 12),
+          _OtaProgressCard(
+            progress: otaProgress,
+            onAbort: controller.abortFirmwareOta,
+            onDismiss: controller.clearOtaStatus,
+          ),
+        ],
         const SizedBox(height: 12),
 
         // 2. Recording & FlashDump Card
@@ -169,6 +207,24 @@ class SensorsTab extends StatelessWidget {
                   ),
                 ],
               ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      controller.settings.autoPauseSensors
+                          ? 'Auto-pause Piste (arrêt + télésiège BMP390)'
+                          : 'Mode Rando / Fond (montées enregistrées)',
+                      style: CorosText.subLabel,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Switch.adaptive(
+                    value: controller.settings.autoPauseSensors,
+                    activeTrackColor: CorosColors.neonGreen,
+                    onChanged: isOta ? null : controller.setAutoPauseOnSensors,
+                  ),
+                ],
+              ),
               const SizedBox(height: 4),
               Wrap(
                 spacing: 6,
@@ -218,7 +274,8 @@ class SensorsTab extends StatelessWidget {
                       onPressed:
                           (!anyConnected && !controller.recordPhoneGps) ||
                                   anyRec ||
-                                  isDumping
+                                  isDumping ||
+                                  isOta
                               ? null
                               : controller.startRecordingSession,
                     ),
@@ -229,7 +286,7 @@ class SensorsTab extends StatelessWidget {
                       label: '■ Stop',
                       bgColor:
                           anyRec ? CorosColors.corosRed : CorosColors.buttonBg,
-                      onPressed: !anyRec || isDumping
+                      onPressed: !anyRec || isDumping || isOta
                           ? null
                           : controller.stopRecordingSession,
                     ),
@@ -238,7 +295,7 @@ class SensorsTab extends StatelessWidget {
                   Expanded(
                     child: _ActionButton(
                       label: 'Effacer',
-                      onPressed: !anyConnected || anyRec || isDumping
+                      onPressed: !anyConnected || anyRec || isDumping || isOta
                           ? null
                           : () => _confirmErase(context),
                     ),
@@ -253,7 +310,7 @@ class SensorsTab extends StatelessWidget {
                         : '↓ Télécharger & Analyser Flash (.slp)'),
                 bgColor: const Color(0xFF143044),
                 fgColor: CorosColors.sky,
-                onPressed: !anyConnected || isDumping
+                onPressed: !anyConnected || isDumping || isOta
                     ? null
                     : controller.runFlashDumpBle,
               ),
@@ -450,24 +507,293 @@ class SensorsTab extends StatelessWidget {
       await controller.eraseSensorsFlash();
     }
   }
+
+  Future<void> _showOtaSheet(BuildContext context, BootSide side) async {
+    if (controller.latestFirmwareRelease == null &&
+        !controller.isCheckingFirmwareRelease) {
+      // Trigger async GitHub check as the sheet opens.
+      controller.checkLatestFirmwareRelease().ignore();
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: CorosColors.cardElev,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (sheetCtx) => ListenableBuilder(
+        listenable: controller,
+        builder: (ctx, _) {
+          final snap = controller.sensorFor(side);
+          final st = snap?.status;
+          final rel = controller.latestFirmwareRelease;
+          final checking = controller.isCheckingFirmwareRelease;
+          final downloading = controller.isDownloadingFirmware;
+          final err = controller.firmwareReleaseError;
+          final hasNewer = rel != null && rel.isNewerThan(st);
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.system_update_alt,
+                        size: 20,
+                        color: CorosColors.cyan,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Mise à jour BLE · ${side.bleName}',
+                          style: CorosText.cardTitle,
+                        ),
+                      ),
+                      if (st != null)
+                        CorosPill(label: 'Actuel ${st.fwVersion}'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: CorosColors.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: CorosColors.grid),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.cloud_download_outlined,
+                              size: 16,
+                              color: CorosColors.sky,
+                            ),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                'GitHub Releases (ESP32-C3)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: checking
+                                  ? null
+                                  : controller.checkLatestFirmwareRelease,
+                              tooltip: 'Vérifier les mises à jour',
+                              icon: checking
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: CorosColors.cyan,
+                                      ),
+                                    )
+                                  : const Icon(Icons.refresh, size: 17),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        if (checking && rel == null)
+                          const Text(
+                            'Recherche de la dernière version sur GitHub...',
+                            style: CorosText.subLabel,
+                          )
+                        else if (rel != null) ...[
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              CorosPill(
+                                label: hasNewer
+                                    ? 'Nouvelle ${rel.displayVersion}'
+                                    : '${rel.displayVersion} (à jour)',
+                                tone:
+                                    hasNewer ? PillTone.green : PillTone.muted,
+                              ),
+                              CorosPill(
+                                label:
+                                    '${(rel.sizeBytes / 1024).toStringAsFixed(0)} Ko',
+                              ),
+                              if (rel.expectedSha256 != null)
+                                const CorosPill(
+                                  label: 'SHA-256 vérifié',
+                                  tone: PillTone.green,
+                                ),
+                            ],
+                          ),
+                          if (rel.releaseNotes.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              rel.releaseNotes,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: CorosText.subLabel,
+                            ),
+                          ],
+                          const SizedBox(height: 10),
+                          _ActionButton(
+                            label: downloading
+                                ? 'Téléchargement GitHub...'
+                                : hasNewer
+                                    ? '↓ Télécharger ${rel.displayVersion} & Flasher (BLE)'
+                                    : '↓ Réinstaller ${rel.displayVersion} (BLE)',
+                            bgColor: const Color(0xFF123247),
+                            fgColor: CorosColors.cyan,
+                            onPressed: downloading || controller.isOtaUpdating
+                                ? null
+                                : () {
+                                    Navigator.of(sheetCtx).pop();
+                                    controller
+                                        .downloadAndInstallReleaseOta(
+                                          side: side,
+                                          release: rel,
+                                        )
+                                        .ignore();
+                                  },
+                          ),
+                        ] else if (err != null)
+                          Text(
+                            err,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: CorosColors.coral,
+                            ),
+                          )
+                        else
+                          const Text(
+                            'Aucune release firmware trouvée.',
+                            style: CorosText.subLabel,
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _ActionButton(
+                    label: 'Importer un fichier .bin local (PlatformIO)',
+                    onPressed: downloading || controller.isOtaUpdating
+                        ? null
+                        : () {
+                            Navigator.of(sheetCtx).pop();
+                            _pickAndStartOta(context, side).ignore();
+                          },
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    '100 % Bluetooth (~25-40 s) · LED violet/cyan · Rollback matériel anti-brick',
+                    textAlign: TextAlign.center,
+                    style: CorosText.subLabel,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _pickAndStartOta(BuildContext context, BootSide side) async {
+    final picked = await FilePicker.platform.pickFiles(
+      dialogTitle: 'Sélectionner firmware.bin (${side.bleName})',
+      type: FileType.custom,
+      allowedExtensions: const ['bin'],
+      withData: true,
+    );
+    if (picked == null || picked.files.isEmpty) {
+      return;
+    }
+    final file = picked.files.first;
+    var bytes = file.bytes;
+    if (bytes == null && file.path != null) {
+      bytes = await File(file.path!).readAsBytes();
+    }
+    if (bytes == null || bytes.isEmpty) {
+      return;
+    }
+
+    if (!context.mounted) {
+      return;
+    }
+    final sizeKb = (bytes.length / 1024.0).toStringAsFixed(1);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CorosColors.cardElev,
+        title: Text('Mettre à jour ${side.bleName} ?'),
+        content: Text(
+          'Fichier : ${file.name} ($sizeKb Ko)\n\n'
+          'Le transfert se fait uniquement en Bluetooth (~30-45 s). '
+          'La LED du capteur clignotera en violet/cyan. '
+          'En cas d\'erreur, le rollback matériel conserve automatiquement '
+          'l\'ancienne version.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Annuler'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(foregroundColor: CorosColors.cyan),
+            child: const Text('Flasher (BLE)'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed ?? false) {
+      await controller.startFirmwareOta(
+        side: side,
+        firmwareBytes: bytes,
+        fileName: file.name,
+      );
+    }
+  }
 }
 
 class _SensorRow extends StatelessWidget {
-  const _SensorRow({required this.side, required this.snapshot});
+  const _SensorRow({
+    required this.side,
+    required this.snapshot,
+    this.onOtaPressed,
+  });
 
   final BootSide side;
   final SensorConnectionSnapshot? snapshot;
+  final VoidCallback? onOtaPressed;
 
   @override
   Widget build(BuildContext context) {
     final st = snapshot?.status;
     final (pillText, pillTone) = snapshot == null
         ? ('Déconnecté', PillTone.muted)
-        : (st != null && st.isRecording && st.isAutoPaused)
-            ? ('⏸ Pause auto', PillTone.amber)
-            : (st != null && st.isRecording)
-                ? ('● REC', PillTone.red)
-                : ('Connecté', PillTone.green);
+        : (st != null && st.isOtaActive)
+            ? ('↑ OTA', PillTone.amber)
+            : (st != null && st.isRecording && st.isAutoPaused)
+                ? ('⏸ Pause auto', PillTone.amber)
+                : (st != null && st.isRecording)
+                    ? ('● REC', PillTone.red)
+                    : ('Connecté', PillTone.green);
+
+    final baroText = st != null && st.hasBaro && st.pressurePa != null
+        ? ' · ${(st.pressurePa! / 100.0).toStringAsFixed(1)} hPa'
+        : '';
 
     final meta = snapshot == null
         ? (side == BootSide.left
@@ -475,7 +801,8 @@ class _SensorRow extends StatelessWidget {
             : 'En attente de connexion BLE...')
         : st != null
             ? 'FW ${st.fwVersion} · ${st.isSimulated ? 'SIM' : 'LSM6DS3'} · '
-                '${st.tempC.toStringAsFixed(1)}°C · Flash: ${st.flashBlocksUsed} blocs'
+                '${st.tempC.toStringAsFixed(1)}°C$baroText · '
+                'Flash: ${st.flashBlocksUsed} blocs'
             : '${snapshot!.deviceName} · Lecture statut...';
 
     final batt = st == null
@@ -510,6 +837,21 @@ class _SensorRow extends StatelessWidget {
               ],
             ),
           ),
+          if (snapshot != null && snapshot!.supportsBleOta) ...[
+            const SizedBox(width: 6),
+            IconButton(
+              onPressed: onOtaPressed,
+              tooltip: 'Mise à jour firmware BLE (.bin)',
+              icon: const Icon(Icons.system_update_alt, size: 18),
+              color: CorosColors.cyan,
+              style: IconButton.styleFrom(
+                backgroundColor: const Color(0xFF123247),
+                disabledBackgroundColor: CorosColors.buttonBg,
+                padding: const EdgeInsets.all(6),
+                minimumSize: const Size(32, 32),
+              ),
+            ),
+          ],
           const SizedBox(width: 8),
           Text(
             batt,
@@ -518,6 +860,101 @@ class _SensorRow extends StatelessWidget {
               fontWeight: FontWeight.w700,
               color: CorosColors.unit,
               fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _OtaProgressCard extends StatelessWidget {
+  const _OtaProgressCard({
+    required this.progress,
+    required this.onAbort,
+    required this.onDismiss,
+  });
+
+  final OtaProgress progress;
+  final VoidCallback onAbort;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (progress.fraction * 100.0).round();
+    final isErr = progress.stage == OtaStage.failed;
+    final isDone = progress.stage == OtaStage.completed ||
+        progress.stage == OtaStage.rebooting;
+    final accent = isErr
+        ? CorosColors.corosRed
+        : isDone
+            ? CorosColors.neonGreen
+            : CorosColors.cyan;
+    final eta = progress.etaSeconds;
+    final etaStr = eta != null ? ' · ~${eta}s restantes' : '';
+
+    return CorosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.system_update_alt, size: 17, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Mise à jour BLE ${progress.side.bleName} · $pct%',
+                  style: CorosText.cardTitle,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (progress.isRunning)
+                TextButton(
+                  onPressed: onAbort,
+                  style: TextButton.styleFrom(
+                    foregroundColor: CorosColors.coral,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 28),
+                  ),
+                  child: const Text('Annuler'),
+                )
+              else
+                TextButton(
+                  onPressed: onDismiss,
+                  style: TextButton.styleFrom(
+                    foregroundColor: CorosColors.muted,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 28),
+                  ),
+                  child: const Text('Fermer'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${progress.fileName}$etaStr',
+            style: CorosText.subLabel,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: progress.stage == OtaStage.preparing ||
+                      progress.stage == OtaStage.verifying
+                  ? null
+                  : progress.fraction,
+              minHeight: 7,
+              backgroundColor: CorosColors.buttonBg,
+              color: accent,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            progress.errorMessage ?? progress.statusMessage,
+            style: TextStyle(
+              fontSize: 12,
+              color: isErr ? CorosColors.coral : CorosColors.text,
             ),
           ),
         ],

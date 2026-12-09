@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:slope_mobile/core/math/vec3.dart';
 
 /// Physical and binary protocol constants strictly synchronized with
@@ -38,6 +39,13 @@ abstract final class SlopeProtocol {
   static const int dumpChunkSize =
       dumpChunkHeaderBytes + dumpChunkPayloadBytes; // 134 bytes
 
+  // BLE-only OTA constants (v0.5.0+, synced with firmware/include/slope_config.h)
+  static const int otaMaxPayloadBytes = 240;
+  static const int otaWindowBufferBytes = 4096;
+  static const int otaDefaultWindowBytes = 3840; // 16 * 240 bytes
+  static const int otaStartReqSize = 39;
+  static const int otaAckSize = 8;
+
   // GATT UUIDs (128-bit Slope Base UUID)
   static const String uuidService = '534c0001-4500-4000-8000-00805f9b34fb';
   static const String uuidCharConfig = '534c0002-4500-4000-8000-00805f9b34fb';
@@ -46,6 +54,8 @@ abstract final class SlopeProtocol {
   static const String uuidCharFlashDump =
       '534c0005-4500-4000-8000-00805f9b34fb';
   static const String uuidCharStatus = '534c0006-4500-4000-8000-00805f9b34fb';
+  static const String uuidCharOtaCtrl = '534c0007-4500-4000-8000-00805f9b34fb';
+  static const String uuidCharOtaData = '534c0008-4500-4000-8000-00805f9b34fb';
 
   // Bit masks for `flags` / `state_flags` / `mode_flags`
   static const int flagBootRight = 1 << 0;
@@ -54,6 +64,7 @@ abstract final class SlopeProtocol {
   static const int flagImuSimulated = 1 << 3;
   static const int flagAutoPaused = 1 << 4;
   static const int flagBaroPresent = 1 << 5;
+  static const int flagOtaActive = 1 << 6;
 }
 
 /// Boot side assignment matching `BootSide` in `slope_config.h`.
@@ -94,6 +105,64 @@ enum ConfigOpcode {
 
   final int byte;
   final String label;
+}
+
+/// Control opcodes written to `OtaControl` characteristic (`534c0007-...`).
+enum OtaOpcode {
+  start(0x01),
+  commit(0x02),
+  abort(0x03);
+
+  const OtaOpcode(this.byte);
+
+  final int byte;
+}
+
+/// Status codes notified by the sensor on `OtaControl` (`534c0007-...`).
+enum OtaStatus {
+  okReady(0x00, 'Capteur prêt pour OTA'),
+  ackWindow(0x01, 'Fenêtre écrite en Flash'),
+  commitOkRebooting(0x02, 'SHA-256 validé — redémarrage du capteur...'),
+  aborted(0x03, 'Mise à jour annulée'),
+  errUnsupported(0x10, 'OTA BLE non supporté par cette cible'),
+  errLowBattery(0x11, 'Batterie trop faible (< 3,65 V) — recharge le capteur'),
+  errRecording(0x12, 'Arrête l\'enregistrement Flash avant la mise à jour'),
+  errTooLarge(0x13, 'Fichier firmware vide ou trop volumineux (> 1,5 Mo)'),
+  errNotActive(0x14, 'Transfert OTA incomplet ou session inactive'),
+  errFlashWrite(0x15, 'Erreur d\'écriture Flash sur le capteur'),
+  errSha256Mismatch(0x16, 'Empreinte SHA-256 invalide (image rejetée)'),
+  errInvalidImage(0x17, 'Image ESP32 invalide (en-tête rejeté)');
+
+  const OtaStatus(this.code, this.message);
+
+  final int code;
+  final String message;
+
+  bool get isError => code >= 0x10;
+
+  static OtaStatus? fromCode(int value) {
+    for (final s in OtaStatus.values) {
+      if (s.code == value) {
+        return s;
+      }
+    }
+    return null;
+  }
+}
+
+/// Decoded `OtaControl` notification frame (`SlopeOtaAck`, 8 bytes little-endian).
+class SlopeOtaAck {
+  const SlopeOtaAck({
+    required this.status,
+    required this.rawStatusCode,
+    required this.maxChunk,
+    required this.nextOffset,
+  });
+
+  final OtaStatus? status;
+  final int rawStatusCode;
+  final int maxChunk;
+  final int nextOffset;
 }
 
 /// Raw decimated IMU sample at 104 Hz (14 bytes on wire).
@@ -193,6 +262,7 @@ class SlopeStatus {
   bool get isSimulated => (stateFlags & SlopeProtocol.flagImuSimulated) != 0;
   bool get isAutoPaused => (stateFlags & SlopeProtocol.flagAutoPaused) != 0;
   bool get hasBaro => (stateFlags & SlopeProtocol.flagBaroPresent) != 0;
+  bool get isOtaActive => (stateFlags & SlopeProtocol.flagOtaActive) != 0;
 
   String get fwVersion => 'v$fwMajor.$fwMinor';
 }
@@ -571,5 +641,64 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
     vibRmsMps2: vibList,
     bootSide: bootSide,
     isSimulated: isSimulated,
+  );
+}
+
+/// Computes the 32-byte SHA-256 digest of [bytes] (matches ESP32 mbedTLS SHA-256).
+Uint8List computeSha256(Uint8List bytes) =>
+    Uint8List.fromList(crypto.sha256.convert(bytes).bytes);
+
+/// Encodes `SlopeOtaStartReq` (39 bytes little-endian) written to `OtaControl`.
+Uint8List encodeOtaStart({
+  required int totalSize,
+  required Uint8List sha256Digest,
+  int windowBytes = SlopeProtocol.otaDefaultWindowBytes,
+}) {
+  if (sha256Digest.length != 32) {
+    throw ArgumentError('SHA-256 doit faire exactement 32 octets.');
+  }
+  final out = Uint8List(SlopeProtocol.otaStartReqSize);
+  final bd = ByteData.sublistView(out);
+  bd.setUint8(0, OtaOpcode.start.byte);
+  bd.setUint32(1, totalSize, Endian.little);
+  out.setRange(5, 37, sha256Digest);
+  bd.setUint16(37, windowBytes, Endian.little);
+  return out;
+}
+
+/// Encodes a 1-byte `COMMIT` or `ABORT` command for `OtaControl`.
+Uint8List encodeOtaControl(OtaOpcode opcode) =>
+    Uint8List.fromList([opcode.byte]);
+
+/// Encodes an `OtaData` packet (`[uint32 offset LE, payload[1..240]]`).
+Uint8List encodeOtaDataChunk({
+  required int offset,
+  required Uint8List payload,
+}) {
+  if (payload.isEmpty || payload.length > SlopeProtocol.otaMaxPayloadBytes) {
+    throw ArgumentError(
+      'Payload OTA invalide (${payload.length} o, max ${SlopeProtocol.otaMaxPayloadBytes}).',
+    );
+  }
+  final out = Uint8List(4 + payload.length);
+  ByteData.sublistView(out).setUint32(0, offset, Endian.little);
+  out.setRange(4, 4 + payload.length, payload);
+  return out;
+}
+
+/// Parses an 8-byte `SlopeOtaAck` notification from `OtaControl`.
+SlopeOtaAck parseOtaAck(Uint8List bytes) {
+  if (bytes.length < SlopeProtocol.otaAckSize) {
+    throw FormatException(
+      'Notification OtaControl trop courte (${bytes.length} o < ${SlopeProtocol.otaAckSize} o).',
+    );
+  }
+  final bd = ByteData.sublistView(bytes);
+  final rawStatus = bd.getUint8(0);
+  return SlopeOtaAck(
+    status: OtaStatus.fromCode(rawStatus),
+    rawStatusCode: rawStatus,
+    maxChunk: bd.getUint16(2, Endian.little),
+    nextOffset: bd.getUint32(4, Endian.little),
   );
 }

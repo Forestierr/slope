@@ -1,0 +1,10 @@
+# Slope 4 MB Flash Partition Table (Seeed XIAO ESP32-C3)
+# Dual OTA slots (1.5 MB each) for BLE-only anti-brick firmware updates with automatic rollback,
+# plus ~960 KB LittleFS partition (~3,700 .slp blocks of 256 B) for offline ski logging.
+#
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x180000,
+app1,     app,  ota_1,   0x190000, 0x180000,
+spiffs,   data, spiffs,  0x310000, 0x0F0000,

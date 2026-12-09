@@ -13,8 +13,10 @@ import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/main.dart';
 import 'package:slope_mobile/services/audio_coach_service.dart';
 import 'package:slope_mobile/services/barometer_service.dart';
+import 'package:slope_mobile/services/ble_ota_service.dart';
 import 'package:slope_mobile/services/ble_transport.dart';
 import 'package:slope_mobile/services/file_share_service.dart';
+import 'package:slope_mobile/services/firmware_release_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/services/session_storage.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
@@ -28,14 +30,28 @@ class _FakeDeviceHandle implements SlopeBleDeviceHandle {
   @override
   final String name;
 
+  @override
+  bool get supportsBleOta => true;
+
   final connectionCtrl = StreamController<bool>.broadcast();
   final statusCtrl = StreamController<Uint8List>.broadcast();
   final liveCtrl = StreamController<Uint8List>.broadcast();
   final syncCtrl = StreamController<Uint8List>.broadcast();
   final dumpCtrl = StreamController<Uint8List>.broadcast();
+  final otaCtrl = StreamController<Uint8List>.broadcast();
 
   final List<int> writtenOpcodes = [];
   Uint8List flashBlocksToDump = Uint8List(0);
+
+  // Simulated ESP32-C3 OTA receiver state
+  int? dropOtaOffsetOnce;
+  int _otaTotalSize = 0;
+  int _otaWindowBytes = SlopeProtocol.otaDefaultWindowBytes;
+  Uint8List _otaExpectedSha = Uint8List(32);
+  final List<int> _otaReceived = [];
+  int _otaWindowAccum = 0;
+  bool _otaResyncPending = false;
+  Uint8List? lastFlashedFirmware;
 
   @override
   Stream<bool> get connectionStream => connectionCtrl.stream;
@@ -53,16 +69,29 @@ class _FakeDeviceHandle implements SlopeBleDeviceHandle {
   Stream<Uint8List> get flashDumpNotifications => dumpCtrl.stream;
 
   @override
+  Stream<Uint8List> get otaControlNotifications => otaCtrl.stream;
+
+  void _emitOtaAck(OtaStatus status, int nextOffset) {
+    final b = Uint8List(8);
+    final bd = ByteData.sublistView(b);
+    bd.setUint8(0, status.code);
+    bd.setUint16(2, SlopeProtocol.otaMaxPayloadBytes, Endian.little);
+    bd.setUint32(4, nextOffset, Endian.little);
+    otaCtrl.add(b);
+  }
+
+  @override
   Future<Uint8List> readStatus() async {
-    final b = Uint8List(16);
+    final b = Uint8List(20);
     final bd = ByteData.sublistView(b);
     bd.setUint8(0, 0);
-    bd.setUint8(1, 3);
+    bd.setUint8(1, 5);
     bd.setUint8(2, 1);
-    bd.setUint8(3, SlopeProtocol.flagBootRight);
+    bd.setUint8(3, SlopeProtocol.flagBootRight | SlopeProtocol.flagBaroPresent);
     bd.setUint16(4, 4050, Endian.little);
     bd.setInt16(6, -500, Endian.little);
     bd.setUint32(8, flashBlocksToDump.length ~/ 256, Endian.little);
+    bd.setUint32(16, 1013250, Endian.little);
     return b;
   }
 
@@ -107,6 +136,68 @@ class _FakeDeviceHandle implements SlopeBleDeviceHandle {
   }
 
   @override
+  Future<void> writeOtaControl(Uint8List payload) async {
+    final op = payload.first;
+    if (op == OtaOpcode.start.byte) {
+      final bd = ByteData.sublistView(payload);
+      _otaTotalSize = bd.getUint32(1, Endian.little);
+      _otaExpectedSha = Uint8List.fromList(payload.sublist(5, 37));
+      _otaWindowBytes = bd.getUint16(37, Endian.little);
+      _otaReceived.clear();
+      _otaWindowAccum = 0;
+      _otaResyncPending = false;
+      _emitOtaAck(OtaStatus.okReady, 0);
+    } else if (op == OtaOpcode.commit.byte) {
+      final actual = Uint8List.fromList(_otaReceived);
+      final digest = computeSha256(actual);
+      var match = actual.length == _otaTotalSize && digest.length == 32;
+      for (var i = 0; i < 32 && match; i++) {
+        if (digest[i] != _otaExpectedSha[i]) {
+          match = false;
+        }
+      }
+      if (!match) {
+        _emitOtaAck(OtaStatus.errSha256Mismatch, actual.length);
+        return;
+      }
+      lastFlashedFirmware = actual;
+      _emitOtaAck(OtaStatus.commitOkRebooting, actual.length);
+    } else if (op == OtaOpcode.abort.byte) {
+      _otaReceived.clear();
+      _emitOtaAck(OtaStatus.aborted, 0);
+    }
+  }
+
+  @override
+  Future<void> writeOtaData(Uint8List payload) async {
+    final offset = ByteData.sublistView(payload).getUint32(0, Endian.little);
+    final data = payload.sublist(4);
+    if (dropOtaOffsetOnce == offset) {
+      dropOtaOffsetOnce = null;
+      return; // Simulate dropped BLE packet
+    }
+    if (_otaResyncPending) {
+      return;
+    }
+    if (offset == _otaReceived.length) {
+      _otaReceived.addAll(data);
+      _otaWindowAccum += data.length;
+      if (_otaWindowAccum >= _otaWindowBytes ||
+          _otaReceived.length == _otaTotalSize) {
+        _otaWindowAccum = 0;
+        _emitOtaAck(OtaStatus.ackWindow, _otaReceived.length);
+      }
+    } else if (offset > _otaReceived.length) {
+      _otaResyncPending = true;
+      _otaWindowAccum = 0;
+      scheduleMicrotask(() {
+        _otaResyncPending = false;
+        _emitOtaAck(OtaStatus.ackWindow, _otaReceived.length);
+      });
+    }
+  }
+
+  @override
   Future<void> disconnect() async {
     connectionCtrl.add(false);
     await connectionCtrl.close();
@@ -114,6 +205,7 @@ class _FakeDeviceHandle implements SlopeBleDeviceHandle {
     await liveCtrl.close();
     await syncCtrl.close();
     await dumpCtrl.close();
+    await otaCtrl.close();
   }
 }
 
@@ -544,4 +636,179 @@ void main() {
       controller.dispose();
     },
   );
+
+  test(
+    'BLE-only OTA streams firmware.bin with packet-loss resync, SHA-256 and reboot completion',
+    () async {
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:04', name: 'SLOPE-R')
+        ..dropOtaOffsetOnce =
+            240; // Drop 2nd chunk of 1st window to test resync
+
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+        otaService: BleOtaService(
+          windowBytes: 960,
+          chunkDelay: Duration.zero,
+        ),
+      );
+      await controller.initialize();
+      await controller.toggleSensorConnection(BootSide.right);
+      expect(controller.sensorFor(BootSide.right)?.supportsBleOta, isTrue);
+
+      // 1. Reject non-ESP32 binary magic byte before touching BLE
+      final badRes = await controller.startFirmwareOta(
+        side: BootSide.right,
+        firmwareBytes: Uint8List.fromList([0x00, 0x01, 0x02, 0x03]),
+        fileName: 'not_esp32.bin',
+      );
+      expect(badRes?.stage, OtaStage.failed);
+      expect(fakeDev.lastFlashedFirmware, isNull);
+
+      // 2. Valid ESP32-C3 image (magic 0xE9, 5000 bytes spanning 6 windows)
+      final firmware = Uint8List(5000);
+      firmware[0] = BleOtaService.esp32ImageMagic;
+      for (var i = 1; i < firmware.length; i++) {
+        firmware[i] = (i * 31 + 7) & 0xFF;
+      }
+
+      final okRes = await controller.startFirmwareOta(
+        side: BootSide.right,
+        firmwareBytes: firmware,
+        fileName: 'slope_esp32c3_v0.5.0.bin',
+      );
+      expect(okRes?.stage, OtaStage.rebooting);
+      expect(okRes?.retries, greaterThanOrEqualTo(1));
+      expect(fakeDev.lastFlashedFirmware, firmware);
+
+      // 3. Sensor disconnects to reboot -> OTA card transitions to completed
+      fakeDev.connectionCtrl.add(false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.otaProgress?.stage, OtaStage.completed);
+
+      controller.dispose();
+    },
+  );
+
+  test(
+    'GitHub Releases discovery parses manifest and downloads firmware for BLE OTA',
+    () async {
+      final firmware = Uint8List(4200);
+      firmware[0] = BleOtaService.esp32ImageMagic;
+      for (var i = 1; i < firmware.length; i++) {
+        firmware[i] = (i * 19 + 5) & 0xFF;
+      }
+      final shaHex = computeSha256(firmware)
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+
+      // 1. Parse GitHub Releases API JSON (skips draft & non-firmware releases)
+      final parsed = FirmwareReleaseInfo.selectFromGitHubReleases([
+        {
+          'tag_name': 'fw-v9.9.9',
+          'draft': true,
+          'assets': [
+            {
+              'name': 'slope-esp32c3-v9.9.9.bin',
+              'browser_download_url': 'https://example.invalid/draft.bin',
+            },
+          ],
+        },
+        {
+          'tag_name': 'mobile-v0.5.0',
+          'draft': false,
+          'assets': [
+            {
+              'name': 'slope-android.apk',
+              'browser_download_url': 'https://example.invalid/app.apk',
+            },
+          ],
+        },
+        {
+          'tag_name': 'fw-v0.6.0',
+          'draft': false,
+          'prerelease': false,
+          'body': 'Fallback body notes',
+          'published_at': '2026-12-09T15:00:00Z',
+          'assets': [
+            {
+              'name': 'slope-esp32c3-v0.6.0.bin',
+              'size': firmware.length,
+              'browser_download_url': 'https://example.invalid/fw.bin',
+            },
+            {
+              'name': 'firmware-manifest.json',
+              'browser_download_url': 'https://example.invalid/manifest.json',
+            },
+          ],
+        },
+      ]);
+      expect(parsed, isNotNull);
+      expect(parsed!.manifestUrl, 'https://example.invalid/manifest.json');
+      final release = parsed.release.withManifest({
+        'version': '0.6.0',
+        'major': 0,
+        'minor': 6,
+        'patch': 0,
+        'size_bytes': firmware.length,
+        'sha256': shaHex,
+        'notes': 'Amélioration filtre BMP390',
+      });
+      expect(release.displayVersion, 'v0.6.0');
+      expect(release.expectedSha256, shaHex);
+      expect(release.releaseNotes, 'Amélioration filtre BMP390');
+
+      // 2. End-to-end checkLatestFirmwareRelease -> downloadAndInstallReleaseOta
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:05', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+        otaService: BleOtaService(windowBytes: 960, chunkDelay: Duration.zero),
+        firmwareReleaseClient: _FakeFirmwareReleaseClient(
+          release: release,
+          firmwareBytes: firmware,
+        ),
+      );
+      await controller.initialize();
+      await controller.toggleSensorConnection(BootSide.right);
+      expect(
+        release.isNewerThan(controller.sensorFor(BootSide.right)?.status),
+        isTrue,
+      );
+
+      final found = await controller.checkLatestFirmwareRelease();
+      expect(found?.version, '0.6.0');
+
+      final res = await controller.downloadAndInstallReleaseOta(
+        side: BootSide.right,
+      );
+      expect(res?.stage, OtaStage.rebooting);
+      expect(fakeDev.lastFlashedFirmware, firmware);
+      controller.dispose();
+    },
+  );
+}
+
+class _FakeFirmwareReleaseClient implements FirmwareReleaseClient {
+  _FakeFirmwareReleaseClient({
+    required this.release,
+    required this.firmwareBytes,
+  });
+
+  final FirmwareReleaseInfo release;
+  final Uint8List firmwareBytes;
+
+  @override
+  Future<FirmwareReleaseInfo?> fetchLatestEsp32Release({
+    String repoSlug = FirmwareReleaseClient.defaultRepoSlug,
+  }) async =>
+      release;
+
+  @override
+  Future<Uint8List> downloadFirmware(FirmwareReleaseInfo release) async =>
+      firmwareBytes;
 }

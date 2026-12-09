@@ -19,6 +19,7 @@ enum class LedState : uint8_t {
     Recording,     // Rouge clignotant 4 Hz (enregistrement Flash actif en descente)
     AutoPaused,    // Ambre flash lent (auto-pause arrêt ou télésiège)
     LowBattery,    // Orange double-flash prioritaire (batterie faible < 3,55 V)
+    OtaUpdating,   // Violet/cyan pulsé (mise à jour firmware BLE OTA en cours)
 };
 
 /**
@@ -132,6 +133,20 @@ public:
                 }
                 break;
             }
+
+            case LedState::OtaUpdating: {
+                // Alternance rapide violet / cyan (mise à jour firmware OTA BLE en cours)
+                if (((now_ms / 180u) % 2u) == 0u) {
+                    r = 28u;
+                    g = 0u;
+                    b = 40u;
+                } else {
+                    r = 0u;
+                    g = 24u;
+                    b = 36u;
+                }
+                break;
+            }
         }
         set_rgb(r, g, b);
     }
@@ -163,7 +178,7 @@ private:
 #if defined(SLOPE_TARGET_ESP32C3)
         const int pin = rgb_pin();
         if (pin >= 0) {
-            neopixelWrite(pin, r, g, b);
+            rgbLedWrite(pin, r, g, b);
         }
 #if defined(LED_BUILTIN)
         const bool any_on = (r | g | b) != 0u;

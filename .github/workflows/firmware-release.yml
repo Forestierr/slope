@@ -1,0 +1,204 @@
+name: Build & Publish Slope Firmware (ESP32-C3 OTA)
+
+on:
+  push:
+    tags:
+      - 'fw-v*'
+  pull_request:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-release.yml'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publier une GitHub Release téléchargeable depuis l app mobile (OTA BLE)'
+        type: boolean
+        default: true
+      prerelease:
+        description: 'Marquer comme pré-version (beta / test)'
+        type: boolean
+        default: false
+      release_notes:
+        description: 'Notes de version affichées dans l app mobile (optionnel)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: slope-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-esp32c3:
+    name: Build XIAO ESP32-C3 Firmware (.bin)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Cache PlatformIO packages & toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            ~/.platformio/.cache
+          key: pio-esp32c3-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: |
+            pio-esp32c3-${{ runner.os }}-
+
+      - name: Install PlatformIO Core
+        run: pip install --upgrade platformio
+
+      - name: Extract firmware version from platformio.ini
+        id: ver
+        shell: bash
+        run: |
+          MAJOR=$(grep -oP 'SLOPE_FW_VERSION_MAJOR=\K[0-9]+' firmware/platformio.ini)
+          MINOR=$(grep -oP 'SLOPE_FW_VERSION_MINOR=\K[0-9]+' firmware/platformio.ini)
+          PATCH=$(grep -oP 'SLOPE_FW_VERSION_PATCH=\K[0-9]+' firmware/platformio.ini)
+          VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          TAG="fw-v${VERSION}"
+          echo "major=${MAJOR}" >> "$GITHUB_OUTPUT"
+          echo "minor=${MINOR}" >> "$GITHUB_OUTPUT"
+          echo "patch=${PATCH}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Detected firmware version: v${VERSION} (tag: ${TAG})"
+
+          if [[ "${GITHUB_REF}" == refs/tags/fw-v* ]]; then
+            GIT_TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "${GIT_TAG}" != "${TAG}" ]]; then
+              echo "::error::Tag Git '${GIT_TAG}' != version platformio.ini '${TAG}'"
+              exit 1
+            fi
+          fi
+
+      - name: Compile XIAO ESP32-C3 firmware (dual-OTA partition table)
+        run: pio run -d firmware -e xiao_esp32c3
+
+      - name: Validate binary header, size & generate OTA manifest
+        id: pkg
+        shell: bash
+        env:
+          FW_MAJOR: ${{ steps.ver.outputs.major }}
+          FW_MINOR: ${{ steps.ver.outputs.minor }}
+          FW_PATCH: ${{ steps.ver.outputs.patch }}
+          FW_VERSION: ${{ steps.ver.outputs.version }}
+          FW_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          SRC="firmware/.pio/build/xiao_esp32c3/firmware.bin"
+          FILE_NAME="slope-esp32c3-v${FW_VERSION}.bin"
+          OUT="dist/${FILE_NAME}"
+          cp "${SRC}" "${OUT}"
+
+          python3 - "${OUT}" "${FILE_NAME}" <<'PY'
+          import hashlib, json, os, sys
+          from datetime import datetime, timezone
+
+          bin_path, file_name = sys.argv[1], sys.argv[2]
+          data = open(bin_path, "rb").read()
+          max_ota_slot = 0x180000  # 1.5 MB (partitions_slope_4mb.csv)
+
+          if len(data) == 0 or len(data) > max_ota_slot:
+              raise SystemExit(f"Invalid firmware size: {len(data)} bytes (max {max_ota_slot})")
+          if data[0] != 0xE9:
+              raise SystemExit(f"Invalid ESP32 image magic: 0x{data[0]:02X} != 0xE9")
+
+          sha256 = hashlib.sha256(data).hexdigest()
+          with open(f"{bin_path}.sha256", "w", encoding="utf-8") as f:
+              f.write(f"{sha256}  {file_name}\n")
+
+          manifest = {
+              "target": "xiao_esp32c3",
+              "version": os.environ["FW_VERSION"],
+              "major": int(os.environ["FW_MAJOR"]),
+              "minor": int(os.environ["FW_MINOR"]),
+              "patch": int(os.environ["FW_PATCH"]),
+              "tag": os.environ["FW_TAG"],
+              "file_name": file_name,
+              "size_bytes": len(data),
+              "sha256": sha256,
+              "published_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": os.environ.get("RELEASE_NOTES", "").strip(),
+          }
+          with open("dist/firmware-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+              f.write("\n")
+
+          print(f"Verified {file_name}: {len(data)} bytes, magic=0xE9, sha256={sha256}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"file_name={file_name}\n")
+              gh_out.write(f"size_bytes={len(data)}\n")
+              gh_out.write(f"sha256={sha256}\n")
+          PY
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: slope-firmware-esp32c3-v${{ steps.ver.outputs.version }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release for Mobile BLE OTA
+        if: >-
+          startsWith(github.ref, 'refs/tags/fw-v') ||
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FW_TAG: ${{ steps.ver.outputs.tag }}
+          FW_VERSION: ${{ steps.ver.outputs.version }}
+          FILE_NAME: ${{ steps.pkg.outputs.file_name }}
+          SIZE_BYTES: ${{ steps.pkg.outputs.size_bytes }}
+          SHA256: ${{ steps.pkg.outputs.sha256 }}
+          PRERELEASE: ${{ github.event.inputs.prerelease || 'false' }}
+          CUSTOM_NOTES: ${{ github.event.inputs.release_notes || '' }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="dist/release_notes.md"
+          cat > "${NOTES_FILE}" <<EOF
+          ## Slope Firmware v${FW_VERSION} (XIAO ESP32-C3 — BLE OTA)
+
+          ${CUSTOM_NOTES:-Mise à jour firmware Slope pour Seeed Studio XIAO ESP32-C3 (table de partitions dual-OTA 4 Mo anti-brick).}
+
+          ### Fichier OTA
+          - **Binaire** : \`${FILE_NAME}\` (${SIZE_BYTES} octets)
+          - **SHA-256** : \`${SHA256}\`
+
+          > **Mise à jour depuis l'app mobile Slope :** connecte \`SLOPE-R\` / \`SLOPE-L\` dans l'onglet **Skier**, appuie sur l'icône **OTA** puis **Télécharger & Flasher en BLE** (100 % Bluetooth, sans Wi-Fi ni câble USB).
+          EOF
+
+          EXTRA_FLAGS=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            EXTRA_FLAGS+=(--prerelease)
+          fi
+
+          if gh release view "${FW_TAG}" >/dev/null 2>&1; then
+            echo "Release ${FW_TAG} already exists -> updating assets & notes"
+            gh release edit "${FW_TAG}" --title "Slope Firmware v${FW_VERSION} (ESP32-C3)" --notes-file "${NOTES_FILE}" "${EXTRA_FLAGS[@]}"
+            gh release upload "${FW_TAG}" \
+              "dist/${FILE_NAME}" \
+              "dist/${FILE_NAME}.sha256" \
+              "dist/firmware-manifest.json" \
+              --clobber
+          else
+            gh release create "${FW_TAG}" \
+              "dist/${FILE_NAME}" \
+              "dist/${FILE_NAME}.sha256" \
+              "dist/firmware-manifest.json" \
+              --target "${GITHUB_SHA}" \
+              --title "Slope Firmware v${FW_VERSION} (ESP32-C3)" \
+              --notes-file "${NOTES_FILE}" \
+              "${EXTRA_FLAGS[@]}"
+          fi

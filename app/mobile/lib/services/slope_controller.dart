@@ -11,8 +11,10 @@ import 'package:slope_mobile/core/math/vec3.dart';
 import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 import 'package:slope_mobile/services/audio_coach_service.dart';
+import 'package:slope_mobile/services/ble_ota_service.dart';
 import 'package:slope_mobile/services/ble_transport.dart';
 import 'package:slope_mobile/services/file_share_service.dart';
+import 'package:slope_mobile/services/firmware_release_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/services/session_storage.dart';
 
@@ -22,6 +24,7 @@ class SensorConnectionSnapshot {
     required this.side,
     required this.deviceId,
     required this.deviceName,
+    this.supportsBleOta = false,
     this.status,
     this.lastRttMs,
     this.droppedPackets = 0,
@@ -30,6 +33,7 @@ class SensorConnectionSnapshot {
   final BootSide side;
   final String deviceId;
   final String deviceName;
+  final bool supportsBleOta;
   final SlopeStatus? status;
   final double? lastRttMs;
   final int droppedPackets;
@@ -39,6 +43,7 @@ class SensorConnectionSnapshot {
   int get flashBlocksUsed => status?.flashBlocksUsed ?? 0;
 
   SensorConnectionSnapshot copyWith({
+    bool? supportsBleOta,
     SlopeStatus? status,
     double? lastRttMs,
     int? droppedPackets,
@@ -47,6 +52,7 @@ class SensorConnectionSnapshot {
         side: side,
         deviceId: deviceId,
         deviceName: deviceName,
+        supportsBleOta: supportsBleOta ?? this.supportsBleOta,
         status: status ?? this.status,
         lastRttMs: lastRttMs ?? this.lastRttMs,
         droppedPackets: droppedPackets ?? this.droppedPackets,
@@ -91,11 +97,16 @@ class SlopeController extends ChangeNotifier {
     required SlopeLocationService locationService,
     required FileShareService fileShareService,
     SlopeAudioCoachService? audioCoach,
+    BleOtaService? otaService,
+    FirmwareReleaseClient? firmwareReleaseClient,
   })  : _bleTransport = bleTransport,
         _storage = storage,
         _locationService = locationService,
         _fileShareService = fileShareService,
-        _audioCoach = audioCoach ?? PlatformAudioCoachService() {
+        _audioCoach = audioCoach ?? PlatformAudioCoachService(),
+        _otaService = otaService ?? BleOtaService(),
+        _firmwareReleaseClient =
+            firmwareReleaseClient ?? GitHubFirmwareReleaseClient() {
     _addLog(
       _bleTransport.isSupported
           ? 'Prêt. Connecte SLOPE-R / SLOPE-L en BLE 5 (104 Hz).'
@@ -111,6 +122,8 @@ class SlopeController extends ChangeNotifier {
   final SlopeLocationService _locationService;
   final FileShareService _fileShareService;
   final SlopeAudioCoachService _audioCoach;
+  final BleOtaService _otaService;
+  final FirmwareReleaseClient _firmwareReleaseClient;
   final LiveRunTelemetryTracker _liveCoachTracker = LiveRunTelemetryTracker();
 
   final Map<BootSide, _ActiveSensor> _sensors = {};
@@ -133,6 +146,11 @@ class SlopeController extends ChangeNotifier {
   bool _isScanning = false;
   bool _isDumping = false;
   String? _dumpProgressLabel;
+  OtaProgress? _otaProgress;
+  FirmwareReleaseInfo? _latestFirmwareRelease;
+  bool _isCheckingFirmwareRelease = false;
+  bool _isDownloadingFirmware = false;
+  String? _firmwareReleaseError;
   bool _isAnalyzing = false;
   bool _isPhoneRecording = false;
   String? _errorBanner;
@@ -158,6 +176,12 @@ class SlopeController extends ChangeNotifier {
   bool get isScanning => _isScanning;
   bool get isDumping => _isDumping;
   String? get dumpProgressLabel => _dumpProgressLabel;
+  OtaProgress? get otaProgress => _otaProgress;
+  bool get isOtaUpdating => _otaProgress?.isRunning ?? false;
+  FirmwareReleaseInfo? get latestFirmwareRelease => _latestFirmwareRelease;
+  bool get isCheckingFirmwareRelease => _isCheckingFirmwareRelease;
+  bool get isDownloadingFirmware => _isDownloadingFirmware;
+  String? get firmwareReleaseError => _firmwareReleaseError;
   bool get isAnalyzing => _isAnalyzing;
   bool get recordPhoneGps => _settings.recordPhoneGps;
   bool get isPhoneRecording => _isPhoneRecording;
@@ -389,6 +413,7 @@ class SlopeController extends ChangeNotifier {
           side: side,
           deviceId: handle.id,
           deviceName: handle.name,
+          supportsBleOta: handle.supportsBleOta,
         ),
       );
       _sensors[side] = active;
@@ -430,7 +455,8 @@ class SlopeController extends ChangeNotifier {
       await _sendSyncPing(active);
 
       _addLog(
-        'Connecté à ${handle.name} (${side.code}). Flux 104 Hz + Sync actifs.',
+        'Connecté à ${handle.name} (${side.code}). Flux 104 Hz + Sync actifs'
+        '${handle.supportsBleOta ? ' · OTA BLE prêt' : ''}.',
       );
     } catch (err) {
       _setError('BLE ${side.bleName} : $err');
@@ -460,11 +486,32 @@ class SlopeController extends ChangeNotifier {
     }
     await active.cancelSubscriptions();
     _stopSyncTimerIfIdle();
+    if (_otaProgress?.side == side &&
+        _otaProgress?.stage == OtaStage.rebooting) {
+      _otaProgress = OtaProgress(
+        side: side,
+        fileName: _otaProgress!.fileName,
+        stage: OtaStage.completed,
+        bytesSent: _otaProgress!.totalBytes,
+        totalBytes: _otaProgress!.totalBytes,
+        bytesPerSecond: _otaProgress!.bytesPerSecond,
+        retries: _otaProgress!.retries,
+        statusMessage:
+            'Mise à jour installée ! Reconnecte ${side.bleName} pour vérifier la nouvelle version.',
+      );
+      _addLog(
+        '${side.bleName} a redémarré après OTA — prêt pour reconnexion.',
+      );
+      return;
+    }
     _addLog('${active.snapshot.deviceName} (${side.code}) déconnecté.');
   }
 
   void _ensureSyncTimerRunning() {
     _syncTimer ??= Timer.periodic(const Duration(seconds: 10), (_) {
+      if (isOtaUpdating) {
+        return;
+      }
       for (final active in _sensors.values) {
         unawaited(_sendSyncPing(active));
       }
@@ -909,6 +956,144 @@ class SlopeController extends ChangeNotifier {
       '(${out.length} o) → $fname',
     );
     return (fname, out);
+  }
+
+  // ==========================================================================
+  // 3b. BLE-Only Firmware OTA Update (ESP32-C3 dual-slot anti-brick)
+  // ==========================================================================
+
+  /// Streams a firmware `.bin` file to a connected sensor over BLE only
+  /// (`OtaControl` + `OtaData`), without Wi-Fi or USB data wires.
+  Future<OtaProgress?> startFirmwareOta({
+    required BootSide side,
+    required Uint8List firmwareBytes,
+    required String fileName,
+    bool verifyEsp32Header = true,
+  }) async {
+    if (isOtaUpdating || _isDumping) {
+      return _otaProgress;
+    }
+    final active = _sensors[side];
+    if (active == null) {
+      _setError('${side.bleName} non connecté.');
+      return null;
+    }
+    if (anyRecording) {
+      _setError(
+          'Arrête l\'enregistrement avant de lancer une mise à jour OTA.');
+      return null;
+    }
+
+    _errorBanner = null;
+    final result = await _otaService.performUpdate(
+      side: side,
+      handle: active.handle,
+      firmwareBytes: firmwareBytes,
+      fileName: fileName,
+      verifyEsp32Header: verifyEsp32Header,
+      onLog: _addLog,
+      onProgress: (progress) {
+        _otaProgress = progress;
+        notifyListeners();
+      },
+    );
+    if (result.errorMessage != null) {
+      _errorBanner = 'OTA ${side.bleName} : ${result.errorMessage}';
+      notifyListeners();
+    }
+    return result;
+  }
+
+  /// Requests cancellation of an in-progress BLE OTA transfer.
+  void abortFirmwareOta() {
+    if (isOtaUpdating) {
+      _otaService.requestCancel();
+      _addLog('Demande d\'annulation OTA envoyée...');
+    }
+  }
+
+  /// Checks GitHub Releases (`Forestierr/slope`) for the latest published
+  /// ESP32-C3 OTA firmware binary (`fw-v*`).
+  Future<FirmwareReleaseInfo?> checkLatestFirmwareRelease() async {
+    if (_isCheckingFirmwareRelease) {
+      return _latestFirmwareRelease;
+    }
+    _isCheckingFirmwareRelease = true;
+    _firmwareReleaseError = null;
+    notifyListeners();
+    try {
+      final info = await _firmwareReleaseClient.fetchLatestEsp32Release();
+      _latestFirmwareRelease = info;
+      if (info != null) {
+        _addLog(
+          'Firmware GitHub disponible : ${info.displayVersion} '
+          '(${(info.sizeBytes / 1024).toStringAsFixed(0)} Ko).',
+        );
+      } else {
+        _firmwareReleaseError =
+            'Aucune release firmware ESP32-C3 publiée sur GitHub.';
+      }
+      return info;
+    } catch (err) {
+      _firmwareReleaseError = 'Vérification GitHub impossible : $err';
+      _addLog(_firmwareReleaseError!);
+      return null;
+    } finally {
+      _isCheckingFirmwareRelease = false;
+      notifyListeners();
+    }
+  }
+
+  /// Downloads (or loads from verified offline cache) a GitHub firmware release
+  /// and immediately flashes it over BLE-only OTA.
+  Future<OtaProgress?> downloadAndInstallReleaseOta({
+    required BootSide side,
+    FirmwareReleaseInfo? release,
+  }) async {
+    if (isOtaUpdating || _isDownloadingFirmware || _isDumping) {
+      return _otaProgress;
+    }
+    final target =
+        release ?? _latestFirmwareRelease ?? await checkLatestFirmwareRelease();
+    if (target == null) {
+      return null;
+    }
+
+    _isDownloadingFirmware = true;
+    _firmwareReleaseError = null;
+    _errorBanner = null;
+    _addLog('Téléchargement ${target.fileName} depuis GitHub...');
+    notifyListeners();
+
+    Uint8List bytes;
+    try {
+      bytes = await _firmwareReleaseClient.downloadFirmware(target);
+      _addLog(
+        'Firmware vérifié (${(bytes.length / 1024).toStringAsFixed(0)} Ko'
+        '${target.expectedSha256 != null ? ', SHA-256 OK' : ''}).',
+      );
+    } catch (err) {
+      _firmwareReleaseError = 'Téléchargement échoué : $err';
+      _setError(_firmwareReleaseError!);
+      return null;
+    } finally {
+      _isDownloadingFirmware = false;
+      notifyListeners();
+    }
+
+    return startFirmwareOta(
+      side: side,
+      firmwareBytes: bytes,
+      fileName: target.fileName,
+    );
+  }
+
+  /// Dismisses the finished/failed OTA status card from the UI.
+  void clearOtaStatus() {
+    if (!isOtaUpdating) {
+      _otaProgress = null;
+      notifyListeners();
+    }
   }
 
   // ==========================================================================

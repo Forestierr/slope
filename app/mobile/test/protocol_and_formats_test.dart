@@ -112,6 +112,45 @@ void main() {
       eof[5] = 0x00;
       expect(parseDumpChunk(eof).isEof, isTrue);
     });
+
+    test('BLE-only OTA frames and SHA-256 match firmware contract', () {
+      // Standard NIST SHA-256 vector for "abc"
+      final digest = computeSha256(Uint8List.fromList('abc'.codeUnits));
+      final hex = digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+      expect(
+        hex,
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      );
+
+      final startFrame = encodeOtaStart(
+        totalSize: 987654,
+        sha256Digest: digest,
+      );
+      expect(startFrame.length, SlopeProtocol.otaStartReqSize);
+      final sbd = ByteData.sublistView(startFrame);
+      expect(sbd.getUint8(0), OtaOpcode.start.byte);
+      expect(sbd.getUint32(1, Endian.little), 987654);
+      expect(startFrame.sublist(5, 37), digest);
+      expect(sbd.getUint16(37, Endian.little), 3840);
+
+      final chunk = encodeOtaDataChunk(
+        offset: 480,
+        payload: Uint8List.fromList([0xE9, 0x01, 0x02, 0x03]),
+      );
+      expect(chunk.length, 8);
+      expect(ByteData.sublistView(chunk).getUint32(0, Endian.little), 480);
+      expect(chunk.sublist(4), [0xE9, 0x01, 0x02, 0x03]);
+
+      final rawAck = Uint8List(8);
+      final abd = ByteData.sublistView(rawAck);
+      abd.setUint8(0, OtaStatus.ackWindow.code);
+      abd.setUint16(2, 240, Endian.little);
+      abd.setUint32(4, 3840, Endian.little);
+      final ack = parseOtaAck(rawAck);
+      expect(ack.status, OtaStatus.ackWindow);
+      expect(ack.maxChunk, 240);
+      expect(ack.nextOffset, 3840);
+    });
   });
 
   group('GPX 1.1 & binary FIT codecs', () {

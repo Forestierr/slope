@@ -61,4 +61,12 @@ pio run -d firmware -e xiao_ble_sense
 - **Bleu doux fixe** : connecté BLE (hors enregistrement actif).
 - **Vert (flash court / $2\text{ s}$)** : prêt / advertising BLE.
 - **Orange (double-flash prioritaire / $2\text{ s}$)** : batterie faible ($< 3{,}55\text{ V}$).
+- **Violet / Cyan (alternance rapide)** : mise à jour firmware OTA BLE en cours (`hal_ota.h`).
 - **Éteinte** : veille profonde (*Deep Sleep* / *System OFF*).
+
+### Mise à jour Firmware sans fil BLE-only (v0.5.0+ — ESP32-C3)
+- Le connecteur USB-C panneau du boîtier P1 étant câblé en **charge seule**, le firmware ESP32-C3 utilise la table de partitions dual-OTA [`partitions_slope_4mb.csv`](partitions_slope_4mb.csv) (`app0 = 1,5 Mo`, `app1 = 1,5 Mo`, `littlefs = 960 Ko`).
+- Après le premier flash USB initial (`pio run -d firmware -e xiao_esp32c3 -t upload`), les mises à jour suivantes peuvent être :
+  1. **Publiées automatiquement par CI** ([`.github/workflows/firmware-release.yml`](../.github/workflows/firmware-release.yml)) via un tag `git tag fw-v0.5.0 && git push origin fw-v0.5.0` (ou déclenchement manuel *Actions → Build & Publish Slope Firmware*) : compile `slope-esp32c3-vX.Y.Z.bin` + `firmware-manifest.json` + `.sha256` dans une GitHub Release, **téléchargeable en 1 clic depuis l'app mobile** (avec cache hors-ligne et double vérification SHA-256).
+  2. **Ou compilées en local** (`pio run -d firmware -e xiao_esp32c3`) puis importées directement dans l'app (`.pio/build/xiao_esp32c3/firmware.bin`).
+- Sécurités anti-brick : vérification **SHA-256** complète avant bascule de partition, refus si batterie $< 3{,}65\text{ V}$ ou enregistrement actif, et **rollback automatique** si le nouveau firmware n'atteint pas $3\text{ s}$ de fonctionnement sain avec BLE initialisé.

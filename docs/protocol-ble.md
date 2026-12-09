@@ -30,7 +30,9 @@ Ce document spécifie le contrat d'interface binaire entre le firmware des capte
 | `LiveData` | `534C0003-4500-4000-8000-00805F9B34FB` | Notify | Flux temps réel décimé ($104\text{ Hz}$) + énergie vibration |
 | `Sync` | `534C0004-4500-4000-8000-00805F9B34FB` | Write Without Resp, Notify | Ping-pong d'horodatage pour alignement $< 5\text{ ms}$ |
 | `FlashDump` | `534C0005-4500-4000-8000-00805F9B34FB` | Write, Notify | Lecture des sessions enregistrées en mémoire QSPI |
-| `Status` | `534C0006-4500-4000-8000-00805F9B34FB` | Read, Notify | Batterie, température, octets flash utilisés, état |
+| `Status` | `534C0006-4500-4000-8000-00805F9B34FB` | Read, Notify | Batterie, température, pression BMP390, octets flash utilisés, état |
+| `OtaControl` | `534C0007-4500-4000-8000-00805F9B34FB` | Write, Notify | Contrôle OTA firmware BLE-only (`START`, `COMMIT`, `ABORT` + `ACK_WINDOW`) |
+| `OtaData` | `534C0008-4500-4000-8000-00805F9B34FB` | Write Without Resp, Write | Paquets binaires firmware (`[offset(u32), payload(<=240 o)]`) |
 
 ---
 
@@ -62,7 +64,7 @@ Pour minimiser l'overhead radio et la consommation BLE, les notifications `LiveD
 | `2` | `t0_us` | `uint32` | 4 o | Timestamp local MCU ($\mu\text{s}$) du 1ᵉʳ échantillon du lot |
 | `6` | `dt_us` | `uint16` | 2 o | Pas temporel nominal entre échantillons ($\approx 9615\,\mu\text{s}$) |
 | `8` | `count` | `uint8` | 1 o | Nombre d'échantillons valides dans le paquet ($1\text{ à }15$, défaut $10$) |
-| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : Flash actif, Bit 2 : saturation IMU, Bit 3 : IMU simulé, Bit 4 : auto-pause (arrêt ou télésiège), Bit 5 : baromètre BMP390 présent |
+| `9` | `flags` | `uint8` | 1 o | Bit 0 : côté (`0`=L, `1`=R), Bit 1 : Flash actif, Bit 2 : saturation IMU, Bit 3 : IMU simulé, Bit 4 : auto-pause (arrêt ou télésiège), Bit 5 : baromètre BMP390 présent, Bit 6 : mise à jour OTA BLE active |
 | `10` | `samples` | `SlopeSample[K]` | $14 \times K$ | Tableau des échantillons décimés |
 
 **Commandes `Config` (1er octet écrit sur `534C0002-...`) :**
@@ -96,6 +98,28 @@ Un bloc Flash mesure $256\text{ octets}$, ce qui dépasse le payload utile d'une
   - `5` : `total_chunks` (`uint8`, `2`)
   - `6..133` : `payload` (`uint8[128]`)
 - **Fin de transfert (Notification sentinelle, $6\text{ octets}$)** : `block_idx = 0xFFFFFFFF`, `chunk_id = 0xFF`, `total_chunks = 0x00`.
+
+### 3.5 Mise à jour Firmware BLE-only (`OtaControl` & `OtaData`, v0.5.0+)
+
+Conçu pour mettre à jour un boîtier P1 scellé (USB-C panneau charge seule 2 fils) sans Wi-Fi, avec protection anti-brick dual-slot (`app0`/`app1` sur `partitions_slope_4mb.csv`) et rollback automatique matériel.
+
+- **Requête `START` (Write sur `OtaControl`, `SlopeOtaStartReq` — $39\text{ octets}$)** :
+  - `0` : `opcode = 0x01` (`START`)
+  - `1..4` : `total_size` (`uint32`, taille exacte du `.bin` en octets)
+  - `5..36` : `sha256` (`uint8[32]`, empreinte SHA-256 attendue de l'image complète)
+  - `37..38` : `window_bytes` (`uint16`, fenêtre souhaitée $\le 4096$, `0` $\Rightarrow 3840\text{ o} = 16 \times 240\text{ o}$)
+- **Autres commandes (Write sur `OtaControl`, $1\text{ octet}$)** :
+  - `0x02` (`COMMIT`) : vérifie SHA-256 + image ESP-IDF (`esp_ota_end`), bascule la partition boot et redémarre après $250\text{ ms}$.
+  - `0x03` (`ABORT`) : annule proprement la session OTA et relance l'acquisition IMU.
+- **Paquets de données (Write Without Response sur `OtaData`, $\le 244\text{ octets}$)** :
+  - `0..3` : `offset` (`uint32` little-endian)
+  - `4..(4+N-1)` : `payload` ($1 \le N \le 240\text{ octets}$)
+- **Acquittement capteur (Notify sur `OtaControl`, `SlopeOtaAck` — $8\text{ octets}$)** :
+  - `0` : `status` (`0x00`=OkReady, `0x01`=AckWindow, `0x02`=CommitOkRebooting, `0x03`=Aborted, `0x10`=ErrUnsupported, `0x11`=ErrLowBattery, `0x12`=ErrRecording, `0x13`=ErrTooLarge, `0x14`=ErrNotActive, `0x15`=ErrFlashWrite, `0x16`=ErrSha256Mismatch, `0x17`=ErrInvalidImage)
+  - `1` : `reserved` (`0`)
+  - `2..3` : `max_chunk` (`uint16`, `240`)
+  - `4..7` : `next_offset` (`uint32`, prochain octet attendu — sert aussi à la resynchronisation automatique en cas de paquet perdu)
+- **Anti-brick & Rollback** : pendant l'OTA, le firmware suspend l'IMU/Baro/LiveData (LED violet/cyan) et écrit uniquement dans la partition inactive via `OTA_WITH_SEQUENTIAL_WRITES`. Au premier redémarrage, `esp_ota_mark_app_valid_cancel_rollback()` n'est appelé qu'après $3\text{ s}$ de fonctionnement sain avec BLE initialisé ; en cas de crash avant validation, le bootloader revient automatiquement sur la version précédente.
 
 ---
 

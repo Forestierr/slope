@@ -5,6 +5,7 @@
 #include "hal_ble.h"
 #include "hal_imu.h"
 #include "hal_led.h"
+#include "hal_ota.h"
 #include "hal_power.h"
 #include "hal_storage.h"
 #include "slope_config.h"
@@ -17,10 +18,12 @@ slope::HalBaro              g_baro;
 slope::HalLed               g_led;
 slope::HalStorage           g_storage;
 slope::HalBle               g_ble;
+slope::HalOta               g_ota;
 slope::HalPower             g_power;
 slope::ImuPipeline416To104  g_dsp;
 slope::FlashBlockBuilder    g_block_builder;
 
+bool                        g_ble_ready        = false;
 slope::BootSide             g_boot_side        = slope::BootSide::Right;
 uint16_t                    g_session_id       = 1u;
 uint16_t                    g_live_seq         = 0u;
@@ -149,12 +152,17 @@ uint8_t current_flags() {
     if (g_baro.is_present()) {
         flags |= slope::kFlagBaroPresent;
     }
+    if (g_ota.is_active() || g_ota.is_reboot_pending()) {
+        flags |= slope::kFlagOtaActive;
+    }
     return flags;
 }
 
 void update_status_led(uint32_t now_ms) {
     slope::LedState state = slope::LedState::Ready;
-    if (g_last_batt_mv > 0u && g_last_batt_mv < slope::kBatteryLowMv) {
+    if (g_ota.is_active() || g_ota.is_reboot_pending()) {
+        state = slope::LedState::OtaUpdating;
+    } else if (g_last_batt_mv > 0u && g_last_batt_mv < slope::kBatteryLowMv) {
         state = slope::LedState::LowBattery;
     } else if (g_storage.is_recording()) {
         state = g_auto_paused ? slope::LedState::AutoPaused : slope::LedState::Recording;
@@ -366,8 +374,8 @@ void service_power_management(uint32_t now_ms) {
         g_last_big_motion_ms = now_ms; // Fenêtre fraîche à chaque connexion/déconnexion BLE
     }
 
-    // Ne jamais s'endormir pendant un transfert FlashDump BLE
-    if (g_dump_active) {
+    // Ne jamais s'endormir pendant un transfert FlashDump ou une mise à jour OTA BLE
+    if (g_dump_active || g_ota.is_active() || g_ota.is_reboot_pending()) {
         g_last_big_motion_ms = now_ms;
         return;
     }
@@ -434,6 +442,9 @@ void process_imu_sample_416hz(float ax_g, float ay_g, float az_g,
 
 void on_config_command(slope::ConfigOpcode opcode) {
     g_last_big_motion_ms = millis();
+    if (g_ota.is_active() || g_ota.is_reboot_pending()) {
+        return;
+    }
     switch (opcode) {
         case slope::ConfigOpcode::StartRecording:
             ++g_session_id;
@@ -625,6 +636,18 @@ void service_flash_dump(uint32_t now_ms) {
     }
 }
 
+void on_ota_ack(const slope::SlopeOtaAck& ack) {
+    g_ble.notify_ota_ack(ack);
+}
+
+void on_ota_control(const uint8_t* data, size_t len) {
+    g_ota.on_control_write(data, len);
+}
+
+void on_ota_data(const uint8_t* data, size_t len) {
+    g_ota.on_data_write(data, len);
+}
+
 } // namespace
 
 void setup() {
@@ -656,7 +679,13 @@ void setup() {
     if (!baro_ok || !g_baro.read_sample(&g_last_press_dpa, &g_last_alt_m, &g_last_temp_c)) {
         (void)g_imu.read_temperature(&g_last_temp_c);
     }
-    const bool ble_ok   = g_ble.begin(g_boot_side, on_config_command, on_dump_request);
+    g_ota.begin(on_ota_ack);
+    const bool ble_ok = g_ble.begin(g_boot_side,
+                                    on_config_command,
+                                    on_dump_request,
+                                    on_ota_control,
+                                    on_ota_data);
+    g_ble_ready       = ble_ok;
 
     // Garde-fou strict : jamais de deep sleep sans IMU physique ET broche INT1 câblée/valide
     g_can_deep_sleep = (!g_imu.is_simulated()) &&
@@ -671,6 +700,9 @@ void setup() {
 #elif defined(SLOPE_TARGET_NRF52840)
     Serial.println(" Target : Seeed Studio XIAO nRF52840 Sense");
 #endif
+    Serial.printf(" OTA    : part='%s' (pending_verify=%s)\n",
+                  g_ota.running_partition_label(),
+                  g_ota.is_pending_verify() ? "YES" : "NO");
     Serial.printf(" Wake   : %s\n", slope::HalPower::wakeup_reason_name(g_wakeup_reason));
     Serial.printf(" IMU    : %s (WHO_AM_I=0x%02X, FIFO=%s, INT1=%s/GPIO%d, init=%d)\n",
                   g_imu.is_simulated() ? "SYNTHETIC SKIER (no GY-LSM6DS3 on I2C)"
@@ -685,7 +717,7 @@ void setup() {
                   static_cast<unsigned>(g_baro.i2c_address()),
                   static_cast<unsigned>(g_baro.chip_id()),
                   static_cast<float>(g_last_press_dpa) / 1000.0f);
-    Serial.printf(" LED    : RGB pin=%d (Vert=pret, Bleu=BLE, Rouge=REC, Ambre=pause, Orange=batt)\n",
+    Serial.printf(" LED    : RGB pin=%d (Vert=pret, Bleu=BLE, Rouge=REC, Ambre=pause, Orange=batt, Violet=OTA)\n",
                   slope::HalLed::rgb_pin());
     Serial.printf(" Power  : DeepSleep=%s (idle=%lus, BLE/REC=%lus, auto-pause=%s)\n",
                   g_can_deep_sleep ? "ARMED (Wake-on-Motion)" : "DISABLED (no IMU/INT1)",
@@ -714,6 +746,24 @@ void setup() {
 void loop() {
     handle_serial_cli();
     const uint32_t now_ms = millis();
+
+    // 0. Validation anti-rollback matériel (après 3 s de boot sain) & service OTA BLE
+    g_ota.service_rollback_confirmation(now_ms, g_ble_ready);
+    g_ota.poll(now_ms, g_ble.is_connected(), g_storage.is_recording(), g_last_batt_mv);
+
+    // Pendant une mise à jour OTA BLE, on suspend IMU/Baro/FlashDump pour dédier 100 %
+    // du CPU et de la bande passante BLE au flashage sans perte.
+    if (g_ota.is_active() || g_ota.is_reboot_pending()) {
+        if (g_dump_active) {
+            g_dump_active = false;
+            g_storage.end_read_session();
+        }
+        g_last_big_motion_ms = now_ms;
+        g_next_imu_us        = micros();
+        update_status_led(now_ms);
+        delay(2);
+        return;
+    }
 
     // 1. Acquisition IMU 416 Hz :
     //    - Voie prioritaire : vidage du FIFO matériel LSM6DS3/LSM6DS3TR-C (zéro jitter BLE/Flash)
