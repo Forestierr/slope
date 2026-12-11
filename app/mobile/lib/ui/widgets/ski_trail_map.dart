@@ -4,6 +4,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:slope_mobile/core/dsp/analysis_engine.dart';
+import 'package:slope_mobile/core/dsp/live_telemetry.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
@@ -459,6 +460,8 @@ class LiveSessionMapCard extends StatefulWidget {
     this.loadG,
     this.isAutoPaused = false,
     this.useOpenSkiMap = true,
+    this.mapHeight = 220,
+    this.customHudReadings,
     this.tileProvider,
     super.key,
   });
@@ -475,6 +478,8 @@ class LiveSessionMapCard extends StatefulWidget {
   final double? loadG;
   final bool isAutoPaused;
   final bool useOpenSkiMap;
+  final double mapHeight;
+  final List<LiveMetricReading>? customHudReadings;
   final TileProvider? tileProvider;
 
   @override
@@ -580,7 +585,7 @@ class _LiveSessionMapCardState extends State<LiveSessionMapCard> {
             ),
           ),
           SizedBox(
-            height: 220,
+            height: widget.mapHeight,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(2),
               child: Stack(
@@ -701,71 +706,87 @@ class _LiveSessionMapCardState extends State<LiveSessionMapCard> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: _LiveHudCell(
-                        label: 'Vitesse',
-                        value: widget.speedKmh != null
-                            ? widget.speedKmh!.toStringAsFixed(1)
-                            : '--',
-                        unit: 'km/h',
+            child: widget.customHudReadings != null &&
+                    widget.customHudReadings!.isNotEmpty
+                ? Row(
+                    children: [
+                      for (final r in widget.customHudReadings!)
+                        Expanded(
+                          child: _LiveHudCell(
+                            label: r.label,
+                            value: r.value,
+                            unit: r.unit,
+                          ),
+                        ),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _LiveHudCell(
+                              label: 'Vitesse',
+                              value: widget.speedKmh != null
+                                  ? widget.speedKmh!.toStringAsFixed(1)
+                                  : '--',
+                              unit: 'km/h',
+                            ),
+                          ),
+                          Expanded(
+                            child: _LiveHudCell(
+                              label: 'Altitude',
+                              value: widget.altitudeM != null
+                                  ? widget.altitudeM!.round().toString()
+                                  : '--',
+                              unit: 'm',
+                            ),
+                          ),
+                          Expanded(
+                            child: _LiveHudCell(
+                              label: 'Dénivelé',
+                              value: widget.verticalDropM >= 1.0
+                                  ? '-${widget.verticalDropM.round()}'
+                                  : '0',
+                              unit: 'm',
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    Expanded(
-                      child: _LiveHudCell(
-                        label: 'Altitude',
-                        value: widget.altitudeM != null
-                            ? widget.altitudeM!.round().toString()
-                            : '--',
-                        unit: 'm',
+                      const SizedBox(height: 10),
+                      const Divider(height: 1, color: CorosColors.grid),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _LiveHudCell(
+                              label: 'Distance',
+                              value: widget.distanceKm.toStringAsFixed(2),
+                              unit: 'km',
+                            ),
+                          ),
+                          Expanded(
+                            child: _LiveHudCell(
+                              label: 'Vibration',
+                              value: widget.vibMg != null
+                                  ? '${widget.vibMg}'
+                                  : '--',
+                              unit: 'mg',
+                            ),
+                          ),
+                          Expanded(
+                            child: _LiveHudCell(
+                              label: 'Charge',
+                              value: widget.loadG != null
+                                  ? widget.loadG!.toStringAsFixed(2)
+                                  : '--',
+                              unit: 'g',
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    Expanded(
-                      child: _LiveHudCell(
-                        label: 'Dénivelé',
-                        value: widget.verticalDropM >= 1.0
-                            ? '-${widget.verticalDropM.round()}'
-                            : '0',
-                        unit: 'm',
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Divider(height: 1, color: CorosColors.grid),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _LiveHudCell(
-                        label: 'Distance',
-                        value: widget.distanceKm.toStringAsFixed(2),
-                        unit: 'km',
-                      ),
-                    ),
-                    Expanded(
-                      child: _LiveHudCell(
-                        label: 'Vibration',
-                        value: widget.vibMg != null ? '${widget.vibMg}' : '--',
-                        unit: 'mg',
-                      ),
-                    ),
-                    Expanded(
-                      child: _LiveHudCell(
-                        label: 'Charge',
-                        value: widget.loadG != null
-                            ? widget.loadG!.toStringAsFixed(2)
-                            : '--',
-                        unit: 'g',
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+                    ],
+                  ),
           ),
         ],
       ),

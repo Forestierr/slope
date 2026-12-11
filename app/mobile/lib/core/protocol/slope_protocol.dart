@@ -299,6 +299,7 @@ class ImuStream {
     required this.accelMps2,
     required this.gyroRads,
     required this.vibRmsMps2,
+    this.pressurePa,
     this.bootSide = BootSide.right,
     this.isSimulated = false,
   });
@@ -307,6 +308,9 @@ class ImuStream {
   final List<Vec3> accelMps2;
   final List<Vec3> gyroRads;
   final List<double> vibRmsMps2;
+
+  /// Optional BMP390 barometric pressure in Pa per sample (from `.slp` footer).
+  final List<double>? pressurePa;
   final BootSide bootSide;
   final bool isSimulated;
 
@@ -317,6 +321,7 @@ class ImuStream {
         accelMps2: accelMps2,
         gyroRads: gyroRads,
         vibRmsMps2: vibRmsMps2,
+        pressurePa: pressurePa,
         bootSide: bootSide,
         isSimulated: isSimulated,
       );
@@ -555,7 +560,13 @@ Uint8List encodeSlpBlocks(
 
     bd.setUint16(246, battMv.clamp(0, 65535), Endian.little);
     bd.setInt16(248, tempCx100.clamp(-32768, 32767), Endian.little);
-    bd.setUint32(250, 0, Endian.little);
+    final blockP = (stream.pressurePa != null &&
+            i0 < stream.pressurePa!.length &&
+            stream.pressurePa![i0].isFinite &&
+            stream.pressurePa![i0] > 0)
+        ? (stream.pressurePa![i0] * 10.0).round().clamp(0, 0xFFFFFFFF)
+        : 0;
+    bd.setUint32(250, blockP, Endian.little);
 
     final crc = crc16CcittFalse(
       out,
@@ -582,6 +593,8 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
   final accList = <Vec3>[];
   final gyrList = <Vec3>[];
   final vibList = <double>[];
+  final pressureList = <double>[];
+  var hasBaro = false;
   var bootSide = BootSide.left;
   var isSimulated = false;
 
@@ -618,6 +631,11 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
     final dtUs = bd.getUint16(18, Endian.little);
     final flags = bd.getUint8(20);
     final count = math.min(bd.getUint8(21), SlopeProtocol.flashBlockSamples);
+    final pressureDpa = bd.getUint32(250, Endian.little);
+    final pressurePa = pressureDpa > 0 ? pressureDpa * 0.1 : double.nan;
+    if (pressureDpa > 0) {
+      hasBaro = true;
+    }
 
     bootSide = (flags & SlopeProtocol.flagBootRight) != 0
         ? BootSide.right
@@ -631,6 +649,7 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
       accList.add(sample.accelMps2);
       gyrList.add(sample.gyroRads);
       vibList.add(sample.vibRmsMps2);
+      pressureList.add(pressurePa);
     }
   }
 
@@ -639,6 +658,7 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
     accelMps2: accList,
     gyroRads: gyrList,
     vibRmsMps2: vibList,
+    pressurePa: hasBaro ? pressureList : null,
     bootSide: bootSide,
     isSimulated: isSimulated,
   );

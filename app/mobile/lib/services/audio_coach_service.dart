@@ -288,8 +288,8 @@ class LiveRunTelemetryTracker {
         _turnEdgesDeg.add(_turnPeakEdgeDeg);
         _turnCarvingPcts.add(carvingPct);
         // Sévérité sigmoïde de dérapage pour le gate temps réel (30 s / >= 4 virages)
-        final skidSev =
-            1.0 / (1.0 + math.exp(-(8.0 * ((1.0 - carvingPct / 100.0) - 0.45))));
+        final skidSev = 1.0 /
+            (1.0 + math.exp(-(8.0 * ((1.0 - carvingPct / 100.0) - 0.45))));
         _recentSkidSeverities.add(skidSev);
         if (_recentSkidSeverities.length > 16) {
           _recentSkidSeverities.removeAt(0);

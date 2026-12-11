@@ -202,183 +202,201 @@ class _SlopeHomeScreenState extends State<SlopeHomeScreen>
             ? CorosColors.neonGreen
             : CorosColors.muted;
 
-    return Scaffold(
-      appBar: AppBar(
-        centerTitle: false,
-        titleSpacing: 12,
-        title: Row(
-          children: [
-            InkWell(
-              onTap: () => c.selectTab(2),
-              borderRadius: BorderRadius.circular(10),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                decoration: BoxDecoration(
-                  color: CorosColors.card,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: c.anyConnected
-                        ? bleDotColor.withValues(alpha: 0.6)
-                        : CorosColors.grid,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      c.anyConnected
-                          ? Icons.bluetooth_connected
-                          : Icons.bluetooth,
-                      size: 16,
-                      color:
-                          c.anyConnected ? CorosColors.cyan : CorosColors.muted,
-                    ),
-                    const SizedBox(width: 4),
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: bleDotColor,
-                      ),
-                    ),
-                  ],
-                ),
+    return PopScope(
+      canPop: !c.anyRecording,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && c.anyRecording) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Enregistrement actif — utilise le bouton Maintenir dans Skier pour arrêter.',
               ),
+              duration: Duration(seconds: 2),
             ),
-            const SizedBox(width: 10),
-            const SlopeHexLogo(size: 20),
-            const SizedBox(width: 7),
-            const Flexible(
-              child: Text(
-                'SLOPE',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15.5,
-                  letterSpacing: 2.2,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.only(right: 14),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 145),
-                child: Text(
-                  c.topbarStatus,
-                  style: CorosText.subLabel,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Column(
-              children: [
-                if (c.errorBanner != null)
-                  Container(
-                    margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: CorosColors.pillRedBg,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            c.errorBanner!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: CorosColors.pillRedText,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(
-                            Icons.close,
-                            size: 16,
-                            color: CorosColors.pillRedText,
-                          ),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                          onPressed: c.clearError,
-                        ),
-                      ],
+          );
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          centerTitle: false,
+          titleSpacing: 12,
+          title: Row(
+            children: [
+              InkWell(
+                onTap: () => c.selectTab(2),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: CorosColors.card,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: c.anyConnected
+                          ? bleDotColor.withValues(alpha: 0.6)
+                          : CorosColors.grid,
                     ),
                   ),
-                Expanded(
-                  child: IndexedStack(
-                    index: tabIdx,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      ProgressTab(
-                        controller: c,
-                        onOpenSession: _openSession,
-                        onRunSimulation: _runSimulation,
+                      Icon(
+                        c.anyConnected
+                            ? Icons.bluetooth_connected
+                            : Icons.bluetooth,
+                        size: 16,
+                        color: c.anyConnected
+                            ? CorosColors.cyan
+                            : CorosColors.muted,
                       ),
-                      SessionsTab(
-                        controller: c,
-                        onOpenSession: _openSession,
-                        onRunSimulation: _runSimulation,
-                      ),
-                      SensorsTab(controller: c),
-                      ProfileTab(
-                        controller: c,
-                        onRunSimulation: _runSimulation,
+                      const SizedBox(width: 4),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: bleDotColor,
+                        ),
                       ),
                     ],
                   ),
                 ),
-              ],
+              ),
+              const SizedBox(width: 10),
+              const SlopeHexLogo(size: 20),
+              const SizedBox(width: 7),
+              const Flexible(
+                child: Text(
+                  'SLOPE',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15.5,
+                    letterSpacing: 2.2,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 14),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 145),
+                  child: Text(
+                    c.topbarStatus,
+                    style: CorosText.subLabel,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: Column(
+                children: [
+                  if (c.errorBanner != null)
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: CorosColors.pillRedBg,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              c.errorBanner!,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: CorosColors.pillRedText,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(
+                              Icons.close,
+                              size: 16,
+                              color: CorosColors.pillRedText,
+                            ),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: c.clearError,
+                          ),
+                        ],
+                      ),
+                    ),
+                  Expanded(
+                    child: IndexedStack(
+                      index: tabIdx,
+                      children: [
+                        ProgressTab(
+                          controller: c,
+                          onOpenSession: _openSession,
+                          onRunSimulation: _runSimulation,
+                        ),
+                        SessionsTab(
+                          controller: c,
+                          onOpenSession: _openSession,
+                          onRunSimulation: _runSimulation,
+                        ),
+                        SensorsTab(controller: c),
+                        ProfileTab(
+                          controller: c,
+                          onRunSimulation: _runSimulation,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          color: CorosColors.bg,
-          border: Border(top: BorderSide(color: CorosColors.grid, width: 0.6)),
-        ),
-        child: BottomNavigationBar(
-          type: BottomNavigationBarType.fixed,
-          currentIndex: tabIdx,
-          onTap: c.selectTab,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          selectedItemColor: CorosColors.text,
-          unselectedItemColor: CorosColors.muted,
-          selectedFontSize: 11,
-          unselectedFontSize: 11,
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.show_chart),
-              label: 'Progression',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.view_list),
-              label: 'Activités',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.downhill_skiing),
-              label: 'Skier',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.person_outline),
-              label: 'Profil',
-            ),
-          ],
+        bottomNavigationBar: Container(
+          decoration: const BoxDecoration(
+            color: CorosColors.bg,
+            border:
+                Border(top: BorderSide(color: CorosColors.grid, width: 0.6)),
+          ),
+          child: BottomNavigationBar(
+            type: BottomNavigationBarType.fixed,
+            currentIndex: tabIdx,
+            onTap: c.selectTab,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            selectedItemColor: CorosColors.text,
+            unselectedItemColor: CorosColors.muted,
+            selectedFontSize: 11,
+            unselectedFontSize: 11,
+            items: const [
+              BottomNavigationBarItem(
+                icon: Icon(Icons.show_chart),
+                label: 'Progression',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.view_list),
+                label: 'Activités',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.downhill_skiing),
+                label: 'Skier',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.person_outline),
+                label: 'Profil',
+              ),
+            ],
+          ),
         ),
       ),
     );

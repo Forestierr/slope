@@ -11,6 +11,7 @@ import 'package:slope_mobile/theme/coros_theme.dart';
 import 'package:slope_mobile/ui/screens/fullscreen_chart_screen.dart';
 import 'package:slope_mobile/ui/screens/fullscreen_map_screen.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
+import 'package:slope_mobile/ui/widgets/discipline_detail_cards.dart';
 import 'package:slope_mobile/ui/widgets/ski_discipline_icon.dart';
 import 'package:slope_mobile/ui/widgets/ski_trail_map.dart';
 
@@ -108,6 +109,16 @@ class SessionDetailScreen extends StatelessWidget {
     AnalysisReport report,
   ) {
     final allSeries = report.allSeries;
+    final discipline = session?.discipline ?? SkiDiscipline.alpine;
+    final hero = resolveDisciplinePresentation(discipline, report);
+    final ins = report.disciplineInsights;
+    final isAlpine = discipline == SkiDiscipline.alpine;
+    final isFreeride = discipline == SkiDiscipline.freeride;
+    final isFreestyle = discipline == SkiDiscipline.freestyle;
+    final isTouring = discipline == SkiDiscipline.touring;
+    final isNordic = discipline == SkiDiscipline.crossCountryClassic ||
+        discipline == SkiDiscipline.crossCountrySkate;
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
       children: [
@@ -138,7 +149,7 @@ class SessionDetailScreen extends StatelessWidget {
           const SizedBox(height: 12),
         ],
 
-        // 2. Hero KPI + 3-col COROS Grid + Export/Share Actions
+        // 2. Adaptive Hero KPI + 3-col COROS Grid + Export/Share Actions
         CorosCard(
           elevated: true,
           child: Column(
@@ -151,11 +162,13 @@ class SessionDetailScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Row(
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            SlopeHexLogo(size: 16),
-                            SizedBox(width: 6),
-                            Text(
+                            const SlopeHexLogo(size: 16),
+                            const Text(
                               'SLOPE',
                               style: TextStyle(
                                 fontSize: 12,
@@ -164,6 +177,7 @@ class SessionDetailScreen extends StatelessWidget {
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
+                            CorosPill(label: discipline.shortLabel),
                           ],
                         ),
                         const SizedBox(height: 8),
@@ -174,16 +188,16 @@ class SessionDetailScreen extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.baseline,
                             textBaseline: TextBaseline.alphabetic,
                             children: [
-                              Text(report.heroValue, style: CorosText.heroNum),
-                              if (report.heroUnit.isNotEmpty) ...[
+                              Text(hero.heroValue, style: CorosText.heroNum),
+                              if (hero.heroUnit.isNotEmpty) ...[
                                 const SizedBox(width: 5),
-                                Text(report.heroUnit, style: CorosText.unit),
+                                Text(hero.heroUnit, style: CorosText.unit),
                               ],
                             ],
                           ),
                         ),
                         const SizedBox(height: 5),
-                        Text(report.heroLabel, style: CorosText.subLabel),
+                        Text(hero.heroLabel, style: CorosText.subLabel),
                       ],
                     ),
                   ),
@@ -214,7 +228,7 @@ class SessionDetailScreen extends StatelessWidget {
               const SizedBox(height: 14),
               const Divider(height: 1, color: CorosColors.grid),
               const SizedBox(height: 14),
-              _KpiGrid3(items: report.gridItems),
+              _KpiGrid3(items: hero.gridItems),
               const SizedBox(height: 14),
               Wrap(
                 spacing: 8,
@@ -299,21 +313,39 @@ class SessionDetailScreen extends StatelessWidget {
         ),
         const SizedBox(height: 12),
 
-        // 2b. 4 Sous-scores Slope visibles (transparence + plafond niveau)
-        if (report.sessionSummary != null &&
+        // 2b. Discipline-specific summary cards (`docs/model.md` § 9)
+        if (isFreeride && ins?.freeride != null) ...[
+          FreerideSummaryCard(insights: ins!.freeride!),
+          const SizedBox(height: 12),
+        ],
+        if (isFreestyle && ins?.freestyle != null) ...[
+          FreestyleSummaryCard(insights: ins!.freestyle!),
+          const SizedBox(height: 12),
+        ],
+        if (isTouring && ins?.rando != null) ...[
+          RandoSummaryCard(insights: ins!.rando!),
+          const SizedBox(height: 12),
+        ],
+        if (isNordic && ins?.nordic != null) ...[
+          NordicSummaryCard(
+            insights: ins!.nordic!,
+            isSkating: discipline == SkiDiscipline.crossCountrySkate,
+          ),
+          const SizedBox(height: 12),
+        ],
+
+        // 2c. Alpine Piste only: 4 Sub-scores, Diagnostic Piste & Turn Chronology
+        if (isAlpine &&
+            report.sessionSummary != null &&
             report.sessionSummary!.turns.isNotEmpty) ...[
           _SubscoresCard(summary: report.sessionSummary!),
           const SizedBox(height: 12),
         ],
-
-        // 2c. Diagnostic Piste (1 Focus + Exercice + 1 Point Fort + Gate Qualité Q)
-        if (report.pisteDiagnostic != null) ...[
+        if (isAlpine && report.pisteDiagnostic != null) ...[
           _PisteDiagnosticCard(diagnostic: report.pisteDiagnostic!),
           const SizedBox(height: 12),
         ],
-
-        // 2d. Frise chronologique des virages (colorée par carving / défaut focus)
-        if (report.turns.isNotEmpty) ...[
+        if (isAlpine && report.turns.isNotEmpty) ...[
           _TurnChronologyStrip(
             turns: report.turns,
             focusRuleId: report.pisteDiagnostic?.focus?.ruleId,
@@ -321,8 +353,8 @@ class SessionDetailScreen extends StatelessWidget {
           const SizedBox(height: 12),
         ],
 
-        // 3. Coach Slope Tips
-        if (report.coachTips.isNotEmpty) ...[
+        // 3. Coach Slope Tips (Alpine Piste only — avoids carving penalties in Freeride/Nordic)
+        if (isAlpine && report.coachTips.isNotEmpty) ...[
           CorosCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -390,14 +422,18 @@ class SessionDetailScreen extends StatelessWidget {
           const SizedBox(height: 12),
         ],
 
-        // 4. Jumps & Falls Card
-        if (report.jumps.isNotEmpty || report.falls.isNotEmpty) ...[
+        // 4. Jumps & Falls Card (Alpine / Freeride / Freestyle)
+        if (!isNordic &&
+            !isTouring &&
+            (report.jumps.isNotEmpty || report.falls.isNotEmpty)) ...[
           CorosCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Sauts, Figures & Chutes',
+                Text(
+                  isFreeride
+                      ? 'Drops, Sauts-virages & Chutes'
+                      : 'Sauts, Figures & Chutes',
                   style: CorosText.cardTitle,
                 ),
                 const SizedBox(height: 10),
@@ -407,7 +443,10 @@ class SessionDetailScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(
                               'Saut #${j.jumpIndex} · ${j.trickLabel}',
@@ -416,11 +455,20 @@ class SessionDetailScreen extends StatelessWidget {
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            const SizedBox(width: 8),
                             CorosPill(
                               label: '${j.airtimeS.toStringAsFixed(2)}s',
                               tone: PillTone.green,
                             ),
+                            if (j.detectionMode == 'vib_collapse')
+                              const CorosPill(
+                                label: 'Rotation 3D',
+                                tone: PillTone.amber,
+                              ),
+                            if (j.impactSaturated16g)
+                              const CorosPill(
+                                label: '≥ 16 g',
+                                tone: PillTone.red,
+                              ),
                           ],
                         ),
                         const SizedBox(height: 2),
@@ -428,7 +476,7 @@ class SessionDetailScreen extends StatelessWidget {
                           't=${j.tTakeoffS.toStringAsFixed(1)}s · '
                           'Hauteur ~${j.estHeightM.toStringAsFixed(2)} m · '
                           'Longueur ~${j.estLengthM.toStringAsFixed(1)} m · '
-                          'Réception ${j.landingImpactG.toStringAsFixed(1)} g',
+                          'Réception ${j.formattedImpactG}',
                           style: CorosText.subLabel,
                         ),
                       ],
@@ -529,7 +577,7 @@ class SessionDetailScreen extends StatelessWidget {
         ],
 
         // 6. Interactive Turns or Runs Detail List
-        if (report.turns.isNotEmpty) ...[
+        if ((isAlpine || isFreeride) && report.turns.isNotEmpty) ...[
           const SizedBox(height: 12),
           CorosCard(
             child: Column(
@@ -588,16 +636,20 @@ class SessionDetailScreen extends StatelessWidget {
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
-                                    CorosPill(
-                                      label:
-                                          '${(report.turns[i].carvingIndex * 100).round()}%',
-                                      tone: report.turns[i].carvingIndex >= 0.65
-                                          ? PillTone.green
-                                          : report.turns[i].carvingIndex < 0.40
-                                              ? PillTone.red
-                                              : PillTone.amber,
-                                    ),
+                                    if (isAlpine) ...[
+                                      const SizedBox(width: 8),
+                                      CorosPill(
+                                        label:
+                                            '${(report.turns[i].carvingIndex * 100).round()}%',
+                                        tone:
+                                            report.turns[i].carvingIndex >= 0.65
+                                                ? PillTone.green
+                                                : report.turns[i].carvingIndex <
+                                                        0.40
+                                                    ? PillTone.red
+                                                    : PillTone.amber,
+                                      ),
+                                    ],
                                   ],
                                 ),
                                 const SizedBox(height: 2),
@@ -876,7 +928,8 @@ class SessionDetailScreen extends StatelessWidget {
           ),
           if (candidates.isNotEmpty) ...[
             const SizedBox(height: 12),
-            const Text('Fichiers locaux compatibles', style: CorosText.subLabel),
+            const Text('Fichiers locaux compatibles',
+                style: CorosText.subLabel),
             const SizedBox(height: 6),
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 220),
@@ -965,9 +1018,8 @@ class SessionDetailScreen extends StatelessWidget {
                     avatar: SkiDisciplineIcon(
                       discipline: d,
                       size: 16,
-                      color: discipline == d
-                          ? CorosColors.sky
-                          : CorosColors.muted,
+                      color:
+                          discipline == d ? CorosColors.sky : CorosColors.muted,
                     ),
                     label: Text(d.label),
                     selected: discipline == d,
@@ -1331,9 +1383,15 @@ class _SubscoreBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(label, style: CorosText.subLabel),
+            Expanded(
+              child: Text(
+                label,
+                style: CorosText.subLabel,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
             Text(
               '$pct%',
               style: const TextStyle(
@@ -1384,7 +1442,6 @@ class _PisteDiagnosticCard extends StatelessWidget {
               const Text('Diagnostic Piste', style: CorosText.cardTitle),
               CorosPill(
                 label: 'Niv. ${diagnostic.estimatedLevel}',
-                tone: PillTone.muted,
               ),
               CorosPill(label: 'Qualité $qPct%', tone: qTone),
             ],

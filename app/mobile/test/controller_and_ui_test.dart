@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:slope_mobile/core/dsp/analysis_engine.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
@@ -20,6 +21,7 @@ import 'package:slope_mobile/services/firmware_release_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/services/session_storage.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
+import 'package:slope_mobile/ui/widgets/discipline_detail_cards.dart';
 
 class _FakeDeviceHandle implements SlopeBleDeviceHandle {
   _FakeDeviceHandle({required this.id, required this.name});
@@ -210,9 +212,17 @@ class _FakeDeviceHandle implements SlopeBleDeviceHandle {
 }
 
 class _FakeBleTransport implements SlopeBleTransport {
-  _FakeBleTransport(this.device);
+  _FakeBleTransport(
+    this.device, {
+    this.leftDevice,
+    this.reconnectFactory,
+  });
 
   final _FakeDeviceHandle device;
+  final _FakeDeviceHandle? leftDevice;
+  final Future<SlopeBleDeviceHandle?> Function(String deviceId, BootSide side)?
+      reconnectFactory;
+  int reconnectCalls = 0;
 
   @override
   bool get isSupported => true;
@@ -224,10 +234,33 @@ class _FakeBleTransport implements SlopeBleTransport {
     Duration timeout = const Duration(seconds: 10),
     void Function(String message)? onLog,
   }) async {
-    if (excludeDeviceIds.contains(device.id)) {
+    final candidate = (preferredSide == BootSide.left && leftDevice != null)
+        ? leftDevice!
+        : device;
+    if (excludeDeviceIds.contains(candidate.id)) {
       return null;
     }
-    return device;
+    return candidate;
+  }
+
+  @override
+  Future<SlopeBleDeviceHandle?> reconnectById({
+    required String deviceId,
+    required BootSide preferredSide,
+    Set<String> excludeDeviceIds = const {},
+    Duration timeout = const Duration(seconds: 6),
+    void Function(String message)? onLog,
+  }) async {
+    reconnectCalls++;
+    if (reconnectFactory != null) {
+      return reconnectFactory!(deviceId, preferredSide);
+    }
+    return scanAndConnect(
+      preferredSide: preferredSide,
+      excludeDeviceIds: excludeDeviceIds,
+      timeout: timeout,
+      onLog: onLog,
+    );
   }
 }
 
@@ -954,6 +987,625 @@ void main() {
       controller.dispose();
     },
   );
+
+  test(
+    'Phase 1: Customizable HUD layout persists per sport and resets cleanly',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('slope_hud_test_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final storage = SessionStorageService(overrideDirectory: tempDir);
+      final controller = SlopeController(
+        bleTransport:
+            _FakeBleTransport(_FakeDeviceHandle(id: 'R1', name: 'SLOPE-R')),
+        storage: storage,
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+      await controller.initialize();
+
+      // Default alpine layout
+      expect(
+        controller.activeHudLayout.heroSlots,
+        [LiveMetricId.carvingQuality, LiveMetricId.maxEdgeAngle],
+      );
+
+      // Customize Hero slot 0 and Grid slot 5 for alpine
+      final custom = controller.activeHudLayout
+          .copyWithHeroSlot(0, LiveMetricId.symmetryLR)
+          .copyWithGridSlot(5, LiveMetricId.dualSyncMs);
+      await controller.updateHudLayout(SkiDiscipline.alpine, custom);
+      expect(
+          controller.settings.hasCustomHudLayout(SkiDiscipline.alpine), isTrue);
+
+      // Reload from disk in a fresh controller to verify persistence
+      final reloaded = SlopeController(
+        bleTransport:
+            _FakeBleTransport(_FakeDeviceHandle(id: 'R1', name: 'SLOPE-R')),
+        storage: storage,
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+      await reloaded.initialize();
+      expect(reloaded.activeHudLayout.heroSlots[0], LiveMetricId.symmetryLR);
+      expect(reloaded.activeHudLayout.gridSlots[5], LiveMetricId.dualSyncMs);
+
+      // Reset returns to sport defaults
+      await reloaded.resetHudLayout(SkiDiscipline.alpine);
+      expect(
+          reloaded.settings.hasCustomHudLayout(SkiDiscipline.alpine), isFalse);
+      expect(
+          reloaded.activeHudLayout.heroSlots[0], LiveMetricId.carvingQuality);
+
+      controller.dispose();
+      reloaded.dispose();
+    },
+  );
+
+  test(
+    'Phase 1: Disconnect protection blocks accidental tap and auto-reconnect preserves buffers',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('slope_rec_prot_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final dev1 = _FakeDeviceHandle(id: 'DEV-R', name: 'SLOPE-R');
+      final dev2 = _FakeDeviceHandle(id: 'DEV-R', name: 'SLOPE-R');
+      final transport = _FakeBleTransport(
+        dev1,
+        reconnectFactory: (_, __) async => dev2,
+      );
+      final controller = SlopeController(
+        bleTransport: transport,
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+        reconnectBaseDelay: const Duration(milliseconds: 25),
+      );
+      await controller.initialize();
+      // Keep audio coach OFF to also prove liveMetrics still updates!
+      await controller.updateSettings(
+        controller.settings.copyWith(audioCoachMode: AudioCoachMode.off),
+      );
+
+      expect(await controller.toggleSensorConnection(BootSide.right), isTrue);
+      await controller.startRecordingSession();
+      expect(controller.anyRecording, isTrue);
+
+      // 1. Accidental disconnect attempt during recording MUST be blocked.
+      expect(await controller.toggleSensorConnection(BootSide.right), isFalse);
+      expect(controller.sensorFor(BootSide.right), isNotNull);
+
+      // Emit 10 samples BEFORE unexpected BLE disconnect (including a turn-like load).
+      dev1.liveCtrl.add(
+        _encodeTestLivePacket(
+          seq: 1,
+          t0Us: 1000000,
+          ayG: 0.9,
+          azG: 1.4,
+          vibMg: 75,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.liveMetrics.vibMg, 75);
+
+      // 2. Simulate unexpected BLE drop during recording.
+      dev1.connectionCtrl.add(false);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.hadDisconnectDuringRecording, isTrue);
+      expect(controller.needsFlashRecovery, isTrue);
+      expect(controller.isSensorReconnecting(BootSide.right), isTrue);
+
+      // 3. Wait for fast auto-reconnect -> dev2 attaches automatically.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(transport.reconnectCalls, greaterThanOrEqualTo(1));
+      expect(controller.sensorFor(BootSide.right), isNotNull);
+      expect(controller.isSensorReconnecting(BootSide.right), isFalse);
+      expect(controller.reconnectSuccessCount, 1);
+
+      // Emit 10 more samples AFTER reconnect -> total 20 samples (>= 16 block minimum).
+      dev2.liveCtrl.add(
+        _encodeTestLivePacket(
+          seq: 2,
+          t0Us: 2000000,
+          ayG: -0.9,
+          azG: 1.4,
+          vibMg: 85,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      // 4. Stop recording -> detached buffer must persist ALL 20 samples into .slp!
+      await controller.stopRecordingSession();
+      expect(controller.anyRecording, isFalse);
+      expect(controller.slpFiles, isNotEmpty);
+
+      // 5. Explicit forceDisconnect works even if recording again.
+      await controller.startRecordingSession();
+      expect(
+        await controller.toggleSensorConnection(
+          BootSide.right,
+          forceDisconnect: true,
+        ),
+        isTrue,
+      );
+      expect(controller.sensorFor(BootSide.right), isNull);
+      await controller.stopRecordingSession();
+
+      controller.dispose();
+    },
+  );
+
+  test(
+    'Phase 1: Dual-sensor SLOPE-R + SLOPE-L sync < 5 ms and 3-shock check',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp('slope_dual_sync_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final devR = _FakeDeviceHandle(id: 'DEV-R', name: 'SLOPE-R');
+      final devL = _FakeDeviceHandle(id: 'DEV-L', name: 'SLOPE-L');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(devR, leftDevice: devL),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+      await controller.initialize();
+
+      expect(await controller.toggleSensorConnection(BootSide.right), isTrue);
+      expect(await controller.toggleSensorConnection(BootSide.left), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(controller.dualSensorsConnected, isTrue);
+      expect(controller.dualSyncResidualMs, isNotNull);
+      expect(controller.dualSyncResidualMs!, lessThan(5.0));
+      expect(controller.dualSyncQuality, DualSyncQuality.good);
+
+      // Run guided 3-shock pre-run check.
+      controller.startShockSyncCheck();
+      expect(controller.isShockSyncCapturing, isTrue);
+
+      for (var k = 0; k < 3; k++) {
+        final tUs = 1000000 + k * 600000;
+        devR.liveCtrl.add(
+          _encodeTestLivePacket(seq: k + 1, t0Us: tUs, count: 4, azG: 8.5),
+        );
+        // Left delayed by +1.5 ms (< 5 ms target).
+        devL.liveCtrl.add(
+          _encodeTestLivePacket(
+            seq: k + 1,
+            t0Us: tUs + 1500,
+            count: 4,
+            azG: 8.5,
+          ),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final verdict = controller.finishShockSyncCheck();
+      expect(verdict, isNotNull);
+      expect(verdict!.matchedShocks, 3);
+      expect(verdict.passedTarget5ms, isTrue);
+      expect(controller.lastShockSyncResult, isNotNull);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Phase 2: Live cockpit adapts per sport, customizes HUD, locks screen, and requires hold-to-stop',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final tempDir = Directory.systemTemp.createTempSync('slope_p2_ui_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      final devR = _FakeDeviceHandle(id: 'DEV-R', name: 'SLOPE-R');
+      final devL = _FakeDeviceHandle(id: 'DEV-L', name: 'SLOPE-L');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(devR, leftDevice: devL),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+
+      await tester.pumpWidget(SlopeApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      // Switch to Skier tab & connect both sensors to expose the 3-shock test.
+      await tester.tap(find.text('Skier').last);
+      await tester.pumpAndSettle();
+
+      expect(await controller.toggleSensorConnection(BootSide.right), isTrue);
+      expect(await controller.toggleSensorConnection(BootSide.left), isTrue);
+      await tester.pump(const Duration(milliseconds: 250));
+
+      // 1. Open guided 3-shock sync sheet from dual-sensor card.
+      expect(find.text('Test 3 chocs'), findsOneWidget);
+      await tester.tap(find.text('Test 3 chocs'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Validation synchro bi-pieds (< 5 ms)'), findsOneWidget);
+      await tester.tap(find.text('Fermer'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // 2. Customize Hero slot 1 via HUD bottom sheet, then reset.
+      await tester.tap(find.text('HUD'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Personnaliser · Ski Piste'), findsOneWidget);
+
+      await tester.tap(find.text('Héros 1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final symChip = find.text('Symétrie G/D (%)');
+      await tester.ensureVisible(symChip);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(symChip);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.activeHudLayout.heroSlots[0], LiveMetricId.symmetryLR);
+
+      await tester.tap(find.text('Réinitialiser par défaut (Piste)'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        controller.activeHudLayout.heroSlots[0],
+        LiveMetricId.carvingQuality,
+      );
+      await tester.tap(find.text('OK'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // 3. Start recording -> LiveRecordingCockpit appears with Alpine Hero KPIs.
+      await tester.tap(find.text('● Démarrer · Ski Piste'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(controller.anyRecording, isTrue);
+      expect(find.text('QUALITÉ CARVING'), findsOneWidget);
+      expect(find.text('ANGLE CARRE MAX'), findsOneWidget);
+
+      // Switch to Signal view and back to Télémétrie (no layout overflow).
+      await tester.tap(find.text('Signal'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Vibration Neige (50–190 Hz)'), findsOneWidget);
+      await tester.tap(find.text('Télémétrie'));
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // 4. Short tap on Hold-to-Stop MUST NOT stop recording!
+      final stopBtn = find.text('Maintenir 1,5 s pour arrêter');
+      await tester.ensureVisible(stopBtn);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(stopBtn);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.anyRecording, isTrue);
+      expect(
+        find.text('Maintiens appuyé 1,5 s pour arrêter'),
+        findsOneWidget,
+      );
+      // Let the 2 s short-tap hint timer expire cleanly.
+      await tester.pump(const Duration(seconds: 2));
+
+      // 5. Pocket lock overlay blocks touches until held 1 s.
+      await tester.tap(find.text('Verrou'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Écran verrouillé · Mode poche'), findsOneWidget);
+
+      final unlockBtn = find.text('Maintenir 1 s pour déverrouiller');
+      final unlockGesture = await tester.startGesture(
+        tester.getCenter(unlockBtn),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1150));
+      await unlockGesture.up();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Écran verrouillé · Mode poche'), findsNothing);
+
+      // 6. Holding Stop for > 1.5 s cleanly stops recording!
+      final stopFinder = find.text('Maintenir 1,5 s pour arrêter');
+      await tester.ensureVisible(stopFinder);
+      await tester.pump(const Duration(milliseconds: 100));
+      final stopGesture = await tester.startGesture(
+        tester.getCenter(stopFinder),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1650));
+      await stopGesture.up();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(controller.anyRecording, isFalse);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'Phase 3: SessionDetailScreen adapts hero KPIs and cards across all 6 disciplines',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 1500);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final tempDir = Directory.systemTemp.createTempSync('slope_p3_ui_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      final storage = SessionStorageService(overrideDirectory: tempDir);
+      final sim = simulateSkiRun(durationSkiS: 14.0);
+      final slpBytes = encodeSlpBlocks(sim.imu104);
+      final fitBytes = exportFitBytes(sim.gps1Hz);
+      final session = SkiSession(
+        id: 'sess_p3_adaptive',
+        title: 'Test Adaptatif',
+        createdAtUtc: DateTime.utc(2026, 12, 11, 10),
+        sources: const SessionSources(
+          slpRightFile: 'p3_R.slp',
+          gpsFile: 'p3_track.fit',
+        ),
+      );
+      await tester.runAsync(() async {
+        await storage.saveFile('p3_R.slp', slpBytes);
+        await storage.saveFile('p3_track.fit', fitBytes);
+        await storage.saveSessions([session]);
+      });
+
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(
+          _FakeDeviceHandle(id: 'DEV-R', name: 'SLOPE-R'),
+        ),
+        storage: storage,
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+
+      await tester.pumpWidget(SlopeApp(controller: controller));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 120)),
+      );
+      await tester.pumpAndSettle();
+
+      // Open the persisted fused session -> runs Isolate analysis once.
+      await tester.runAsync(() => controller.openSession(session));
+      await tester.pumpAndSettle();
+
+      // 1. Alpine Piste: Score Slope, Sub-scores & Diagnostic Piste visible.
+      expect(find.text('Score Slope'), findsOneWidget);
+      expect(find.text('Sous-scores Slope'), findsOneWidget);
+      expect(find.text('Diagnostic Piste'), findsOneWidget);
+
+      // Helper to switch discipline cleanly and check UI adaptation.
+      Future<void> switchDiscipline(SkiDiscipline next) async {
+        final cur = controller.activeSession!;
+        await tester.runAsync(
+          () => controller.updateSessionMetadata(
+            cur,
+            title: cur.title,
+            discipline: next,
+            gearId: cur.gearId,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // 2. Freeride: masks Alpine carving score/diagnostic, shows Snow & Control card.
+      await switchDiscipline(SkiDiscipline.freeride);
+      expect(find.text('Synthèse Freeride · Contrôle & Neige'), findsOneWidget);
+      expect(find.text('Sous-scores Slope'), findsNothing);
+      expect(find.text('Diagnostic Piste'), findsNothing);
+
+      // 3. Freestyle: shows Airtime max + Freestyle Jumps summary card.
+      await switchDiscipline(SkiDiscipline.freestyle);
+      expect(
+        find.text('Synthèse Freestyle · Sauts & Réceptions'),
+        findsOneWidget,
+      );
+      expect(find.text('Airtime max · Freestyle'), findsOneWidget);
+
+      // 4. Rando: shows D+ hero & Rando Ascent card.
+      await switchDiscipline(SkiDiscipline.touring);
+      expect(
+          find.text('Synthèse Rando · Montée & Conversions'), findsOneWidget);
+      expect(find.text('Dénivelé positif · Ski de rando'), findsOneWidget);
+
+      // 5. Fond Classique: shows Allure hero & Classic card.
+      await switchDiscipline(SkiDiscipline.crossCountryClassic);
+      expect(find.text('Synthèse Fond · Classique'), findsOneWidget);
+      expect(find.text('Allure moyenne · Fond Classique'), findsOneWidget);
+
+      // 6. Fond Skating: shows Glisse à plat & Skating card.
+      await switchDiscipline(SkiDiscipline.crossCountrySkate);
+      expect(find.text('Synthèse Fond · Skating'), findsOneWidget);
+      expect(find.text('Allure moyenne · Fond Skating'), findsOneWidget);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'SessionDetailScreen renders sport-specific analytics on .slp-only (no GPS) sessions across all 6 disciplines',
+    (tester) async {
+      tester.view.physicalSize = const Size(393 * 2, 852 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final storage = SessionStorageService(overrideDirectory: tempDir);
+      final sim = simulateSkiRun(mode: 'mixed');
+      final slpBytes = encodeSlpBlocks(sim.imu104);
+      final session = SkiSession(
+        id: 'sess_slp_only_adaptive',
+        title: 'slope_R_only_test.slp',
+        createdAtUtc: DateTime.utc(2026, 12, 11, 12),
+        sources: const SessionSources(slpRightFile: 'slp_only_R.slp'),
+      );
+      await tester.runAsync(() async {
+        await storage.saveFile('slp_only_R.slp', slpBytes);
+        await storage.saveSessions([session]);
+      });
+
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(
+          _FakeDeviceHandle(id: 'SL-SLP-ONLY', name: 'SLOPE-R'),
+        ),
+        storage: storage,
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+
+      await tester.pumpWidget(SlopeApp(controller: controller));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 120)),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() => controller.openSession(session));
+      await tester.pumpAndSettle();
+
+      final report = controller.currentReport;
+      expect(report, isNotNull);
+      expect(report!.kind, AnalysisKind.slp);
+      expect(report.disciplineInsights, isNotNull);
+      expect(report.disciplineInsights!.nordic!.hasGps, isFalse);
+      expect(report.disciplineInsights!.rando!.hasGps, isFalse);
+
+      Future<void> switchDiscipline(SkiDiscipline next) async {
+        final cur = controller.activeSession!;
+        await tester.runAsync(
+          () => controller.updateSessionMetadata(
+            cur,
+            title: cur.title,
+            discipline: next,
+            gearId: cur.gearId,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // 1. Alpine (.slp-only): shows raw .slp duration & Zone Carving.
+      expect(find.text('Durée enregistrée (.slp CRC-16 OK)'), findsOneWidget);
+      expect(find.text('Zone Carving'), findsOneWidget);
+
+      // 2. Fond Skating (.slp-only): shows Skating IMU-only Hero + card, NOT Zone Carving!
+      await switchDiscipline(SkiDiscipline.crossCountrySkate);
+      expect(find.text('Synthèse Fond · Skating'), findsOneWidget);
+      expect(find.textContaining('Fond Skating (IMU seul)'), findsOneWidget);
+      expect(find.text('Zone Carving'), findsNothing);
+
+      // 3. Fond Classique (.slp-only): shows Classic IMU-only Hero + card.
+      await switchDiscipline(SkiDiscipline.crossCountryClassic);
+      expect(find.text('Synthèse Fond · Classique'), findsOneWidget);
+      expect(
+        find.text('Phase de glisse · Fond Classique (IMU seul)'),
+        findsOneWidget,
+      );
+
+      // 4. Freeride (.slp-only): shows Snow proxy + Freeride card.
+      await switchDiscipline(SkiDiscipline.freeride);
+      expect(find.text('Synthèse Freeride · Contrôle & Neige'), findsOneWidget);
+      expect(find.text('Neige estimée · Contrôle hors-piste'), findsOneWidget);
+
+      // 5. Freestyle (.slp-only): shows Airtime + Freestyle card.
+      await switchDiscipline(SkiDiscipline.freestyle);
+      expect(
+        find.text('Synthèse Freestyle · Sauts & Réceptions'),
+        findsOneWidget,
+      );
+      expect(find.text('Airtime max · Freestyle'), findsOneWidget);
+
+      // 6. Rando (.slp-only without baro): shows IMU-only Rando Hero + card.
+      await switchDiscipline(SkiDiscipline.touring);
+      expect(
+        find.text('Synthèse Rando · Montée & Conversions'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Ski de rando (IMU seul)'), findsOneWidget);
+
+      controller.dispose();
+    },
+  );
+
+  test(
+    'decodeSlpBytes preserves BMP390 barometric pressure and computes D+ for Rando .slp-only sessions',
+    () {
+      final sim = simulateSkiRun();
+      final n = sim.imu104.length;
+      // Simulate a steady climb from 90000 Pa (~988 m) down to 89400 Pa (~1044 m, ~+56 m D+).
+      final pressures = List<double>.generate(
+        n,
+        (i) => 90000.0 - 600.0 * (i / (n - 1)),
+      );
+      final streamWithBaro = ImuStream(
+        tS: sim.imu104.tS,
+        accelMps2: sim.imu104.accelMps2,
+        gyroRads: sim.imu104.gyroRads,
+        vibRmsMps2: sim.imu104.vibRmsMps2,
+        pressurePa: pressures,
+      );
+
+      final slpBytes = encodeSlpBlocks(streamWithBaro);
+      final decoded = decodeSlpBytes(slpBytes);
+      expect(decoded.pressurePa, isNotNull);
+      expect(decoded.pressurePa!.first, closeTo(90000.0, 0.2));
+
+      final report = AnalysisEngine.buildSlpReport(slpBytes, 'rando_baro.slp');
+      final rando = report.disciplineInsights?.rando;
+      expect(rando, isNotNull);
+      expect(rando!.hasBaro, isTrue);
+      expect(rando.hasGps, isFalse);
+      expect(rando.elevationGainM, greaterThan(40.0));
+      expect(rando.meanVamMph, greaterThan(100.0));
+
+      final pres = resolveDisciplinePresentation(SkiDiscipline.touring, report);
+      expect(pres.heroLabel, 'D+ barométrique · Ski de rando');
+    },
+  );
+}
+
+Uint8List _encodeTestLivePacket({
+  required int seq,
+  required int t0Us,
+  int dtUs = 9615,
+  int count = 10,
+  int flags = SlopeProtocol.flagBootRight | SlopeProtocol.flagFlashActive,
+  double axG = 0.0,
+  double ayG = 0.0,
+  double azG = 1.0,
+  double gxDps = 0.0,
+  double gyDps = 0.0,
+  double gzDps = 0.0,
+  int vibMg = 60,
+}) {
+  final out = Uint8List(
+    SlopeProtocol.liveHeaderSize + count * SlopeProtocol.sampleSize,
+  );
+  final bd = ByteData.sublistView(out);
+  bd.setUint16(0, seq, Endian.little);
+  bd.setUint32(2, t0Us, Endian.little);
+  bd.setUint16(6, dtUs, Endian.little);
+  bd.setUint8(8, count);
+  bd.setUint8(9, flags);
+
+  int toRawAcc(double g) =>
+      (g / SlopeProtocol.accelFullScaleG * SlopeProtocol.int16MaxScale)
+          .round()
+          .clamp(-32768, 32767);
+  int toRawGyr(double dps) =>
+      (dps / SlopeProtocol.gyroFullScaleDps * SlopeProtocol.int16MaxScale)
+          .round()
+          .clamp(-32768, 32767);
+
+  for (var k = 0; k < count; k++) {
+    final off = SlopeProtocol.liveHeaderSize + k * SlopeProtocol.sampleSize;
+    bd.setInt16(off + 0, toRawAcc(axG), Endian.little);
+    bd.setInt16(off + 2, toRawAcc(ayG), Endian.little);
+    bd.setInt16(off + 4, toRawAcc(azG), Endian.little);
+    bd.setInt16(off + 6, toRawGyr(gxDps), Endian.little);
+    bd.setInt16(off + 8, toRawGyr(gyDps), Endian.little);
+    bd.setInt16(off + 10, toRawGyr(gzDps), Endian.little);
+    bd.setUint16(off + 12, vibMg, Endian.little);
+  }
+  return out;
 }
 
 class _FakeFirmwareReleaseClient implements FirmwareReleaseClient {

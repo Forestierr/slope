@@ -204,6 +204,233 @@ class UserProfile {
       };
 }
 
+/// Catalog of live telemetry metrics that can be placed in any Hero or Grid slot
+/// of the customizable recording cockpit (`docs/model.md` § 7–9).
+enum LiveMetricId {
+  carvingQuality('carving_quality', 'Qualité Carving', 'Carving', '%'),
+  maxEdgeAngle('max_edge_angle', 'Angle carre max', 'Carre max', '°'),
+  lastEdgeAngle('last_edge_angle', 'Carre dernier virage', 'Carre', '°'),
+  speed('speed', 'Vitesse', 'Vitesse', 'km/h'),
+  maxSpeed('max_speed', 'Vitesse max', 'V. max', 'km/h'),
+  pace('pace', 'Allure', 'Allure', 'min/km'),
+  verticalDrop('vertical_drop', 'Dénivelé D-', 'D-', 'm'),
+  elevationGain('elevation_gain', 'Dénivelé D+', 'D+', 'm'),
+  altitude('altitude', 'Altitude', 'Altitude', 'm'),
+  distance('distance', 'Distance', 'Distance', 'km'),
+  runsCount('runs_count', 'Descentes', 'Descentes', ''),
+  turnsCount('turns_count', 'Virages', 'Virages', ''),
+  flatTransition('flat_transition', 'Transition à plat', 'Transition', 's'),
+  loadG('load_g', 'Charge centrifuge', 'Charge', 'g'),
+  vibrationMg('vibration_mg', 'Vibration neige', 'Vibration', 'mg'),
+  rollRate('roll_rate', 'Vitesse roulis', 'Roulis', '°/s'),
+  symmetryLR('symmetry_lr', 'Symétrie G/D', 'Symétrie', '%'),
+  snowProxy('snow_proxy', 'Type de neige', 'Neige', ''),
+  rhythmControl('rhythm_control', 'Contrôle rythme', 'Rythme', ''),
+  pitchStability('pitch_stability', 'Stabilité Av/Ar', 'Stabilité', '°'),
+  lastJumpAirtime('last_jump_airtime', 'Dernier saut', 'Airtime', 's'),
+  lastJumpImpact('last_jump_impact', 'Impact réception', 'Impact', 'g'),
+  jumpsCount('jumps_count', 'Sauts / Drops', 'Sauts', ''),
+  maxAirtime('max_airtime', 'Airtime max', 'Air max', 's'),
+  rotationCompletion(
+    'rotation_completion',
+    'Rotations complètes',
+    'Rotations',
+    '%',
+  ),
+  mogulContact('mogul_contact', 'Contact bosses', 'Contact', '%'),
+  vam('vam', 'VAM (60 s)', 'VAM', 'm/h'),
+  cadence('cadence', 'Cadence', 'Cadence', 'ppm'),
+  kickTurns('kick_turns', 'Conversions', 'Convers.', ''),
+  stopDuration('stop_duration', 'Temps d\'arrêt', 'Arrêts', ''),
+  slopeGrade('slope_grade', 'Pente locale', 'Pente', '°'),
+  glideRatio('glide_ratio', 'Phase de glisse', 'Glisse', '%'),
+  flatGlide('flat_glide', 'Glisse à plat', 'À plat', '%'),
+  cycleLength('cycle_length', 'Longueur cycle', 'Cycle', 'm'),
+  pushEdgeAngle('push_edge_angle', 'Carre poussée', 'Carre p.', '°'),
+  slipCount('slip_count', 'Patinages ZUPT', 'Patinage', ''),
+  dualSyncMs('dual_sync_ms', 'Synchro L/R', 'Synchro', 'ms');
+
+  const LiveMetricId(this.id, this.label, this.shortLabel, this.unit);
+
+  final String id;
+  final String label;
+  final String shortLabel;
+  final String unit;
+
+  static LiveMetricId? tryFromId(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    for (final m in LiveMetricId.values) {
+      if (m.id == raw) {
+        return m;
+      }
+    }
+    return null;
+  }
+}
+
+/// Customizable live HUD layout for one [SkiDiscipline]:
+/// 2 prominent Hero slots + 6 Grid slots (2×3).
+class DisciplineHudLayout {
+  const DisciplineHudLayout({
+    required this.heroSlots,
+    required this.gridSlots,
+  });
+
+  factory DisciplineHudLayout.defaultFor(SkiDiscipline discipline) =>
+      switch (discipline) {
+        SkiDiscipline.alpine => const DisciplineHudLayout(
+            heroSlots: [
+              LiveMetricId.carvingQuality,
+              LiveMetricId.maxEdgeAngle,
+            ],
+            gridSlots: [
+              LiveMetricId.speed,
+              LiveMetricId.verticalDrop,
+              LiveMetricId.distance,
+              LiveMetricId.turnsCount,
+              LiveMetricId.flatTransition,
+              LiveMetricId.loadG,
+            ],
+          ),
+        SkiDiscipline.freeride => const DisciplineHudLayout(
+            heroSlots: [
+              LiveMetricId.snowProxy,
+              LiveMetricId.rhythmControl,
+            ],
+            gridSlots: [
+              LiveMetricId.verticalDrop,
+              LiveMetricId.altitude,
+              LiveMetricId.distance,
+              LiveMetricId.speed,
+              LiveMetricId.jumpsCount,
+              LiveMetricId.pitchStability,
+            ],
+          ),
+        SkiDiscipline.freestyle => const DisciplineHudLayout(
+            heroSlots: [
+              LiveMetricId.lastJumpAirtime,
+              LiveMetricId.lastJumpImpact,
+            ],
+            gridSlots: [
+              LiveMetricId.jumpsCount,
+              LiveMetricId.maxAirtime,
+              LiveMetricId.rotationCompletion,
+              LiveMetricId.speed,
+              LiveMetricId.verticalDrop,
+              LiveMetricId.mogulContact,
+            ],
+          ),
+        SkiDiscipline.touring => const DisciplineHudLayout(
+            heroSlots: [
+              LiveMetricId.vam,
+              LiveMetricId.elevationGain,
+            ],
+            gridSlots: [
+              LiveMetricId.altitude,
+              LiveMetricId.cadence,
+              LiveMetricId.distance,
+              LiveMetricId.kickTurns,
+              LiveMetricId.stopDuration,
+              LiveMetricId.slopeGrade,
+            ],
+          ),
+        SkiDiscipline.crossCountryClassic => const DisciplineHudLayout(
+            heroSlots: [
+              LiveMetricId.pace,
+              LiveMetricId.glideRatio,
+            ],
+            gridSlots: [
+              LiveMetricId.distance,
+              LiveMetricId.elevationGain,
+              LiveMetricId.cadence,
+              LiveMetricId.cycleLength,
+              LiveMetricId.slipCount,
+              LiveMetricId.altitude,
+            ],
+          ),
+        SkiDiscipline.crossCountrySkate => const DisciplineHudLayout(
+            heroSlots: [
+              LiveMetricId.pace,
+              LiveMetricId.flatGlide,
+            ],
+            gridSlots: [
+              LiveMetricId.distance,
+              LiveMetricId.elevationGain,
+              LiveMetricId.cadence,
+              LiveMetricId.cycleLength,
+              LiveMetricId.pushEdgeAngle,
+              LiveMetricId.maxSpeed,
+            ],
+          ),
+      };
+
+  factory DisciplineHudLayout.fromJson(
+    Map<String, Object?> json,
+    SkiDiscipline fallbackDiscipline,
+  ) {
+    final fallback = DisciplineHudLayout.defaultFor(fallbackDiscipline);
+    List<LiveMetricId> parseSlots(
+      Object? raw,
+      List<LiveMetricId> defaults,
+    ) {
+      if (raw is! List || raw.isEmpty) {
+        return defaults;
+      }
+      final parsed = <LiveMetricId>[];
+      for (final item in raw) {
+        final metric = LiveMetricId.tryFromId(item as String?);
+        if (metric != null) {
+          parsed.add(metric);
+        }
+      }
+      if (parsed.length != defaults.length) {
+        return defaults;
+      }
+      return List<LiveMetricId>.unmodifiable(parsed);
+    }
+
+    return DisciplineHudLayout(
+      heroSlots: parseSlots(json['heroSlots'], fallback.heroSlots),
+      gridSlots: parseSlots(json['gridSlots'], fallback.gridSlots),
+    );
+  }
+
+  static const int heroSlotCount = 2;
+  static const int gridSlotCount = 6;
+
+  final List<LiveMetricId> heroSlots;
+  final List<LiveMetricId> gridSlots;
+
+  DisciplineHudLayout copyWithHeroSlot(int index, LiveMetricId metric) {
+    final next = List<LiveMetricId>.from(heroSlots);
+    if (index >= 0 && index < next.length) {
+      next[index] = metric;
+    }
+    return DisciplineHudLayout(
+      heroSlots: List<LiveMetricId>.unmodifiable(next),
+      gridSlots: gridSlots,
+    );
+  }
+
+  DisciplineHudLayout copyWithGridSlot(int index, LiveMetricId metric) {
+    final next = List<LiveMetricId>.from(gridSlots);
+    if (index >= 0 && index < next.length) {
+      next[index] = metric;
+    }
+    return DisciplineHudLayout(
+      heroSlots: heroSlots,
+      gridSlots: List<LiveMetricId>.unmodifiable(next),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'heroSlots': [for (final m in heroSlots) m.id],
+        'gridSlots': [for (final m in gridSlots) m.id],
+      };
+}
+
 /// Application preferences persisted locally on device.
 class AppSettings {
   const AppSettings({
@@ -215,21 +442,41 @@ class AppSettings {
     this.audioDuckMusic = true,
     this.autoPauseSensors = true,
     this.useOpenSkiMap = true,
+    this.customHudLayouts = const {},
   });
 
-  factory AppSettings.fromJson(Map<String, Object?> json) => AppSettings(
-        defaultDiscipline:
-            SkiDiscipline.fromId(json['defaultDiscipline'] as String?),
-        recordPhoneGps: (json['recordPhoneGps'] as bool?) ?? true,
-        useIphoneBarometer: (json['useIphoneBarometer'] as bool?) ?? true,
-        audioCoachMode:
-            AudioCoachMode.fromId(json['audioCoachMode'] as String?),
-        audioCoachFocus:
-            AudioCoachFocus.fromId(json['audioCoachFocus'] as String?),
-        audioDuckMusic: (json['audioDuckMusic'] as bool?) ?? true,
-        autoPauseSensors: (json['autoPauseSensors'] as bool?) ?? true,
-        useOpenSkiMap: (json['useOpenSkiMap'] as bool?) ?? true,
-      );
+  factory AppSettings.fromJson(Map<String, Object?> json) {
+    final parsedLayouts = <SkiDiscipline, DisciplineHudLayout>{};
+    final rawLayouts = json['customHudLayouts'];
+    if (rawLayouts is Map) {
+      for (final entry in rawLayouts.entries) {
+        final key = entry.key;
+        final val = entry.value;
+        if (key is String && val is Map) {
+          final discipline = SkiDiscipline.fromId(key);
+          parsedLayouts[discipline] = DisciplineHudLayout.fromJson(
+            val.cast<String, Object?>(),
+            discipline,
+          );
+        }
+      }
+    }
+    return AppSettings(
+      defaultDiscipline:
+          SkiDiscipline.fromId(json['defaultDiscipline'] as String?),
+      recordPhoneGps: (json['recordPhoneGps'] as bool?) ?? true,
+      useIphoneBarometer: (json['useIphoneBarometer'] as bool?) ?? true,
+      audioCoachMode: AudioCoachMode.fromId(json['audioCoachMode'] as String?),
+      audioCoachFocus:
+          AudioCoachFocus.fromId(json['audioCoachFocus'] as String?),
+      audioDuckMusic: (json['audioDuckMusic'] as bool?) ?? true,
+      autoPauseSensors: (json['autoPauseSensors'] as bool?) ?? true,
+      useOpenSkiMap: (json['useOpenSkiMap'] as bool?) ?? true,
+      customHudLayouts: Map<SkiDiscipline, DisciplineHudLayout>.unmodifiable(
+        parsedLayouts,
+      ),
+    );
+  }
 
   final SkiDiscipline defaultDiscipline;
   final bool recordPhoneGps;
@@ -239,6 +486,38 @@ class AppSettings {
   final bool audioDuckMusic;
   final bool autoPauseSensors;
   final bool useOpenSkiMap;
+  final Map<SkiDiscipline, DisciplineHudLayout> customHudLayouts;
+
+  /// Returns the customized HUD layout for [discipline], or its sport default.
+  DisciplineHudLayout hudLayoutFor(SkiDiscipline discipline) =>
+      customHudLayouts[discipline] ??
+      DisciplineHudLayout.defaultFor(discipline);
+
+  bool hasCustomHudLayout(SkiDiscipline discipline) =>
+      customHudLayouts.containsKey(discipline);
+
+  AppSettings withHudLayout(
+    SkiDiscipline discipline,
+    DisciplineHudLayout layout,
+  ) =>
+      copyWith(
+        customHudLayouts: Map<SkiDiscipline, DisciplineHudLayout>.unmodifiable({
+          ...customHudLayouts,
+          discipline: layout,
+        }),
+      );
+
+  AppSettings resetHudLayout(SkiDiscipline discipline) {
+    if (!customHudLayouts.containsKey(discipline)) {
+      return this;
+    }
+    final next = Map<SkiDiscipline, DisciplineHudLayout>.from(customHudLayouts)
+      ..remove(discipline);
+    return copyWith(
+      customHudLayouts:
+          Map<SkiDiscipline, DisciplineHudLayout>.unmodifiable(next),
+    );
+  }
 
   AppSettings copyWith({
     SkiDiscipline? defaultDiscipline,
@@ -249,6 +528,7 @@ class AppSettings {
     bool? audioDuckMusic,
     bool? autoPauseSensors,
     bool? useOpenSkiMap,
+    Map<SkiDiscipline, DisciplineHudLayout>? customHudLayouts,
   }) =>
       AppSettings(
         defaultDiscipline: defaultDiscipline ?? this.defaultDiscipline,
@@ -259,6 +539,7 @@ class AppSettings {
         audioDuckMusic: audioDuckMusic ?? this.audioDuckMusic,
         autoPauseSensors: autoPauseSensors ?? this.autoPauseSensors,
         useOpenSkiMap: useOpenSkiMap ?? this.useOpenSkiMap,
+        customHudLayouts: customHudLayouts ?? this.customHudLayouts,
       );
 
   Map<String, Object?> toJson() => {
@@ -270,6 +551,11 @@ class AppSettings {
         'audioDuckMusic': audioDuckMusic,
         'autoPauseSensors': autoPauseSensors,
         'useOpenSkiMap': useOpenSkiMap,
+        if (customHudLayouts.isNotEmpty)
+          'customHudLayouts': {
+            for (final e in customHudLayouts.entries)
+              e.key.id: e.value.toJson(),
+          },
       };
 }
 

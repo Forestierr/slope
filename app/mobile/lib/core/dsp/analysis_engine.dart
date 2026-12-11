@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:intl/intl.dart';
 import 'package:slope_mobile/core/dsp/calibration.dart';
+import 'package:slope_mobile/core/dsp/discipline_insights.dart';
 import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
@@ -157,6 +158,7 @@ class AnalysisReport {
     this.timeOriginS = 0.0,
     this.sessionSummary,
     this.pisteDiagnostic,
+    this.disciplineInsights,
   });
 
   final AnalysisKind kind;
@@ -183,6 +185,7 @@ class AnalysisReport {
   final double timeOriginS;
   final SessionSummary? sessionSummary;
   final PisteDiagnostic? pisteDiagnostic;
+  final DisciplineInsightsBundle? disciplineInsights;
 
   /// All aligned time series available for overlay comparison in fullscreen chart.
   List<ChartSeriesData> get allSeries => [chart1, chart2, ...extraSeries];
@@ -321,6 +324,59 @@ abstract final class AnalysisEngine {
     final maxLoad = loadG.isEmpty ? 0.0 : loadG.reduce(math.max);
     final durS = tRel.isEmpty ? 0.0 : tRel.last;
 
+    // Auto-calibrate into boot frame so discipline-specific IMU metrics
+    // (Freeride, Freestyle, Rando, Nordic Classic/Skating) work even on
+    // `.slp`-only recordings without a `.fit`/`.gpx` trace. Note: we NEVER
+    // expose naive lateral roll as an exact 3D slope-corrected Alpine edge angle.
+    List<Vec3> accelB = stream.accelMps2;
+    List<Vec3> gyroB = stream.gyroRads;
+    if (stream.length >= 20) {
+      final cal = calibrateSensorToBoot(stream.accelMps2, stream.gyroRads);
+      final rotated = applyBootCalibration(
+        stream.accelMps2,
+        stream.gyroRads,
+        cal,
+      );
+      accelB = rotated.$1;
+      gyroB = rotated.$2;
+    }
+    final tiltRad = [
+      for (final a in accelB) math.atan2(a.y, math.max(2.0, a.z.abs())),
+    ];
+    final tiltDeg = [for (final r in tiltRad) radToDeg(r)];
+    final slpTurnSummary = stream.length >= 20
+        ? segmentTurnsAndScore(tRel, tiltRad, accelB, stream.vibRmsMps2)
+        : SessionSummary.empty;
+    final jumps = stream.length >= 20
+        ? detectJumpsAndTricks(
+            tRel,
+            accelB,
+            gyroB,
+            vibRmsMps2: stream.vibRmsMps2,
+          )
+        : const <JumpEvent>[];
+    final falls = stream.length >= 20
+        ? detectFalls(
+            tRel,
+            accelB,
+            gyroB,
+            vibRmsMps2: stream.vibRmsMps2,
+          )
+        : const <FallEvent>[];
+    final disciplineInsights = stream.length >= 20
+        ? computeDisciplineInsights(
+            tRelS: tRel,
+            accelBMps2: accelB,
+            gyroBRads: gyroB,
+            vibRmsMps2: stream.vibRmsMps2,
+            edgeAngleDeg: tiltDeg,
+            summary: slpTurnSummary,
+            jumps: jumps,
+            falls: falls,
+            pressurePa: stream.pressurePa,
+          )
+        : null;
+
     final grid = <KpiGridItem>[
       KpiGridItem(value: '${rawBytes.length ~/ 256}', label: 'Blocs Flash'),
       KpiGridItem(value: '${stream.length}', label: 'Échantillons'),
@@ -364,6 +420,9 @@ abstract final class AnalysisEngine {
       heroUnit: 's',
       heroLabel: 'Durée enregistrée (.slp CRC-16 OK)',
       gridItems: grid,
+      disciplineInsights: disciplineInsights,
+      jumps: jumps,
+      falls: falls,
       chart1: ChartSeriesData(
         title: 'Vibration Neige 50–190 Hz (mg)',
         statsLabel: 'Min $vibMin · Max $vibMax',
@@ -399,6 +458,8 @@ abstract final class AnalysisEngine {
       summaryCache: SessionSummaryCache(
         kind: 'slp',
         carvingPct: carvePct.toDouble(),
+        jumpsCount: jumps.length,
+        fallsCount: falls.length,
         durationS: durS,
       ),
     );
@@ -548,6 +609,7 @@ abstract final class AnalysisEngine {
       ],
       runs: runs,
       sourceTrack: trk,
+      disciplineInsights: computeWatchOnlyDisciplineInsights(trk),
       summaryCache: SessionSummaryCache(
         kind: 'watch',
         runsCount: runs.length,
@@ -650,6 +712,7 @@ abstract final class AnalysisEngine {
       accelB,
       gyroB,
       speedMps: speed104,
+      vibRmsMps2: imu.vibRmsMps2,
     );
     final falls = detectFalls(
       tRel,
@@ -706,6 +769,20 @@ abstract final class AnalysisEngine {
       geoMap = gMap;
     }
 
+    final disciplineInsights = computeDisciplineInsights(
+      tRelS: tRel,
+      accelBMps2: accelB,
+      gyroBRads: gyroB,
+      vibRmsMps2: imu.vibRmsMps2,
+      edgeAngleDeg: edgeDeg,
+      summary: s,
+      jumps: jumps,
+      falls: falls,
+      speedMps: speed104,
+      track: sourceTrack,
+      pressurePa: imu.pressurePa,
+    );
+
     return AnalysisReport(
       kind: AnalysisKind.imu,
       title: title,
@@ -715,6 +792,7 @@ abstract final class AnalysisEngine {
       heroLabel: 'Score Slope',
       sessionSummary: s,
       pisteDiagnostic: diag,
+      disciplineInsights: disciplineInsights,
       mapData: enuMap,
       geoMapData: geoMap,
       gridItems: [

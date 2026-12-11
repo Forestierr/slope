@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:slope_mobile/core/dsp/analysis_engine.dart';
 import 'package:slope_mobile/core/dsp/calibration.dart';
+import 'package:slope_mobile/core/dsp/live_telemetry.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
 import 'package:slope_mobile/core/models/ski_session.dart';
@@ -19,45 +20,87 @@ import 'package:slope_mobile/services/firmware_release_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/services/session_storage.dart';
 
-/// Immutable UI snapshot of one connected boot sensor (`SLOPE-R` or `SLOPE-L`).
+/// Link lifecycle state for one boot sensor (`SLOPE-R` or `SLOPE-L`).
+enum SensorLinkState { disconnected, connected, reconnecting }
+
+/// Inter-boot clock synchronization quality relative to the `< 5 ms` invariant.
+enum DualSyncQuality { unknown, good, warn, poor }
+
+/// Immutable UI snapshot of one boot sensor (`SLOPE-R` or `SLOPE-L`).
 class SensorConnectionSnapshot {
   const SensorConnectionSnapshot({
     required this.side,
     required this.deviceId,
     required this.deviceName,
+    this.linkState = SensorLinkState.connected,
     this.supportsBleOta = false,
     this.status,
     this.lastRttMs,
+    this.estimatedUncertaintyMs,
+    this.clockDriftPpm,
     this.droppedPackets = 0,
+    this.reconnectAttempts = 0,
   });
 
   final BootSide side;
   final String deviceId;
   final String deviceName;
+  final SensorLinkState linkState;
   final bool supportsBleOta;
   final SlopeStatus? status;
   final double? lastRttMs;
+  final double? estimatedUncertaintyMs;
+  final double? clockDriftPpm;
   final int droppedPackets;
+  final int reconnectAttempts;
 
+  bool get isConnected => linkState == SensorLinkState.connected;
+  bool get isReconnecting => linkState == SensorLinkState.reconnecting;
   bool get isRecording => status?.isRecording ?? false;
   bool get isAutoPaused => status?.isAutoPaused ?? false;
   int get flashBlocksUsed => status?.flashBlocksUsed ?? 0;
 
   SensorConnectionSnapshot copyWith({
+    SensorLinkState? linkState,
     bool? supportsBleOta,
     SlopeStatus? status,
     double? lastRttMs,
+    double? estimatedUncertaintyMs,
+    double? clockDriftPpm,
     int? droppedPackets,
+    int? reconnectAttempts,
   }) =>
       SensorConnectionSnapshot(
         side: side,
         deviceId: deviceId,
         deviceName: deviceName,
+        linkState: linkState ?? this.linkState,
         supportsBleOta: supportsBleOta ?? this.supportsBleOta,
         status: status ?? this.status,
         lastRttMs: lastRttMs ?? this.lastRttMs,
+        estimatedUncertaintyMs:
+            estimatedUncertaintyMs ?? this.estimatedUncertaintyMs,
+        clockDriftPpm: clockDriftPpm ?? this.clockDriftPpm,
         droppedPackets: droppedPackets ?? this.droppedPackets,
+        reconnectAttempts: reconnectAttempts ?? this.reconnectAttempts,
       );
+}
+
+/// Detached recording buffer preserved across transient BLE disconnects.
+class _RecordedImuBuffer {
+  final List<double> t = [];
+  final List<Vec3> acc = [];
+  final List<Vec3> gyr = [];
+  final List<double> vib = [];
+  bool isSimulated = false;
+
+  void clear() {
+    t.clear();
+    acc.clear();
+    gyr.clear();
+    vib.clear();
+    isSimulated = false;
+  }
 }
 
 class _ActiveSensor {
@@ -74,12 +117,6 @@ class _ActiveSensor {
 
   SensorConnectionSnapshot snapshot;
   int? lastSeq;
-
-  // Live backup buffer recorded on phone while `isRecording` is active.
-  final List<double> recT = [];
-  final List<Vec3> recAcc = [];
-  final List<Vec3> recGyr = [];
-  final List<double> recVib = [];
 
   Future<void> cancelSubscriptions() async {
     for (final sub in subscriptions) {
@@ -100,6 +137,7 @@ class SlopeController extends ChangeNotifier {
     SlopeAudioCoachService? audioCoach,
     BleOtaService? otaService,
     FirmwareReleaseClient? firmwareReleaseClient,
+    Duration reconnectBaseDelay = const Duration(seconds: 2),
   })  : _bleTransport = bleTransport,
         _storage = storage,
         _locationService = locationService,
@@ -107,7 +145,8 @@ class SlopeController extends ChangeNotifier {
         _audioCoach = audioCoach ?? PlatformAudioCoachService(),
         _otaService = otaService ?? BleOtaService(),
         _firmwareReleaseClient =
-            firmwareReleaseClient ?? GitHubFirmwareReleaseClient() {
+            firmwareReleaseClient ?? GitHubFirmwareReleaseClient(),
+        _reconnectBaseDelay = reconnectBaseDelay {
     _addLog(
       _bleTransport.isSupported
           ? 'Prêt. Connecte SLOPE-R / SLOPE-L en BLE 5 (104 Hz).'
@@ -125,9 +164,15 @@ class SlopeController extends ChangeNotifier {
   final SlopeAudioCoachService _audioCoach;
   final BleOtaService _otaService;
   final FirmwareReleaseClient _firmwareReleaseClient;
+  final Duration _reconnectBaseDelay;
   final LiveRunTelemetryTracker _liveCoachTracker = LiveRunTelemetryTracker();
+  final LiveTelemetryEngine _liveTelemetry = LiveTelemetryEngine();
 
   final Map<BootSide, _ActiveSensor> _sensors = {};
+  final Map<BootSide, SensorConnectionSnapshot> _reconnectingSensors = {};
+  final Map<BootSide, Timer> _reconnectTimers = {};
+  final Map<BootSide, _RecordedImuBuffer> _recordingBuffers = {};
+  final Map<BootSide, _RecordedImuBuffer> _shockSyncBuffers = {};
   final Stopwatch _monotonicClock = Stopwatch()..start();
   Timer? _syncTimer;
   Timer? _sessionClockTimer;
@@ -147,6 +192,11 @@ class SlopeController extends ChangeNotifier {
   double? _liveRollDps;
   double? _lastSyncRttMs;
   String? _lastAudioCue;
+  bool _hadDisconnectDuringRecording = false;
+  int _reconnectSuccessCount = 0;
+  bool _isShockSyncCapturing = false;
+  ShockSyncCheckResult? _lastShockSyncResult;
+  bool _disposed = false;
 
   // Navigation & operational flags
   // 0 = Progression, 1 = Activités, 2 = Skier (BLE), 3 = Profil
@@ -192,6 +242,8 @@ class SlopeController extends ChangeNotifier {
   String? get firmwareReleaseError => _firmwareReleaseError;
   bool get isAnalyzing => _isAnalyzing;
   SkiDiscipline get selectedDiscipline => _settings.defaultDiscipline;
+  DisciplineHudLayout get activeHudLayout =>
+      _settings.hudLayoutFor(_settings.defaultDiscipline);
   bool get recordPhoneGps => _settings.recordPhoneGps;
   bool get isPhoneRecording => _isPhoneRecording;
   DateTime? get sessionStartedAt => _sessionStartedAt;
@@ -200,6 +252,7 @@ class SlopeController extends ChangeNotifier {
       : Duration.zero;
   int get recordedGpsPoints => _locationService.pointCount;
   List<GpsFix> get liveGpsFixes => List.unmodifiable(_liveGpsFixes);
+  LiveSessionMetrics get liveMetrics => _liveTelemetry.snapshot();
   double? get liveSpeedKmh => _liveSpeedKmh;
   double? get liveAltitudeM => _liveAltitudeM;
   double get liveVerticalDropM => _liveVerticalDropM;
@@ -209,6 +262,10 @@ class SlopeController extends ChangeNotifier {
   double? get liveBaroAltDeltaM => _locationService.liveBaroAltDeltaM;
   String? get lastAudioCue => _lastAudioCue;
   String? get errorBanner => _errorBanner;
+  bool get hadDisconnectDuringRecording => _hadDisconnectDuringRecording;
+  int get reconnectSuccessCount => _reconnectSuccessCount;
+  bool get isShockSyncCapturing => _isShockSyncCapturing;
+  ShockSyncCheckResult? get lastShockSyncResult => _lastShockSyncResult;
 
   UserProfile get userProfile => _userProfile;
   AppSettings get settings => _settings;
@@ -222,6 +279,54 @@ class SlopeController extends ChangeNotifier {
 
   SensorConnectionSnapshot? sensorFor(BootSide side) =>
       _sensors[side]?.snapshot;
+
+  /// Returns either the active connected snapshot or a reconnecting snapshot.
+  SensorConnectionSnapshot? sensorDisplayFor(BootSide side) =>
+      _sensors[side]?.snapshot ?? _reconnectingSensors[side];
+
+  bool isSensorReconnecting(BootSide side) =>
+      _reconnectingSensors.containsKey(side);
+
+  bool get anyReconnecting => _reconnectingSensors.isNotEmpty;
+
+  bool get dualSensorsConnected =>
+      _sensors.containsKey(BootSide.right) &&
+      _sensors.containsKey(BootSide.left);
+
+  /// Combined inter-boot clock uncertainty in ms (RSS of R and L sync bounds).
+  double? get dualSyncResidualMs {
+    final sR = _sensors[BootSide.right];
+    final sL = _sensors[BootSide.left];
+    if (sR == null || sL == null) {
+      return null;
+    }
+    final uR = sR.clockSync.estimatedUncertaintyMs;
+    final uL = sL.clockSync.estimatedUncertaintyMs;
+    if (uR == null || uL == null) {
+      return null;
+    }
+    return math.sqrt(uR * uR + uL * uL);
+  }
+
+  /// Evaluates dual-sensor alignment against the `< 5 ms` invariant.
+  DualSyncQuality get dualSyncQuality {
+    final ms = dualSyncResidualMs;
+    if (ms == null) {
+      return DualSyncQuality.unknown;
+    }
+    if (ms < 5.0) {
+      return DualSyncQuality.good;
+    }
+    if (ms <= 10.0) {
+      return DualSyncQuality.warn;
+    }
+    return DualSyncQuality.poor;
+  }
+
+  /// True when BLE drops occurred during the session and FlashDump is advised.
+  bool get needsFlashRecovery =>
+      _hadDisconnectDuringRecording ||
+      connectedSensors.any((s) => s.droppedPackets >= 20);
 
   List<SensorConnectionSnapshot> get connectedSensors => [
         if (_sensors[BootSide.right] != null)
@@ -258,6 +363,9 @@ class SlopeController extends ChangeNotifier {
       .toList();
 
   String get topbarStatus {
+    if (anyReconnecting && anyRecording) {
+      return '↻ Reconnexion BLE · ● REC';
+    }
     if (!anyConnected) {
       return _isPhoneRecording ? 'GPS actif · ● REC' : 'Prêt · BLE / Analyse';
     }
@@ -375,8 +483,8 @@ class SlopeController extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettings updated) async {
     _settings = updated;
-    await _storage.saveAppSettings(updated);
     notifyListeners();
+    await _storage.saveAppSettings(updated);
   }
 
   /// Selects the snow sport before a session and aligns sensor auto-pause
@@ -403,18 +511,50 @@ class SlopeController extends ChangeNotifier {
     }
   }
 
+  /// Persists a user-customized live HUD layout for [discipline].
+  Future<void> updateHudLayout(
+    SkiDiscipline discipline,
+    DisciplineHudLayout layout,
+  ) =>
+      updateSettings(_settings.withHudLayout(discipline, layout));
+
+  /// Restores the sport-specific default live HUD layout for [discipline].
+  Future<void> resetHudLayout(SkiDiscipline discipline) =>
+      updateSettings(_settings.resetHudLayout(discipline));
+
   // ==========================================================================
-  // 2. BLE Dual-Sensor Connection & Sync
+  // 2. BLE Dual-Sensor Connection, Disconnect Protection & Auto-Reconnect
   // ==========================================================================
 
-  Future<void> toggleSensorConnection(BootSide side) async {
+  /// Connects [side] if disconnected, or disconnects it if connected.
+  ///
+  /// When [anyRecording] is true, disconnecting an active sensor is **blocked**
+  /// unless [forceDisconnect] is explicitly true (protects against accidental
+  /// taps with gloves or in a pocket).
+  Future<bool> toggleSensorConnection(
+    BootSide side, {
+    bool forceDisconnect = false,
+  }) async {
     final existing = _sensors[side];
     if (existing != null) {
+      if (anyRecording && !forceDisconnect) {
+        _addLog(
+          '🔒 Déconnexion bloquée pendant l\'enregistrement (${side.bleName}).',
+        );
+        return false;
+      }
+      _cancelReconnect(side);
       await _disconnectSensor(side);
-      return;
+      return true;
+    }
+    if (_reconnectingSensors.containsKey(side) && forceDisconnect) {
+      _cancelReconnect(side);
+      _addLog('Reconnexion automatique annulée pour ${side.bleName}.');
+      notifyListeners();
+      return true;
     }
     if (_isScanning) {
-      return;
+      return false;
     }
 
     _isScanning = true;
@@ -430,7 +570,7 @@ class SlopeController extends ChangeNotifier {
       );
       if (handle == null) {
         _addLog('Aucun capteur ${side.bleName} trouvé.');
-        return;
+        return false;
       }
 
       if (excluded.contains(handle.id)) {
@@ -438,67 +578,100 @@ class SlopeController extends ChangeNotifier {
           'Refusé : ${handle.name} est déjà connecté sur l\'autre chaussure.',
         );
         await handle.disconnect();
-        return;
+        return false;
       }
 
-      final active = _ActiveSensor(
+      await _attachSensorHandle(side, handle);
+      return true;
+    } catch (err) {
+      _setError('BLE ${side.bleName} : $err');
+      return false;
+    } finally {
+      _isScanning = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _attachSensorHandle(
+    BootSide side,
+    SlopeBleDeviceHandle handle, {
+    bool isReconnect = false,
+  }) async {
+    _cancelReconnect(side);
+    final active = _ActiveSensor(
+      side: side,
+      handle: handle,
+      snapshot: SensorConnectionSnapshot(
         side: side,
-        handle: handle,
-        snapshot: SensorConnectionSnapshot(
-          side: side,
-          deviceId: handle.id,
-          deviceName: handle.name,
-          supportsBleOta: handle.supportsBleOta,
-        ),
-      );
-      _sensors[side] = active;
+        deviceId: handle.id,
+        deviceName: handle.name,
+        supportsBleOta: handle.supportsBleOta,
+      ),
+    );
+    _sensors[side] = active;
 
-      try {
-        final initialBytes = await handle.readStatus();
-        _handleStatusBytes(active, initialBytes);
-      } catch (_) {}
+    try {
+      final initialBytes = await handle.readStatus();
+      _handleStatusBytes(active, initialBytes);
+    } catch (_) {}
 
-      active.subscriptions.add(
-        handle.connectionStream.listen((connected) {
-          if (!connected && _sensors[side] == active) {
-            unawaited(_handleUnexpectedDisconnect(side));
-          }
-        }),
-      );
-      active.subscriptions.add(
-        handle.statusNotifications.listen(
-          (bytes) => _handleStatusBytes(active, bytes),
-        ),
-      );
-      active.subscriptions.add(
-        handle.liveDataNotifications.listen(
-          (bytes) => _handleLiveDataBytes(active, bytes),
-        ),
-      );
-      active.subscriptions.add(
-        handle.syncNotifications.listen(
-          (bytes) => _handleSyncBytes(active, bytes),
-        ),
-      );
-      active.subscriptions.add(
-        handle.flashDumpNotifications.listen(
-          (bytes) => _handleDumpBytes(side, bytes),
-        ),
-      );
+    active.subscriptions.add(
+      handle.connectionStream.listen((connected) {
+        if (!connected && _sensors[side] == active) {
+          unawaited(_handleUnexpectedDisconnect(side));
+        }
+      }),
+    );
+    active.subscriptions.add(
+      handle.statusNotifications.listen(
+        (bytes) => _handleStatusBytes(active, bytes),
+      ),
+    );
+    active.subscriptions.add(
+      handle.liveDataNotifications.listen(
+        (bytes) => _handleLiveDataBytes(active, bytes),
+      ),
+    );
+    active.subscriptions.add(
+      handle.syncNotifications.listen(
+        (bytes) => _handleSyncBytes(active, bytes),
+      ),
+    );
+    active.subscriptions.add(
+      handle.flashDumpNotifications.listen(
+        (bytes) => _handleDumpBytes(side, bytes),
+      ),
+    );
 
-      _ensureSyncTimerRunning();
-      await _sendSyncPing(active);
+    _ensureSyncTimerRunning();
+    await _sendSyncPing(active);
 
+    if (isReconnect) {
+      _reconnectSuccessCount++;
+      _addLog(
+        '✓ ${handle.name} (${side.code}) reconnecté automatiquement. Sync relancée.',
+      );
+    } else {
       _addLog(
         'Connecté à ${handle.name} (${side.code}). Flux 104 Hz + Sync actifs'
         '${handle.supportsBleOta ? ' · OTA BLE prêt' : ''}.',
       );
-    } catch (err) {
-      _setError('BLE ${side.bleName} : $err');
-    } finally {
-      _isScanning = false;
-      notifyListeners();
     }
+  }
+
+  void _cancelReconnect(BootSide side) {
+    _reconnectTimers.remove(side)?.cancel();
+    _reconnectingSensors.remove(side);
+  }
+
+  void _cancelAllReconnects() {
+    for (final timer in _reconnectTimers.values) {
+      timer.cancel();
+    }
+    _reconnectTimers.clear();
+    _reconnectingSensors.clear();
   }
 
   Future<void> _disconnectSensor(BootSide side) async {
@@ -511,6 +684,7 @@ class SlopeController extends ChangeNotifier {
       await active.handle.disconnect();
     } catch (_) {}
     _stopSyncTimerIfIdle();
+    _liveTelemetry.setDualSyncMs(dualSyncResidualMs);
     _addLog('${active.snapshot.deviceName} (${side.code}) déconnecté.');
   }
 
@@ -521,6 +695,7 @@ class SlopeController extends ChangeNotifier {
     }
     await active.cancelSubscriptions();
     _stopSyncTimerIfIdle();
+    _liveTelemetry.setDualSyncMs(dualSyncResidualMs);
     if (_otaProgress?.side == side &&
         _otaProgress?.stage == OtaStage.rebooting) {
       _otaProgress = OtaProgress(
@@ -539,7 +714,157 @@ class SlopeController extends ChangeNotifier {
       );
       return;
     }
+
+    // During an active recording, keep the detached recording buffer intact
+    // and trigger automatic BLE recovery (the sensor Flash keeps recording).
+    if ((_isPhoneRecording || active.snapshot.isRecording) && !_disposed) {
+      _hadDisconnectDuringRecording = true;
+      _reconnectingSensors[side] = active.snapshot.copyWith(
+        linkState: SensorLinkState.reconnecting,
+        reconnectAttempts: 1,
+      );
+      _addLog(
+        '⚠ ${active.snapshot.deviceName} (${side.code}) déconnecté — '
+        'reconnexion auto active (mémoire Flash capteur préservée).',
+      );
+      _scheduleAutoReconnect(
+        side: side,
+        deviceId: active.snapshot.deviceId,
+        deviceName: active.snapshot.deviceName,
+        attempt: 1,
+      );
+      return;
+    }
+
     _addLog('${active.snapshot.deviceName} (${side.code}) déconnecté.');
+  }
+
+  void _scheduleAutoReconnect({
+    required BootSide side,
+    required String deviceId,
+    required String deviceName,
+    required int attempt,
+  }) {
+    if (_disposed || !anyRecording || _sensors.containsKey(side)) {
+      _cancelReconnect(side);
+      return;
+    }
+    final factor = math.min(1 << math.min(attempt - 1, 3), 8);
+    final delayMs = math.min(
+      _reconnectBaseDelay.inMilliseconds * factor,
+      15000,
+    );
+    _reconnectTimers[side]?.cancel();
+    _reconnectTimers[side] = Timer(Duration(milliseconds: delayMs), () {
+      unawaited(
+        _attemptAutoReconnect(
+          side: side,
+          deviceId: deviceId,
+          deviceName: deviceName,
+          attempt: attempt,
+        ),
+      );
+    });
+  }
+
+  Future<void> _attemptAutoReconnect({
+    required BootSide side,
+    required String deviceId,
+    required String deviceName,
+    required int attempt,
+  }) async {
+    if (_disposed || !anyRecording || _sensors.containsKey(side)) {
+      _cancelReconnect(side);
+      return;
+    }
+    final prev = _reconnectingSensors[side];
+    if (prev != null) {
+      _reconnectingSensors[side] = prev.copyWith(reconnectAttempts: attempt);
+      notifyListeners();
+    }
+    try {
+      final excluded = {for (final s in _sensors.values) s.handle.id};
+      final handle = await _bleTransport.reconnectById(
+        deviceId: deviceId,
+        preferredSide: side,
+        excludeDeviceIds: excluded,
+      );
+      if (_disposed || !anyRecording) {
+        if (handle != null) {
+          await handle.disconnect();
+        }
+        return;
+      }
+      if (handle != null && !excluded.contains(handle.id)) {
+        await _attachSensorHandle(side, handle, isReconnect: true);
+        if (!_disposed) {
+          notifyListeners();
+        }
+        return;
+      }
+    } catch (_) {}
+
+    if (!_disposed && anyRecording && !_sensors.containsKey(side)) {
+      _scheduleAutoReconnect(
+        side: side,
+        deviceId: deviceId,
+        deviceName: deviceName,
+        attempt: attempt + 1,
+      );
+    }
+  }
+
+  /// Starts capturing synchronized `SLOPE-R` & `SLOPE-L` samples for a pre-run
+  /// 3-shock `< 5 ms` alignment check (`docs/validation-protocol.md`).
+  void startShockSyncCheck() {
+    if (!dualSensorsConnected) {
+      _setError('Connecte SLOPE-R et SLOPE-L pour tester la synchro 3 chocs.');
+      return;
+    }
+    _shockSyncBuffers[BootSide.right] = _RecordedImuBuffer();
+    _shockSyncBuffers[BootSide.left] = _RecordedImuBuffer();
+    _lastShockSyncResult = null;
+    _isShockSyncCapturing = true;
+    _addLog('Test synchro 3 chocs démarré : tape 3× tes chaussures ensemble.');
+  }
+
+  /// Evaluates the captured 3-shock window and returns the `< 5 ms` verdict.
+  ShockSyncCheckResult? finishShockSyncCheck() {
+    if (!_isShockSyncCapturing) {
+      return _lastShockSyncResult;
+    }
+    _isShockSyncCapturing = false;
+    final bufR = _shockSyncBuffers[BootSide.right];
+    final bufL = _shockSyncBuffers[BootSide.left];
+    if (bufR == null || bufL == null || bufR.t.isEmpty || bufL.t.isEmpty) {
+      _lastShockSyncResult = const ShockSyncCheckResult(
+        matchedShocks: 0,
+        rightShocks: 0,
+        leftShocks: 0,
+      );
+      _addLog('Test synchro : aucun échantillon reçu sur les deux capteurs.');
+      return _lastShockSyncResult;
+    }
+    final res = checkShockSyncAlignment(bufR.t, bufR.acc, bufL.t, bufL.acc);
+    _lastShockSyncResult = res;
+    if (res.passedTarget5ms) {
+      _addLog(
+        '✓ Synchro validée (${res.matchedShocks} chocs · '
+        'moy ${res.meanDeltaMs!.toStringAsFixed(1)} ms, '
+        'max ${res.maxDeltaMs!.toStringAsFixed(1)} ms < 5 ms).',
+      );
+    } else if (res.matchedShocks > 0) {
+      _addLog(
+        '⚠ Écart synchro élevé (${res.matchedShocks} chocs · '
+        'max ${res.maxDeltaMs!.toStringAsFixed(1)} ms). Patiente 10 s et réessaie.',
+      );
+    } else {
+      _addLog(
+        'Test synchro : aucun choc simultané détecté '
+        '(R:${res.rightShocks}, L:${res.leftShocks}).',
+      );
+    }
+    return res;
   }
 
   void _ensureSyncTimerRunning() {
@@ -597,28 +922,61 @@ class SlopeController extends ChangeNotifier {
 
       final isPrimarySide = active.side == BootSide.right ||
           !_sensors.containsKey(BootSide.right);
-      if (_isPhoneRecording || packet.isFlashActive) {
+      final isRec = _isPhoneRecording || packet.isFlashActive;
+
+      if (isRec || _isShockSyncCapturing) {
+        final recBuf = isRec
+            ? _recordingBuffers.putIfAbsent(
+                active.side,
+                _RecordedImuBuffer.new,
+              )
+            : null;
+        if (recBuf != null && (active.snapshot.status?.isSimulated ?? false)) {
+          recBuf.isSimulated = true;
+        }
+        final shockBuf =
+            _isShockSyncCapturing ? _shockSyncBuffers[active.side] : null;
+
         for (var k = 0; k < packet.samples.length; k++) {
           final s = packet.samples[k];
           final tSensS = (packet.t0Us + k * packet.dtUs) * 1e-6;
           final tPhoneS = active.clockSync.mapSingle(tSensS);
-          active.recT.add(tPhoneS);
-          active.recAcc.add(s.accelMps2);
-          active.recGyr.add(s.gyroRads);
-          active.recVib.add(s.vibRmsMps2);
 
-          if (isPrimarySide && _settings.audioCoachMode != AudioCoachMode.off) {
-            final cue = _liveCoachTracker.addSample(
+          if (recBuf != null) {
+            recBuf.t.add(tPhoneS);
+            recBuf.acc.add(s.accelMps2);
+            recBuf.gyr.add(s.gyroRads);
+            recBuf.vib.add(s.vibRmsMps2);
+          }
+          if (shockBuf != null) {
+            shockBuf.t.add(tPhoneS);
+            shockBuf.acc.add(s.accelMps2);
+            shockBuf.gyr.add(s.gyroRads);
+            shockBuf.vib.add(s.vibRmsMps2);
+          }
+
+          if (isRec && isPrimarySide) {
+            // Always update real-time cockpit telemetry even if audio coach is OFF.
+            _liveTelemetry.addImuSample(
               timeS: tPhoneS,
               accelG: s.accelG,
               gyroDps: s.gyroDps,
               vibRmsMg: s.vibRmsMg,
-              mode: _settings.audioCoachMode,
-              focus: _settings.audioCoachFocus,
               isAutoPaused: packet.isAutoPaused,
             );
-            if (cue != null) {
-              unawaited(_speakCoachCue(cue));
+            if (_settings.audioCoachMode != AudioCoachMode.off) {
+              final cue = _liveCoachTracker.addSample(
+                timeS: tPhoneS,
+                accelG: s.accelG,
+                gyroDps: s.gyroDps,
+                vibRmsMg: s.vibRmsMg,
+                mode: _settings.audioCoachMode,
+                focus: _settings.audioCoachFocus,
+                isAutoPaused: packet.isAutoPaused,
+              );
+              if (cue != null) {
+                unawaited(_speakCoachCue(cue));
+              }
             }
           }
         }
@@ -687,7 +1045,12 @@ class SlopeController extends ChangeNotifier {
       if (accepted) {
         final rttMs = active.clockSync.lastRttMs;
         _lastSyncRttMs = rttMs;
-        active.snapshot = active.snapshot.copyWith(lastRttMs: rttMs);
+        active.snapshot = active.snapshot.copyWith(
+          lastRttMs: rttMs,
+          estimatedUncertaintyMs: active.clockSync.estimatedUncertaintyMs,
+          clockDriftPpm: active.clockSync.estimatedDriftPpm,
+        );
+        _liveTelemetry.setDualSyncMs(dualSyncResidualMs);
         notifyListeners();
       }
     } catch (_) {}
@@ -723,7 +1086,14 @@ class SlopeController extends ChangeNotifier {
       return;
     }
     _errorBanner = null;
+    _cancelAllReconnects();
+    _isShockSyncCapturing = false;
+    _hadDisconnectDuringRecording = false;
+    _reconnectSuccessCount = 0;
+    _recordingBuffers.clear();
     _liveCoachTracker.reset();
+    _liveTelemetry.reset();
+    _liveTelemetry.setDualSyncMs(dualSyncResidualMs);
     _lastAudioCue = null;
     _liveGpsFixes.clear();
     _liveSpeedKmh = null;
@@ -741,10 +1111,8 @@ class SlopeController extends ChangeNotifier {
         ? ConfigOpcode.setAutoPauseOn
         : ConfigOpcode.setAutoPauseOff;
     for (final s in _sensors.values) {
-      s.recT.clear();
-      s.recAcc.clear();
-      s.recGyr.clear();
-      s.recVib.clear();
+      _recordingBuffers[s.side] = _RecordedImuBuffer()
+        ..isSimulated = s.snapshot.status?.isSimulated ?? false;
       try {
         await s.handle.writeConfig(Uint8List.fromList([autoPauseOp.byte]));
       } catch (_) {}
@@ -776,6 +1144,12 @@ class SlopeController extends ChangeNotifier {
         useBarometer: _settings.useIphoneBarometer,
         onKinematics: ({double? altM, double? speedMps}) {
           _liveCoachTracker.updateKinematics(altM: altM, speedMps: speedMps);
+          final nowS = _monotonicClock.elapsedMicroseconds * 1e-6;
+          _liveTelemetry.updateKinematics(
+            timeS: nowS,
+            altitudeM: altM,
+            speedMps: speedMps,
+          );
           if (altM != null && altM.isFinite) {
             _liveAltitudeM = altM;
           }
@@ -797,6 +1171,8 @@ class SlopeController extends ChangeNotifier {
   }
 
   void _handleLiveGpsFix(GpsFix fix) {
+    double? deltaDistM;
+    double? deltaAltM;
     if (_liveGpsFixes.isNotEmpty) {
       final prev = _liveGpsFixes.last;
       final dM = _haversineMeters(
@@ -807,10 +1183,14 @@ class SlopeController extends ChangeNotifier {
       );
       if (dM.isFinite && dM < 250.0) {
         _liveDistanceKm += dM / 1000.0;
+        deltaDistM = dM;
       }
       final dAlt = fix.altM - prev.altM;
-      if (dAlt.isFinite && dAlt < -0.3 && dAlt > -40.0) {
-        _liveVerticalDropM += -dAlt;
+      if (dAlt.isFinite && dAlt.abs() < 40.0) {
+        deltaAltM = dAlt;
+        if (dAlt < -0.3) {
+          _liveVerticalDropM += -dAlt;
+        }
       }
     }
     _liveGpsFixes.add(fix);
@@ -820,6 +1200,13 @@ class SlopeController extends ChangeNotifier {
     if (fix.speedMps.isFinite && fix.speedMps >= 0) {
       _liveSpeedKmh = fix.speedMps * 3.6;
     }
+    _liveTelemetry.updateKinematics(
+      timeS: fix.unixS,
+      altitudeM: fix.altM,
+      speedMps: fix.speedMps,
+      deltaDistM: deltaDistM,
+      deltaAltM: deltaAltM,
+    );
     notifyListeners();
   }
 
@@ -845,14 +1232,17 @@ class SlopeController extends ChangeNotifier {
       return;
     }
     _errorBanner = null;
+    _cancelAllReconnects();
     _sessionClockTimer?.cancel();
     _sessionClockTimer = null;
     _sessionStartedAt = null;
 
     for (final s in _sensors.values) {
-      await s.handle.writeConfig(
-        Uint8List.fromList([ConfigOpcode.stopRecording.byte]),
-      );
+      try {
+        await s.handle.writeConfig(
+          Uint8List.fromList([ConfigOpcode.stopRecording.byte]),
+        );
+      } catch (_) {}
       final st = s.snapshot.status;
       if (st != null) {
         s.snapshot = s.snapshot.copyWith(
@@ -892,31 +1282,42 @@ class SlopeController extends ChangeNotifier {
       );
     }
 
+    // Persist detached buffers so transient BLE disconnects never discard samples.
     String? savedRightSlp;
     String? savedLeftSlp;
-    for (final s in _sensors.values) {
-      if (s.recT.length >= SlopeProtocol.flashBlockSamples) {
+    for (final entry in _recordingBuffers.entries) {
+      final side = entry.key;
+      final buf = entry.value;
+      if (buf.t.length >= SlopeProtocol.flashBlockSamples) {
         final stream = ImuStream(
-          tS: List<double>.from(s.recT),
-          accelMps2: List<Vec3>.from(s.recAcc),
-          gyroRads: List<Vec3>.from(s.recGyr),
-          vibRmsMps2: List<double>.from(s.recVib),
-          bootSide: s.side,
-          isSimulated: s.snapshot.status?.isSimulated ?? false,
+          tS: List<double>.from(buf.t),
+          accelMps2: List<Vec3>.from(buf.acc),
+          gyroRads: List<Vec3>.from(buf.gyr),
+          vibRmsMps2: List<double>.from(buf.vib),
+          bootSide: side,
+          isSimulated: buf.isSimulated,
         );
         final slpBytes = encodeSlpBlocks(stream);
-        final fname = _storage.formatSlpFilename(s.side, stamp);
+        final fname = _storage.formatSlpFilename(side, stamp);
         await _storage.saveFile(fname, slpBytes);
-        if (s.side == BootSide.left) {
+        if (side == BootSide.left) {
           savedLeftSlp = fname;
         } else {
           savedRightSlp = fname;
         }
-        _addLog('Flux live sauvegardé (${s.recT.length} éch.) → $fname');
+        _addLog('Flux live sauvegardé (${buf.t.length} éch.) → $fname');
       }
     }
+    _recordingBuffers.clear();
 
-    _addLog('■ Enregistrement arrêté.');
+    if (needsFlashRecovery) {
+      _addLog(
+        '■ Enregistrement arrêté. Coupures BLE détectées : '
+        'lance « Importer Flash » pour récupérer 100 % des blocs sans trou.',
+      );
+    } else {
+      _addLog('■ Enregistrement arrêté.');
+    }
 
     final sources = SessionSources(
       slpRightFile: savedRightSlp,
@@ -1665,6 +2066,8 @@ class SlopeController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _cancelAllReconnects();
     _syncTimer?.cancel();
     _sessionClockTimer?.cancel();
     for (final s in _sensors.values) {

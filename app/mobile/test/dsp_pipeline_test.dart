@@ -3,9 +3,11 @@ import 'dart:math' as math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slope_mobile/core/dsp/calibration.dart';
 import 'package:slope_mobile/core/dsp/geometry.dart';
+import 'package:slope_mobile/core/dsp/live_telemetry.dart';
 import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
+import 'package:slope_mobile/core/models/ski_session.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
 
 void main() {
@@ -239,7 +241,8 @@ void main() {
       expect(dual.meanOutsideBalancePct, closeTo(50.0, 3.0));
     });
 
-    test('Piste diagnostic engine, level cap, quality gate & 30s/4-turn audio gate',
+    test(
+        'Piste diagnostic engine, level cap, quality gate & 30s/4-turn audio gate',
         () {
       final turns = List<TurnMetrics>.generate(
         8,
@@ -294,7 +297,125 @@ void main() {
       expect(shouldEmitLiveAudioCue([0.8, 0.8, 0.8], 35.0, 0.9), isFalse);
       expect(shouldEmitLiveAudioCue([0.8, 0.8, 0.8, 0.8], 20.0, 0.9), isFalse);
       expect(shouldEmitLiveAudioCue([0.8, 0.8, 0.8, 0.8], 35.0, 0.4), isFalse);
-      expect(shouldEmitLiveAudioCue([0.2, 0.7, 0.8, 0.9, 0.8], 35.0, 0.9), isTrue);
+      expect(
+        shouldEmitLiveAudioCue([0.2, 0.7, 0.8, 0.9, 0.8], 35.0, 0.9),
+        isTrue,
+      );
+    });
+
+    test(
+      'Rotational jump detected via vib_collapse even when omega^2*r > 1g and flags >= 16g',
+      () {
+        const fs = 104.0;
+        final n = (6.0 * fs).round();
+        final t = List<double>.generate(n, (i) => i / fs);
+        final acc =
+            List<Vec3>.filled(n, const Vec3(0, 0, SlopeProtocol.gravityMps2));
+        final gyro = List<Vec3>.filled(n, Vec3.zero);
+        final vib = List<double>.filled(n, 0.14 * SlopeProtocol.gravityMps2);
+
+        for (var i = 0; i < n; i++) {
+          if (t[i] >= 2.0 && t[i] < 2.80) {
+            // Centrifugal load at boot (~2.2 g) masks freefall, while snow vibration collapses.
+            acc[i] = const Vec3(0, 0, 2.2 * SlopeProtocol.gravityMps2);
+            gyro[i] = Vec3(0, degToRad(-360.0 / 0.80), 0);
+            vib[i] = 0.008 * SlopeProtocol.gravityMps2;
+          } else if (t[i] >= 2.80 && t[i] < 2.88) {
+            // Hard landing saturating ±16 g accelerometer axis.
+            acc[i] = const Vec3(0, 0, 16.0 * SlopeProtocol.gravityMps2);
+            vib[i] = 0.25 * SlopeProtocol.gravityMps2;
+          }
+        }
+
+        // Without vibRmsMps2, freefall-only misses the high-g rotating backflip.
+        expect(detectJumpsAndTricks(t, acc, gyro), isEmpty);
+
+        final jumps = detectJumpsAndTricks(t, acc, gyro, vibRmsMps2: vib);
+        expect(jumps.length, 1);
+        expect(jumps.first.detectionMode, 'vib_collapse');
+        expect(jumps.first.trickLabel, 'Backflip');
+        expect(jumps.first.impactSaturated16g, isTrue);
+        expect(jumps.first.formattedImpactG, '≥ 16 g');
+      },
+    );
+
+    test('Shock sync check validates < 5 ms alignment and rejects 12 ms drift',
+        () {
+      const fs = 104.0;
+      final n = (5.0 * fs).round();
+      final tR = List<double>.generate(n, (i) => i / fs);
+      final accR =
+          List<Vec3>.filled(n, const Vec3(0, 0, SlopeProtocol.gravityMps2));
+      for (final tap in const [1.0, 1.8, 2.6]) {
+        accR[(tap * fs).round()] =
+            const Vec3(0, 0, 8.0 * SlopeProtocol.gravityMps2);
+      }
+
+      // Left shifted by +2 ms => passes < 5 ms target.
+      final tLGood = [for (final t in tR) t + 0.002];
+      final resGood = checkShockSyncAlignment(tR, accR, tLGood, accR);
+      expect(resGood.matchedShocks, 3);
+      expect(resGood.passedTarget5ms, isTrue);
+      expect(resGood.maxDeltaMs, closeTo(2.0, 0.5));
+
+      // Left shifted by +12 ms => fails < 5 ms target.
+      final tLBad = [for (final t in tR) t + 0.012];
+      final resBad = checkShockSyncAlignment(tR, accR, tLBad, accR);
+      expect(resBad.matchedShocks, 3);
+      expect(resBad.passedTarget5ms, isFalse);
+      expect(resBad.maxDeltaMs, closeTo(12.0, 0.5));
+    });
+
+    test('LiveTelemetryEngine computes alpine, freestyle, and rando KPIs', () {
+      final engine = LiveTelemetryEngine();
+
+      // Feed 60 s climbing for VAM & D+, plus descent for D-.
+      for (var s = 0; s <= 60; s++) {
+        engine.updateKinematics(
+          timeS: s.toDouble(),
+          altitudeM: 1800.0 + s * 0.25, // +15 m in 60 s => 900 m/h VAM
+          speedMps: 1.5,
+          deltaDistM: s == 0 ? null : 1.5,
+          deltaAltM: s == 0 ? null : 0.25,
+        );
+      }
+      var snap = engine.snapshot();
+      expect(snap.elevationGainM, closeTo(15.0, 0.5));
+      expect(snap.vamMph, closeTo(900.0, 30.0));
+
+      // Feed a rotational vib_collapse jump with >= 16 g impact.
+      const dt = 1.0 / 104.0;
+      for (var k = 0; k < 220; k++) {
+        final tS = 70.0 + k * dt;
+        if (k >= 20 && k < 100) {
+          engine.addImuSample(
+            timeS: tS,
+            accelG: const Vec3(0, 0, 2.0),
+            gyroDps: const Vec3(0, 0, 480.0),
+            vibRmsMg: 10,
+          );
+        } else if (k >= 100 && k < 108) {
+          engine.addImuSample(
+            timeS: tS,
+            accelG: const Vec3(0, 0, 16.0),
+            gyroDps: Vec3.zero,
+            vibRmsMg: 220,
+          );
+        } else {
+          engine.addImuSample(
+            timeS: tS,
+            accelG: const Vec3(0, 0, 1.0),
+            gyroDps: Vec3.zero,
+            vibRmsMg: 80,
+          );
+        }
+      }
+      snap = engine.snapshot();
+      expect(snap.jumpsCount, 1);
+      expect(snap.lastJumpTrick, '360');
+      expect(snap.lastJumpSaturated16g, isTrue);
+      expect(snap.readMetric(LiveMetricId.lastJumpImpact).value, '≥ 16');
+      expect(snap.readMetric(LiveMetricId.vam).value, '900');
     });
   });
 }

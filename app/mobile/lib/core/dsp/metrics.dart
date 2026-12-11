@@ -99,7 +99,7 @@ class SessionSummary {
   final int? appliedLevelCap;
 }
 
-/// Detected jump and 3D freestyle trick classification.
+/// Detected jump and 3D freestyle trick classification (`docs/model.md` § 9.2).
 class JumpEvent {
   const JumpEvent({
     required this.jumpIndex,
@@ -113,6 +113,8 @@ class JumpEvent {
     required this.pitchFlipDeg,
     required this.rollCorkDeg,
     required this.trickLabel,
+    this.impactSaturated16g = false,
+    this.detectionMode = 'freefall',
   });
 
   final int jumpIndex;
@@ -126,6 +128,12 @@ class JumpEvent {
   final double pitchFlipDeg;
   final double rollCorkDeg;
   final String trickLabel;
+  final bool impactSaturated16g;
+  final String detectionMode; // 'freefall' | 'vib_collapse'
+
+  /// Explicit saturation label (`>= 16 g`) whenever the ±16 g accelerometer clips.
+  String get formattedImpactG =>
+      impactSaturated16g ? '≥ 16 g' : '${landingImpactG.toStringAsFixed(1)} g';
 }
 
 /// Detected telemetry fall event (non-safety, informational only).
@@ -658,7 +666,9 @@ String classifyTrick(double yawDeg, double pitchDeg, double rollDeg) {
   return 'Straight Air';
 }
 
-/// Detects jumps via micro-gravity (`||a|| < 0.35 g`) and integrates airborne rotations.
+/// Detects jumps via micro-gravity (`||a|| < 0.35 g`) OR snow-vibration collapse
+/// during sustained 3D rotation (`vib_collapse`, when `omega^2 * r` masks freefall),
+/// and flags ±16 g accelerometer saturation on hard landings (`docs/model.md` § 9.2).
 List<JumpEvent> detectJumpsAndTricks(
   List<double> tS,
   List<Vec3> accelBMps2,
@@ -667,23 +677,60 @@ List<JumpEvent> detectJumpsAndTricks(
   double freefallThresholdG = 0.35,
   double minAirtimeS = 0.25,
   double minLandingG = 1.6,
+  List<double>? vibRmsMps2,
+  double vibAirThresholdG = 0.025,
+  double rotationAirOmegaRads = 3.0,
+  double saturationThresholdG = 15.6,
 }) {
   final n = tS.length;
   if (n < 20) {
     return const [];
   }
 
-  final accG = [for (final a in accelBMps2) a.norm / SlopeProtocol.gravityMps2];
+  final accG = List<double>.generate(
+    n,
+    (i) => accelBMps2[i].norm / SlopeProtocol.gravityMps2,
+  );
+  final accAxisMaxG = List<double>.generate(
+    n,
+    (i) {
+      final a = accelBMps2[i];
+      final m = math.max(a.x.abs(), math.max(a.y.abs(), a.z.abs()));
+      return m / SlopeProtocol.gravityMps2;
+    },
+  );
+  // Aerial spins/flips produce strong pitch/yaw rate (unlike carving roll ω_x).
+  final spinFlipOmega = List<double>.generate(
+    n,
+    (i) => math.sqrt(
+      gyroBRads[i].y * gyroBRads[i].y + gyroBRads[i].z * gyroBRads[i].z,
+    ),
+  );
+
+  final hasVib = vibRmsMps2 != null && vibRmsMps2.length == n;
+  final inRotAir = List<bool>.filled(n, false);
+  final inAir = List<bool>.generate(n, (i) {
+    final freefall = accG[i] < freefallThresholdG;
+    if (hasVib) {
+      final vibG = vibRmsMps2[i] / SlopeProtocol.gravityMps2;
+      final rotAir =
+          vibG < vibAirThresholdG && spinFlipOmega[i] >= rotationAirOmegaRads;
+      inRotAir[i] = rotAir;
+      return freefall || rotAir;
+    }
+    return freefall;
+  });
+
   final jumps = <JumpEvent>[];
   var i = 0;
 
   while (i < n) {
-    if (accG[i] >= freefallThresholdG) {
+    if (!inAir[i]) {
       i++;
       continue;
     }
     var j = i;
-    while (j < n && accG[j] < freefallThresholdG) {
+    while (j < n && inAir[j]) {
       j++;
     }
 
@@ -693,8 +740,15 @@ List<JumpEvent> detectJumpsAndTricks(
 
     if (airtime >= minAirtimeS) {
       var landingG = 0.0;
+      var saturated = false;
       for (var k = j; k < n && tS[k] <= t1 + 0.35; k++) {
-        landingG = math.max(landingG, accG[k]);
+        if (accG[k] > landingG) {
+          landingG = accG[k];
+        }
+        if (accAxisMaxG[k] >= saturationThresholdG ||
+            accG[k] >= saturationThresholdG) {
+          saturated = true;
+        }
       }
 
       if (landingG >= minLandingG) {
@@ -717,6 +771,15 @@ List<JumpEvent> detectJumpsAndTricks(
             speedMps != null && i < speedMps.length ? speedMps[i] : 0.0;
         final estLength = math.max(0.0, vTakeoff * airtime);
 
+        var rotCount = 0;
+        for (var k = i; k < j; k++) {
+          if (inRotAir[k]) {
+            rotCount++;
+          }
+        }
+        final detMode =
+            (j > i && rotCount * 2 > (j - i)) ? 'vib_collapse' : 'freefall';
+
         jumps.add(
           JumpEvent(
             jumpIndex: jumps.length + 1,
@@ -730,6 +793,8 @@ List<JumpEvent> detectJumpsAndTricks(
             pitchFlipDeg: pitchDeg,
             rollCorkDeg: rollDeg,
             trickLabel: classifyTrick(yawDeg, pitchDeg, rollDeg),
+            impactSaturated16g: saturated,
+            detectionMode: detMode,
           ),
         );
       }
@@ -1777,7 +1842,10 @@ PisteDiagnostic diagnosePisteRun(
   if (turns.length > 1) {
     evalRule(
       'transition_lente',
-      [for (var i = 1; i < turns.length; i++) _sigmoid(10.0 * (turns[i].tFlatS - 0.30))],
+      [
+        for (var i = 1; i < turns.length; i++)
+          _sigmoid(10.0 * (turns[i].tFlatS - 0.30))
+      ],
       q.overall,
     );
   }
@@ -1806,7 +1874,8 @@ PisteDiagnostic diagnosePisteRun(
         if (t.loadJerkRmsGs > 0)
           _sigmoid(
             2.5 *
-                ((t.loadJerkRmsGs / math.max(baseline.loadJerkBaselineGs, 0.5)) -
+                ((t.loadJerkRmsGs /
+                        math.max(baseline.loadJerkBaselineGs, 0.5)) -
                     1.5),
           ),
     ],
@@ -1818,8 +1887,11 @@ PisteDiagnostic diagnosePisteRun(
     final asymSev = _sigmoid(18.0 * (0.85 - summary.symmetryScore));
     final wLvl = _pisteLevelWeights['asymetrie']?[estLevel] ?? 0.0;
     final pers = asymSev > 0.5 ? 1.0 : 0.0;
-    final prio =
-        asymSev * pers * wLvl * (_pisteCorrectability['asymetrie'] ?? 0.85) * q.overall;
+    final prio = asymSev *
+        pers *
+        wLvl *
+        (_pisteCorrectability['asymetrie'] ?? 0.85) *
+        q.overall;
     if (prio > bestPrio) {
       bestPrio = prio;
       bestId = 'asymetrie';
@@ -1886,7 +1958,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Engagement de carre tardif',
         message:
             'Sur $n virages, $k engagent la carre après la ligne de pente. Essaie de basculer plus tôt, dès que les spatules pointent vers le bas.',
-        drill: 'Virages en C sur piste bleue en cherchant la prise de carre avant la ligne de pente.',
+        drill:
+            'Virages en C sur piste bleue en cherchant la prise de carre avant la ligne de pente.',
         affectedTurns: k,
         totalTurns: n,
       ),
@@ -1896,7 +1969,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Conduite dérapée',
         message:
             'Sur $n virages, $k montrent un dérapage marqué (carving ${(summary.meanCarvingIndex * 100).round()}%). Cherche à dessiner deux rails fins dans la neige.',
-        drill: 'Virages longs sur pente douce en écoutant la glisse : zéro bruit de raclement.',
+        drill:
+            'Virages longs sur pente douce en écoutant la glisse : zéro bruit de raclement.',
         affectedTurns: k,
         totalTurns: n,
       ),
@@ -1906,7 +1980,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Ski intérieur laissé à plat',
         message:
             'Sur $n virages, $k montrent un ski intérieur trop plat. Laisse le genou et le pied intérieurs rentrer vers l\'intérieur du virage.',
-        drill: 'Virages moyens en cherchant à sentir le petit orteil du pied intérieur mordre la neige.',
+        drill:
+            'Virages moyens en cherchant à sentir le petit orteil du pied intérieur mordre la neige.',
         affectedTurns: k,
         totalTurns: n,
       ),
@@ -1916,7 +1991,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Transition lente entre virages',
         message:
             'Sur $n transitions, $k marquent un plateau skis à plat. Enchaîne d\'une courbe à l\'autre sans temps mort.',
-        drill: 'Virages rythmés sur piste bleue en comptant « 1-2, 1-2 » sans pause à plat.',
+        drill:
+            'Virages rythmés sur piste bleue en comptant « 1-2, 1-2 » sans pause à plat.',
         affectedTurns: k,
         totalTurns: n,
       ),
@@ -1926,7 +2002,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Position légèrement reculée',
         message:
             'Sur $n virages, $k montrent un appui en arrière à l\'apex. Garde le contact des tibias contre la languette.',
-        drill: 'Virages sur pente douce mains devant soi, contact tibia-languette constant.',
+        drill:
+            'Virages sur pente douce mains devant soi, contact tibia-languette constant.',
         affectedTurns: k,
         totalTurns: n,
       ),
@@ -1936,7 +2013,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Mise en pression saccadée',
         message:
             'Sur $n virages, $k présentent une montée de charge brusque. Construis la pression progressivement jusqu\'au bas du C.',
-        drill: 'Grands virages arrondis avec pression fluide et progressive jusqu\'à l\'apex.',
+        drill:
+            'Grands virages arrondis avec pression fluide et progressive jusqu\'à l\'apex.',
         affectedTurns: k,
         totalTurns: n,
       ),
@@ -1946,7 +2024,8 @@ PisteFocusFeedback _buildPisteFocus(
         title: 'Asymétrie Gauche / Droite',
         message:
             'Symétrie G/D à ${(summary.symmetryScore * 100).round()}%. Cherche à dessiner exactement la même forme de C des deux côtés.',
-        drill: 'Concentre-toi sur la finition de ton côté le plus faible sur la prochaine descente.',
+        drill:
+            'Concentre-toi sur la finition de ton côté le plus faible sur la prochaine descente.',
         affectedTurns: k,
         totalTurns: n,
       ),

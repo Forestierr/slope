@@ -296,8 +296,10 @@ class _SkiDisciplinePainter extends CustomPainter {
       ..strokeWidth = 1.15
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(const Offset(8.0, 18.4), const Offset(7.2, 19.6), skinTick);
-    canvas.drawLine(const Offset(11.6, 17.0), const Offset(10.8, 18.2), skinTick);
-    canvas.drawLine(const Offset(15.2, 15.6), const Offset(14.4, 16.8), skinTick);
+    canvas.drawLine(
+        const Offset(11.6, 17.0), const Offset(10.8, 18.2), skinTick);
+    canvas.drawLine(
+        const Offset(15.2, 15.6), const Offset(14.4, 16.8), skinTick);
   }
 
   /// Ski de fond Classique: diagonal stride gliding along parallel groomed rails.

@@ -40,6 +40,16 @@ abstract class SlopeBleTransport {
     Duration timeout = const Duration(seconds: 10),
     void Function(String message)? onLog,
   });
+
+  /// Attempts to reconnect directly to a previously connected sensor [deviceId]
+  /// (falling back to a short scan for [preferredSide] if needed).
+  Future<SlopeBleDeviceHandle?> reconnectById({
+    required String deviceId,
+    required BootSide preferredSide,
+    Set<String> excludeDeviceIds = const {},
+    Duration timeout = const Duration(seconds: 6),
+    void Function(String message)? onLog,
+  });
 }
 
 /// Production BLE transport powered by `flutter_blue_plus` (iOS, Android, Linux).
@@ -226,6 +236,50 @@ class FlutterBluePlusTransport implements SlopeBleTransport {
       return null;
     }
 
+    return _connectAndDiscover(
+      found,
+      foundFromOsCache: foundFromOsCache,
+      onLog: onLog,
+    );
+  }
+
+  @override
+  Future<SlopeBleDeviceHandle?> reconnectById({
+    required String deviceId,
+    required BootSide preferredSide,
+    Set<String> excludeDeviceIds = const {},
+    Duration timeout = const Duration(seconds: 6),
+    void Function(String message)? onLog,
+  }) async {
+    if (!isSupported) {
+      return null;
+    }
+    try {
+      final dev = BluetoothDevice.fromId(deviceId);
+      onLog?.call(
+          'Reconnexion directe à ${preferredSide.bleName} ($deviceId)...');
+      return await _connectAndDiscover(
+        dev,
+        connectTimeout: timeout,
+        onLog: onLog,
+      );
+    } catch (_) {
+      // Fallback to a short scan for the same boot side if direct reconnect fails.
+      return scanAndConnect(
+        preferredSide: preferredSide,
+        excludeDeviceIds: excludeDeviceIds,
+        timeout: timeout,
+        onLog: onLog,
+      );
+    }
+  }
+
+  Future<SlopeBleDeviceHandle> _connectAndDiscover(
+    BluetoothDevice found, {
+    bool foundFromOsCache = false,
+    Duration connectTimeout = const Duration(seconds: 15),
+    void Function(String message)? onLog,
+  }) async {
     final displayName =
         found.platformName.isNotEmpty ? found.platformName : found.remoteId.str;
     onLog?.call(
@@ -234,7 +288,7 @@ class FlutterBluePlusTransport implements SlopeBleTransport {
     );
 
     if (!found.isConnected) {
-      await found.connect(timeout: const Duration(seconds: 15));
+      await found.connect(timeout: connectTimeout);
     }
 
     if (Platform.isAndroid) {

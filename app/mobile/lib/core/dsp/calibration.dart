@@ -202,6 +202,38 @@ class ClockSynchronizer {
   int get exchangeCount => _tSensor.length;
   double? get lastRttMs => _lastRttMs;
 
+  /// Estimated quartz drift in parts-per-million (`(alpha - 1) * 1e6`) once >= 2 exchanges exist.
+  double? get estimatedDriftPpm {
+    final fit = _fitLinear();
+    if (fit == null) {
+      return null;
+    }
+    return (fit.$1 - 1.0) * 1e6;
+  }
+
+  /// Conservative clock alignment uncertainty in milliseconds (combines RTT/2 and fit residual).
+  double? get estimatedUncertaintyMs {
+    if (_lastRttMs == null) {
+      return null;
+    }
+    final halfRttMs = _lastRttMs! * 0.5;
+    final fit = _fitLinear();
+    if (fit == null || _tSensor.length < 3) {
+      return halfRttMs;
+    }
+    final (alpha, beta) = fit;
+    final ts0 = _tSensor.first;
+    final tp0 = _tPhoneMid.first;
+    var sumSq = 0.0;
+    for (var i = 0; i < _tSensor.length; i++) {
+      final pred = tp0 + alpha * (_tSensor[i] - ts0) + beta;
+      final errMs = (pred - _tPhoneMid[i]) * 1000.0;
+      sumSq += errMs * errMs;
+    }
+    final rmsMs = math.sqrt(sumSq / _tSensor.length);
+    return math.max(halfRttMs, rmsMs);
+  }
+
   /// Records a ping-pong exchange if its RTT is within `[0, maxRttS]`.
   bool addExchange(double t1PhoneS, double t2SensorS, double t3PhoneS) {
     final rtt = t3PhoneS - t1PhoneS;
@@ -212,6 +244,32 @@ class ClockSynchronizer {
     _tSensor.add(t2SensorS);
     _tPhoneMid.add(0.5 * (t1PhoneS + t3PhoneS));
     return true;
+  }
+
+  (double alpha, double beta)? _fitLinear() {
+    if (_tSensor.length < 2) {
+      return null;
+    }
+    final ts0 = _tSensor.first;
+    final tp0 = _tPhoneMid.first;
+    var num = 0.0;
+    var denom = 0.0;
+    for (var i = 0; i < _tSensor.length; i++) {
+      final ds = _tSensor[i] - ts0;
+      final dp = _tPhoneMid[i] - tp0;
+      num += ds * dp;
+      denom += ds * ds;
+    }
+    if (denom < 1e-9) {
+      return null;
+    }
+    final alpha = num / denom;
+    var sumBeta = 0.0;
+    for (var i = 0; i < _tSensor.length; i++) {
+      sumBeta += (_tPhoneMid[i] - tp0) - alpha * (_tSensor[i] - ts0);
+    }
+    final beta = sumBeta / _tSensor.length;
+    return (alpha, beta);
   }
 
   /// Maps a single sensor timestamp (seconds) to phone clock time (seconds).
@@ -227,18 +285,8 @@ class ClockSynchronizer {
       return [for (final t in tSensorS) t + offset];
     }
 
-    final ts0 = _tSensor.first;
-    final tp0 = _tPhoneMid.first;
-    var num = 0.0;
-    var denom = 0.0;
-    for (var i = 0; i < _tSensor.length; i++) {
-      final ds = _tSensor[i] - ts0;
-      final dp = _tPhoneMid[i] - tp0;
-      num += ds * dp;
-      denom += ds * ds;
-    }
-
-    if (denom < 1e-9) {
+    final fit = _fitLinear();
+    if (fit == null) {
       var sumOff = 0.0;
       for (var i = 0; i < _tSensor.length; i++) {
         sumOff += _tPhoneMid[i] - _tSensor[i];
@@ -247,15 +295,91 @@ class ClockSynchronizer {
       return [for (final t in tSensorS) t + meanOff];
     }
 
-    final alpha = num / denom;
-    var sumBeta = 0.0;
-    for (var i = 0; i < _tSensor.length; i++) {
-      sumBeta += (_tPhoneMid[i] - tp0) - alpha * (_tSensor[i] - ts0);
-    }
-    final beta = sumBeta / _tSensor.length;
-
+    final (alpha, beta) = fit;
+    final ts0 = _tSensor.first;
+    final tp0 = _tPhoneMid.first;
     return [for (final t in tSensorS) tp0 + alpha * (t - ts0) + beta];
   }
+}
+
+/// Result of the on-snow simultaneous boot-tap check (`docs/validation-protocol.md`).
+class ShockSyncCheckResult {
+  const ShockSyncCheckResult({
+    required this.matchedShocks,
+    required this.rightShocks,
+    required this.leftShocks,
+    this.meanDeltaMs,
+    this.maxDeltaMs,
+  });
+
+  final int matchedShocks;
+  final int rightShocks;
+  final int leftShocks;
+  final double? meanDeltaMs;
+  final double? maxDeltaMs;
+
+  bool get passedTarget5ms =>
+      matchedShocks >= 2 && maxDeltaMs != null && maxDeltaMs! < 5.0;
+}
+
+/// Validates dual-sensor (`SLOPE-R` vs `SLOPE-L`) clock synchronization against
+/// simultaneous boot taps (target `< 5 ms`, `docs/validation-protocol.md`).
+ShockSyncCheckResult checkShockSyncAlignment(
+  List<double> tRightS,
+  List<Vec3> accRightMps2,
+  List<double> tLeftS,
+  List<Vec3> accLeftMps2, {
+  double thresholdG = 4.0,
+  double maxPairDeltaS = 0.25,
+}) {
+  final impR = detectSyncImpacts(tRightS, accRightMps2, thresholdG: thresholdG);
+  final impL = detectSyncImpacts(tLeftS, accLeftMps2, thresholdG: thresholdG);
+  if (impR.isEmpty || impL.isEmpty) {
+    return ShockSyncCheckResult(
+      matchedShocks: 0,
+      rightShocks: impR.length,
+      leftShocks: impL.length,
+    );
+  }
+
+  final deltasMs = <double>[];
+  final usedLeft = <int>{};
+  for (final tr in impR) {
+    var bestIdx = -1;
+    var bestAbs = maxPairDeltaS;
+    for (var j = 0; j < impL.length; j++) {
+      if (usedLeft.contains(j)) {
+        continue;
+      }
+      final d = (tr - impL[j]).abs();
+      if (d <= bestAbs) {
+        bestAbs = d;
+        bestIdx = j;
+      }
+    }
+    if (bestIdx >= 0) {
+      usedLeft.add(bestIdx);
+      deltasMs.add(bestAbs * 1000.0);
+    }
+  }
+
+  if (deltasMs.isEmpty) {
+    return ShockSyncCheckResult(
+      matchedShocks: 0,
+      rightShocks: impR.length,
+      leftShocks: impL.length,
+    );
+  }
+
+  final meanMs = deltasMs.reduce((a, b) => a + b) / deltasMs.length;
+  final maxMs = deltasMs.reduce(math.max);
+  return ShockSyncCheckResult(
+    matchedShocks: deltasMs.length,
+    rightShocks: impR.length,
+    leftShocks: impL.length,
+    meanDeltaMs: meanMs,
+    maxDeltaMs: maxMs,
+  );
 }
 
 /// Detects impulsive sync impacts (boot/pole taps >= [thresholdG]) for < 5 ms alignment.
