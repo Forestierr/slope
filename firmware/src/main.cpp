@@ -52,6 +52,15 @@ bool                        g_lift_paused      = false;
 bool                        g_lift_tracking    = false;
 uint32_t                    g_lift_since_ms    = 0u;
 
+// Estimation en ligne du biais gyroscopique statique (compense l'offset d'usine LSM6DS3 ±10 °/s
+// et la dérive thermique au froid pour la détection d'immobilité / gros mouvement sans altérer
+// les échantillons bruts transmis en BLE ou enregistrés en Flash).
+bool                        g_gyro_track_init   = false;
+bool                        g_gyro_bias_ready   = false;
+float                       g_gyro_track_dps[3] = {0.0f, 0.0f, 0.0f};
+float                       g_gyro_bias_dps[3]  = {0.0f, 0.0f, 0.0f};
+uint16_t                    g_bias_quiet_streak = 0u;
+
 // Gestion d'énergie : Wake-on-Motion & Deep Sleep adaptatif (1 min idle / 3 min BLE ou REC)
 slope::WakeupReason         g_wakeup_reason      = slope::WakeupReason::PowerOn;
 bool                        g_auto_sleep_en      = true;
@@ -269,16 +278,74 @@ void update_motion_state(const slope::SlopeSample& decimated, uint32_t now_ms) {
     const float gy_dps = static_cast<float>(decimated.gy) / slope::kSampleDpsToInt16;
     const float gz_dps = static_cast<float>(decimated.gz) / slope::kSampleDpsToInt16;
 
-    const float acc_norm_g  = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
-    const float acc_delta_g = fabsf(acc_norm_g - 1.0f);
-    const float gyro_norm   = sqrtf(gx_dps * gx_dps + gy_dps * gy_dps + gz_dps * gz_dps);
+    const float acc_norm_g     = sqrtf(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
+    const float acc_delta_g    = fabsf(acc_norm_g - 1.0f);
+    const float raw_gyro_norm  = sqrtf(gx_dps * gx_dps + gy_dps * gy_dps + gz_dps * gz_dps);
+
+    // 0. Suivi court-terme et estimation adaptative du biais gyroscopique à l'arrêt
+    if (!g_gyro_track_init) {
+        g_gyro_track_dps[0] = gx_dps;
+        g_gyro_track_dps[1] = gy_dps;
+        g_gyro_track_dps[2] = gz_dps;
+        g_gyro_track_init   = true;
+    } else {
+        g_gyro_track_dps[0] += slope::kGyroTrackEmaAlpha * (gx_dps - g_gyro_track_dps[0]);
+        g_gyro_track_dps[1] += slope::kGyroTrackEmaAlpha * (gy_dps - g_gyro_track_dps[1]);
+        g_gyro_track_dps[2] += slope::kGyroTrackEmaAlpha * (gz_dps - g_gyro_track_dps[2]);
+    }
+
+    const float dvx           = gx_dps - g_gyro_track_dps[0];
+    const float dvy           = gy_dps - g_gyro_track_dps[1];
+    const float dvz           = gz_dps - g_gyro_track_dps[2];
+    const float gyro_var_norm = sqrtf(dvx * dvx + dvy * dvy + dvz * dvz);
+
+    const float cgx            = g_gyro_bias_ready ? (gx_dps - g_gyro_bias_dps[0]) : gx_dps;
+    const float cgy            = g_gyro_bias_ready ? (gy_dps - g_gyro_bias_dps[1]) : gy_dps;
+    const float cgz            = g_gyro_bias_ready ? (gz_dps - g_gyro_bias_dps[2]) : gz_dps;
+    float       gyro_corr_norm = sqrtf(cgx * cgx + cgy * cgy + cgz * cgz);
+
+    const bool steady_plate =
+        (acc_delta_g < slope::kStillAccelTolG) &&
+        (raw_gyro_norm < slope::kGyroMaxStaticBiasDps) &&
+        (gyro_var_norm < slope::kStillGyroVarMaxDps);
+
+    if (steady_plate) {
+        if (g_bias_quiet_streak < 65535u) {
+            ++g_bias_quiet_streak;
+        }
+        if ((!g_gyro_bias_ready && g_bias_quiet_streak >= slope::kGyroBiasLockSamples104) ||
+            (g_gyro_bias_ready && gyro_corr_norm >= slope::kStillGyroMaxDps &&
+             g_bias_quiet_streak >= slope::kGyroBiasRelockSamples104)) {
+            g_gyro_bias_dps[0] = g_gyro_track_dps[0];
+            g_gyro_bias_dps[1] = g_gyro_track_dps[1];
+            g_gyro_bias_dps[2] = g_gyro_track_dps[2];
+            g_gyro_bias_ready  = true;
+            const float rx     = gx_dps - g_gyro_bias_dps[0];
+            const float ry     = gy_dps - g_gyro_bias_dps[1];
+            const float rz     = gz_dps - g_gyro_bias_dps[2];
+            gyro_corr_norm     = sqrtf(rx * rx + ry * ry + rz * rz);
+        } else if (g_gyro_bias_ready &&
+                   g_bias_quiet_streak >= slope::kGyroBiasLockSamples104 &&
+                   gyro_corr_norm < slope::kStillGyroMaxDps) {
+            g_gyro_bias_dps[0] += slope::kGyroBiasEmaAlpha * (gx_dps - g_gyro_bias_dps[0]);
+            g_gyro_bias_dps[1] += slope::kGyroBiasEmaAlpha * (gy_dps - g_gyro_bias_dps[1]);
+            g_gyro_bias_dps[2] += slope::kGyroBiasEmaAlpha * (gz_dps - g_gyro_bias_dps[2]);
+            const float rx      = gx_dps - g_gyro_bias_dps[0];
+            const float ry      = gy_dps - g_gyro_bias_dps[1];
+            const float rz      = gz_dps - g_gyro_bias_dps[2];
+            gyro_corr_norm      = sqrtf(rx * rx + ry * ry + rz * rz);
+        }
+    } else {
+        g_bias_quiet_streak = 0u;
+    }
 
     // 1. Auto-pause REC sur immobilité fine (file d'attente / arrêt pendant 30 s)
     if (!g_auto_pause_en) {
         reset_auto_pause_state();
     } else {
-        const bool is_still =
-            (acc_delta_g < slope::kStillAccelTolG) && (gyro_norm < slope::kStillGyroMaxDps);
+        const bool is_still = g_gyro_bias_ready
+            ? ((acc_delta_g < slope::kStillAccelTolG) && (gyro_corr_norm < slope::kStillGyroMaxDps))
+            : steady_plate;
         if (is_still) {
             if (!g_still_tracking) {
                 g_still_tracking = true;
@@ -299,7 +366,7 @@ void update_motion_state(const slope::SlopeSample& decimated, uint32_t now_ms) {
 
     // 2. Détection de gros mouvement soutenu (>= ~48 ms) pour maintenir l'appareil éveillé
     const bool big_motion = (acc_delta_g > slope::kBigMotionAccelDeltaG) ||
-                            (gyro_norm > slope::kBigMotionGyroMinDps);
+                            (gyro_corr_norm > slope::kBigMotionGyroMinDps);
     if (big_motion) {
         if (g_big_motion_streak < 255u) {
             ++g_big_motion_streak;
@@ -516,7 +583,7 @@ void handle_serial_cli() {
                                       : g_auto_pause_en ? "ARMED"
                                                         : "OFF";
             Serial.printf(
-                "[INFO] Side=%s | Wake=%s | IMU=%s (FIFO=%s INT1=%s overruns=%lu) | "
+                "[INFO] Side=%s | Wake=%s | IMU=%s (FIFO=%s INT1=%s overruns=%lu Bias=%s[%+.1f,%+.1f,%+.1f]) | "
                 "Baro=%s (%.2f hPa, alt=%.1f m, vz=%+.2f m/s) | BLE=%s | "
                 "Rec=%s (AutoPause=%s) | Sleep=%s (%lus/%lus) | Flash=%lu/%lu blk | "
                 "Batt=%u mV | Temp=%.2f C\n",
@@ -526,6 +593,10 @@ void handle_serial_cli() {
                 g_imu.uses_fifo() ? "ON" : "OFF",
                 g_imu.is_int1_wired() ? "OK" : "NO",
                 static_cast<unsigned long>(g_imu.fifo_overruns()),
+                g_gyro_bias_ready ? "LOCK" : "WAIT",
+                g_gyro_bias_dps[0],
+                g_gyro_bias_dps[1],
+                g_gyro_bias_dps[2],
                 g_baro.is_present() ? "BMP390" : "NONE",
                 static_cast<float>(g_last_press_dpa) / 1000.0f,
                 g_last_alt_m,

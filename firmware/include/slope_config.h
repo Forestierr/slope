@@ -32,15 +32,22 @@ constexpr uint32_t kAutoPauseTimeoutMs      = 30000;  // 30 s  : auto-pause Flas
 
 // Seuils logiciels sur signal filtré LP 30 Hz (104 Hz)
 constexpr float    kStillAccelTolG          = 0.08f;  // Immobilité fine (auto-pause REC) : |‖a‖ - 1g| < 0.08 g
-constexpr float    kStillGyroMaxDps         = 6.0f;   // Immobilité fine (auto-pause REC) : ‖ω‖ < 6 deg/s
+constexpr float    kStillGyroMaxDps         = 6.0f;   // Immobilité fine (auto-pause REC) : ‖ω - b_g‖ < 6 deg/s
+constexpr float    kGyroMaxStaticBiasDps    = 20.0f;  // Plage max d'offset zéro-rate MEMS (LSM6DS3 ±10 dps + marge froid)
+constexpr float    kStillGyroVarMaxDps      = 2.5f;   // Variation max autour du suivi court-terme pour verrouiller le biais
+constexpr uint16_t kGyroBiasLockSamples104  = 52u;    // ~0.5 s immobile @ 104 Hz pour verrouiller le biais gyro
+constexpr uint16_t kGyroBiasRelockSamples104 = 208u;  // ~2.0 s immobile @ 104 Hz pour reverrouiller après forte dérive thermique
+constexpr float    kGyroTrackEmaAlpha       = 0.05f;  // Suivi court-terme (~0.2 s @ 104 Hz) pour détecter un plateau constant
+constexpr float    kGyroBiasEmaAlpha        = 0.005f; // Suivi lent de la dérive thermique du biais (~2 s @ 104 Hz)
 constexpr float    kBigMotionAccelDeltaG    = 0.25f;  // Gros mouvement (maintien éveillé) : |‖a‖ - 1g| > 0.25 g
-constexpr float    kBigMotionGyroMinDps     = 25.0f;  // Gros mouvement (maintien éveillé) : ‖ω‖ > 25 deg/s
+constexpr float    kBigMotionGyroMinDps     = 25.0f;  // Gros mouvement (maintien éveillé) : ‖ω - b_g‖ > 25 deg/s
 constexpr uint8_t  kBigMotionMinSamples104  = 5u;     // Maintenu >= ~48 ms @ 104 Hz (filtre micro-chocs)
 
-// Paramètres matériels Wake-on-Motion LSM6DS3 / LSM6DS3TR-C (FS = +/-4g, ODR = 26 Hz)
-// 1 LSB = 4g / 64 = 62.5 mg -> 8 LSB = 0.50 g ; 2 cycles @ 26 Hz ≈ 77 ms continus
-constexpr uint8_t  kWomThresholdLsb         = 8u;
-constexpr uint8_t  kWomDurationCycles       = 2u;
+// Paramètres matériels Wake-on-Motion LSM6DS3 / LSM6DS3TR-C (FS = +/-4g, ODR = 26 Hz, filtre slope)
+// Filtre slope ST AN4650 : slope[n] = (a[n] - a[n-1]) / 2 ; 1 LSB = 4g / 64 = 62.5 mg
+// -> 3 LSB = 187.5 mg de slope (|Δa| > 0.375 g sur 38.5 ms) ; WAKE_DUR = 0 (1 cycle @ 26 Hz = 38.5 ms)
+constexpr uint8_t  kWomThresholdLsb         = 3u;
+constexpr uint8_t  kWomDurationCycles       = 0u;
 
 // Baromètre BMP390 : polling 10 Hz + auto-pause télésiège (uniquement si auto_pause_en == true,
 // désactivable pour ski de rando / ski de fond afin d'enregistrer les montées)

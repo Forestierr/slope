@@ -189,6 +189,7 @@ public:
         }
 #if defined(SLOPE_TARGET_ESP32C3)
         const gpio_num_t gpio = static_cast<gpio_num_t>(int1_pin);
+        gpio_hold_dis(gpio);
         gpio_pullup_dis(gpio);
         gpio_pulldown_en(gpio);
         const uint64_t mask = (1ULL << static_cast<uint32_t>(int1_pin));

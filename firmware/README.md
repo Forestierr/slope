@@ -48,7 +48,7 @@ pio run -d firmware -e xiao_ble_sense
 
 ### Gestion d'énergie (Wake-on-Motion, Baromètre BMP390 & Deep Sleep)
 - **Sécurité anti-blocage** : au démarrage, le firmware vérifie la présence d'un IMU physique **et** sonde électriquement la broche `INT1`. En l'absence de capteur physique ou si `INT1` n'est pas câblée, le deep sleep est **strictement désactivé**.
-- **Réveil sur gros mouvement uniquement** : avant de dormir, le `BMP390` passe en mode *Sleep* ($< 2\,\mu\text{A}$) et le `LSM6DS3` / `LSM6DS3TR-C` passe en mode Low-Power ($26\text{ Hz}$, $\pm 4\,g$, gyro et FIFO coupés) avec un seuil de $0{,}50\,g$ maintenu $\approx 77\text{ ms}$ ($2$ cycles) pour ignorer les micro-chocs.
+- **Réveil sur gros mouvement uniquement** : avant de dormir, le `BMP390` passe en mode *Sleep* ($< 2\,\mu\text{A}$) et le `LSM6DS3` / `LSM6DS3TR-C` passe en mode Low-Power ($26\text{ Hz}$, $\pm 4\,g$, gyro et FIFO coupés) avec le filtre *slope* calibré à `3 LSB` ($187{,}5\text{ mg}$ de pente $\iff |\Delta a| > 0{,}375\,g$ sur $38{,}5\text{ ms}$, `WAKE_DUR = 0`) pour ignorer les micro-chocs tout en se réveillant franchement à la prise en main.
 - **Auto-pause intelligente débrayable (`[a]` / BLE `Config 0x20`/`0x21`)** :
   - **Activée (défaut — ski de piste)** : pause automatique de l'écriture Flash après **$30\text{ s}$ d'immobilité** *ou* après **$6\text{ s}$ de montée fluide en télésiège/télécabine** ($v_z > +0{,}35\text{ m/s}$ mesurée par le `BMP390`, faible vibration neige) ; reprise instantanée dès la descente ($v_z < -0{,}35\text{ m/s}$) ou vibration de glisse.
   - **Désactivée (`SetAutoPauseOff` — ski de rando / ski de fond)** : coupe à la fois la pause immobilité **et** la pause télésiège afin d'enregistrer intégralement les montées et plats.

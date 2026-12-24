@@ -62,6 +62,25 @@ class TestSlopePipeline(unittest.TestCase):
             )
             self.assertLess(ang_err_deg, 2.0, msg=f"Échec calibration pour yaw={yaw_deg}°")
 
+    def test_static_mask_and_calibration_with_lsm6ds3_gyro_bias(self) -> None:
+        from slope.calibration import calibrate_sensor_to_boot, find_static_mask
+
+        sim = simulate_ski_run(duration_ski_s=14.0, static_start_s=2.0, seed=42)
+        # Biais statique typique mesuré sur GY-LSM6DS3 (±2000 dps) : (+2.7, -5.8, -2.6) °/s
+        extra_bias_rads = np.deg2rad(np.array([2.7, -5.8, -2.6]))
+        biased_gyro = sim.imu_104.gyro_rads + extra_bias_rads
+
+        mask = find_static_mask(sim.imu_104.accel_mps2, biased_gyro)
+        self.assertGreaterEqual(int(np.sum(mask)), 150)
+
+        cal = calibrate_sensor_to_boot(sim.imu_104.accel_mps2, biased_gyro)
+        np.testing.assert_allclose(cal.gyro_bias_rads, extra_bias_rads, atol=0.025)
+        r_err = cal.r_boot_from_sensor @ sim.true_r_boot_from_sensor.T
+        ang_err_deg = float(
+            np.rad2deg(np.arccos(np.clip((np.trace(r_err) - 1.0) / 2.0, -1.0, 1.0)))
+        )
+        self.assertLess(ang_err_deg, 2.5)
+
     def test_carving_vs_skidding_discrimination_and_edge_accuracy(self) -> None:
         sim_carve = simulate_ski_run(duration_ski_s=20.0, mode="carving", seed=7)
         sim_skid = simulate_ski_run(duration_ski_s=20.0, mode="skidding", seed=7)

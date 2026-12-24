@@ -25,11 +25,31 @@ def find_static_mask(
     gyro_rads: NDArray[np.float64],
     max_gyro_norm_rads: float = 0.08,
     max_accel_dev_mps2: float = 0.45,
+    max_static_bias_rads: float = 0.35,
 ) -> NDArray[np.bool_]:
-    """Identifie les instants quasi-immobiles (skieur à l'arrêt)."""
-    gyro_norm = np.linalg.norm(gyro_rads, axis=-1)
+    """Identifie les instants quasi-immobiles (skieur à l'arrêt), robuste au biais gyro MEMS.
+
+    Un LSM6DS3 en ±2000 °/s présente typiquement un biais zéro-rate de ±5 à ±10 °/s
+    (~0,09 à 0,17 rad/s), supérieur à `max_gyro_norm_rads`. On estime donc d'abord ce biais
+    constant par la médiane des échantillons à norme d'accélération proche de `g` et à faible
+    variation instantanée de vitesse angulaire, puis on applique le seuil `max_gyro_norm_rads`
+    sur le signal gyroscopique centré.
+    """
     accel_norm = np.linalg.norm(accel_mps2, axis=-1)
-    return (gyro_norm < max_gyro_norm_rads) & (np.abs(accel_norm - GRAVITY_MPS2) < max_accel_dev_mps2)
+    accel_ok = np.abs(accel_norm - GRAVITY_MPS2) < max_accel_dev_mps2
+    raw_gyro_norm = np.linalg.norm(gyro_rads, axis=-1)
+
+    if len(gyro_rads) >= 10:
+        gyro_step = np.linalg.norm(
+            np.diff(gyro_rads, axis=0, prepend=gyro_rads[:1]), axis=-1
+        )
+        steady_cand = accel_ok & (raw_gyro_norm < max_static_bias_rads) & (gyro_step < 0.05)
+        if int(np.sum(steady_cand)) >= 10:
+            bias_est = np.median(gyro_rads[steady_cand], axis=0)
+            gyro_corr_norm = np.linalg.norm(gyro_rads - bias_est, axis=-1)
+            return accel_ok & (gyro_corr_norm < max_gyro_norm_rads)
+
+    return accel_ok & (raw_gyro_norm < max_gyro_norm_rads)
 
 
 def calibrate_sensor_to_boot(

@@ -80,9 +80,11 @@ public:
             return false;
         }
 
-        // 1. Couper FIFO, gyroscope et interruptions actives
+        // 1. Couper FIFO, gyroscope et interruptions actives (INT1 et INT2)
         if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegInt2Ctrl, 0x00u)) return false;
         if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+        if (!write_reg(kRegMd2Cfg, 0x00u)) return false;
         if (!write_reg(kRegFifoCtrl5, 0x00u)) return false; // FIFO Bypass (OFF)
         if (!write_reg(kRegCtrl2G, 0x00u)) return false;    // Gyro Power-Down
         fifo_enabled_ = false;
@@ -98,7 +100,8 @@ public:
         if (!write_reg(kRegCtrl6C, 0x10u)) return false;
         if (!write_reg(kRegCtrl1Xl, 0x28u)) return false;
 
-        // 4. Seuil et durée Wake-Up (1 LSB = 4g / 64 = 62.5 mg ; 1 cycle = 1/26 s ≈ 38.5 ms)
+        // 4. Seuil et durée Wake-Up (filtre slope : (a[n]-a[n-1])/2 ; 1 LSB = 4g/64 = 62.5 mg ;
+        //    WAKE_DUR = 0 -> 1 cycle @ 26 Hz = 38.5 ms, WAKE_DUR = N -> N+1 cycles consécutifs)
         const uint8_t clamped_ths = (ths_lsb > 0x3Fu) ? 0x3Fu : ((ths_lsb == 0u) ? 1u : ths_lsb);
         const uint8_t clamped_dur = (dur_cycles > 3u) ? 3u : dur_cycles;
         if (!write_reg(kRegWakeUpDur, static_cast<uint8_t>(clamped_dur << 5))) return false;
@@ -115,8 +118,10 @@ public:
         uint8_t src = 0u;
         (void)read_regs(kRegWakeUpSrc, &src, 1u);
 
-        // 7. Router l'événement Wake-Up sur INT1 (MD1_CFG bit 5 = INT1_WU = 0x20)
+        // 7. Router l'événement Wake-Up sur INT1 ET INT2 (MD1_CFG & MD2_CFG bit 5 = 0x20)
+        //    afin que le réveil fonctionne que D1/GPIO3 soit soudé sur INT1 ou sur INT2.
         if (!write_reg(kRegMd1Cfg, 0x20u)) return false;
+        if (!write_reg(kRegMd2Cfg, 0x20u)) return false;
         delay(10);
         (void)read_regs(kRegWakeUpSrc, &src, 1u);
         return true;
@@ -255,6 +260,7 @@ private:
     static constexpr uint8_t kRegFifoCtrl4    = 0x09u;
     static constexpr uint8_t kRegFifoCtrl5    = 0x0Au;
     static constexpr uint8_t kRegInt1Ctrl     = 0x0Du;
+    static constexpr uint8_t kRegInt2Ctrl     = 0x0Eu;
     static constexpr uint8_t kRegWhoAmI       = 0x0Fu;
     static constexpr uint8_t kRegCtrl1Xl      = 0x10u;
     static constexpr uint8_t kRegCtrl2G       = 0x11u;
@@ -269,6 +275,7 @@ private:
     static constexpr uint8_t kRegWakeUpThs    = 0x5Bu;
     static constexpr uint8_t kRegWakeUpDur    = 0x5Cu;
     static constexpr uint8_t kRegMd1Cfg       = 0x5Eu;
+    static constexpr uint8_t kRegMd2Cfg       = 0x5Fu;
 
     TwoWire* bus_           = &Wire;
     uint8_t  addr_          = 0x6Au;
@@ -314,9 +321,11 @@ private:
         if (int1_pin_ < 0) {
             return false;
         }
-        // Toutes les sources INT1 coupées -> état repos strictement déterminé par H_LACTIVE
+        // Toutes les sources INT1 & INT2 coupées -> état repos strictement déterminé par H_LACTIVE
         if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegInt2Ctrl, 0x00u)) return false;
         if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+        if (!write_reg(kRegMd2Cfg, 0x00u)) return false;
 
         // 1. H_LACTIVE=0 (repos LOW en push-pull) vs INPUT_PULLUP MCU -> doit lire LOW
         if (!write_reg(kRegCtrl3C, 0x44u)) return false;
@@ -359,12 +368,14 @@ private:
     }
 
     bool configure_lsm6ds3() {
-        // Nettoyage complet d'un éventuel état Wake-on-Motion précédent
+        // Nettoyage complet d'un éventuel état Wake-on-Motion précédent (INT1 et INT2)
         if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+        if (!write_reg(kRegMd2Cfg, 0x00u)) return false;
         if (!write_reg(kRegTapCfg, 0x00u)) return false;
         if (!write_reg(kRegWakeUpThs, 0x00u)) return false;
         if (!write_reg(kRegWakeUpDur, 0x00u)) return false;
         if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegInt2Ctrl, 0x00u)) return false;
         // XL_HM_MODE = 0 (High-Performance obligatoire à 416 Hz)
         if (!write_reg(kRegCtrl6C, 0x00u)) return false;
         uint8_t dummy_src = 0u;
@@ -404,8 +415,10 @@ private:
             // DEC_FIFO_GYRO = 001 (x1), DEC_FIFO_XL = 001 (x1) -> 0x09
             if (!write_reg(kRegFifoCtrl3, 0x09u)) return false;
             if (!write_reg(kRegFifoCtrl4, 0x00u)) return false;
-            // Route FIFO Threshold sur INT1 (bit 3 = INT1_FTH) si broche INT1 câblée
-            (void)write_reg(kRegInt1Ctrl, int1_wired_ ? 0x08u : 0x00u);
+            // Route FIFO Threshold sur INT1 & INT2 (bit 3 = 0x08) si broche IRQ câblée
+            const uint8_t fifo_int = int1_wired_ ? 0x08u : 0x00u;
+            (void)write_reg(kRegInt1Ctrl, fifo_int);
+            (void)write_reg(kRegInt2Ctrl, fifo_int);
             // ODR_FIFO = 0110b (416 Hz), FIFO_MODE = 110b (Continuous) -> 0x36
             if (!write_reg(kRegFifoCtrl5, 0x36u)) return false;
             fifo_enabled_ = true;
