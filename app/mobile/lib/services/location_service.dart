@@ -175,20 +175,25 @@ class GeolocatorLocationService implements SlopeLocationService {
 
   @override
   Future<GpsTrack?> stopRecording() async {
+    final wasRecording = _gpsSub != null;
     await _gpsSub?.cancel();
     _gpsSub = null;
     await _stopBarometer();
+    _altFuser.reset();
 
-    if (_fixes.length < 2) {
+    if (!wasRecording || _fixes.length < 2) {
+      _fixes.clear();
       return null;
     }
 
+    final snapshot = List<GpsFix>.from(_fixes);
+    _fixes.clear();
     return buildGpsTrackFromGeodetic(
-      tUnixS: [for (final f in _fixes) f.unixS],
-      latDeg: [for (final f in _fixes) f.latDeg],
-      lonDeg: [for (final f in _fixes) f.lonDeg],
-      altM: [for (final f in _fixes) f.altM],
-      speedMps: [for (final f in _fixes) f.speedMps],
+      tUnixS: [for (final f in snapshot) f.unixS],
+      latDeg: [for (final f in snapshot) f.latDeg],
+      lonDeg: [for (final f in snapshot) f.lonDeg],
+      altM: [for (final f in snapshot) f.altM],
+      speedMps: [for (final f in snapshot) f.speedMps],
     );
   }
 
@@ -197,5 +202,7 @@ class GeolocatorLocationService implements SlopeLocationService {
     await _gpsSub?.cancel();
     _gpsSub = null;
     await _stopBarometer();
+    _altFuser.reset();
+    _fixes.clear();
   }
 }

@@ -83,6 +83,35 @@ uint8_t                     g_dump_chunk       = 0u;
 uint32_t                    g_last_dump_ms     = 0u;
 slope::SlopeFlashBlock      g_dump_buf{};
 
+// File d'attente statique pour différer les commandes BLE Config / FlashDump hors de la
+// tâche NimBLE (pile 4 Ko : interdit tout accès LittleFS / NVS / Serial dans un callback BLE).
+constexpr uint8_t           kBleCmdQueueCap    = 8u;
+slope::ConfigOpcode         g_ble_cmd_queue[kBleCmdQueueCap]{};
+uint8_t                     g_ble_cmd_head     = 0u;
+uint8_t                     g_ble_cmd_tail     = 0u;
+bool                        g_ble_dump_pending = false;
+uint32_t                    g_ble_dump_start   = 0u;
+uint32_t                    g_ble_dump_count   = 0u;
+#if defined(SLOPE_TARGET_ESP32C3)
+portMUX_TYPE                g_ble_cmd_mux      = portMUX_INITIALIZER_UNLOCKED;
+#endif
+
+inline void ble_queue_lock() {
+#if defined(SLOPE_TARGET_ESP32C3)
+    portENTER_CRITICAL(&g_ble_cmd_mux);
+#else
+    noInterrupts();
+#endif
+}
+
+inline void ble_queue_unlock() {
+#if defined(SLOPE_TARGET_ESP32C3)
+    portEXIT_CRITICAL(&g_ble_cmd_mux);
+#else
+    interrupts();
+#endif
+}
+
 uint64_t monotonic_us() {
 #if defined(SLOPE_TARGET_ESP32C3)
     return static_cast<uint64_t>(esp_timer_get_time());
@@ -507,6 +536,20 @@ void process_imu_sample_416hz(float ax_g, float ay_g, float az_g,
     }
 }
 
+void publish_ble_status() {
+    slope::SlopeStatusPayload st{};
+    st.fw_major          = SLOPE_FW_VERSION_MAJOR;
+    st.fw_minor          = SLOPE_FW_VERSION_MINOR;
+    st.boot_side         = static_cast<uint8_t>(g_boot_side);
+    st.state_flags       = current_flags();
+    st.batt_mv           = g_last_batt_mv;
+    st.temp_c_x100       = g_last_temp_c;
+    st.flash_blocks_used = g_storage.blocks_used();
+    st.sample_counter    = g_samples_104;
+    st.pressure_dpa      = g_last_press_dpa;
+    g_ble.update_status(st);
+}
+
 void on_config_command(slope::ConfigOpcode opcode) {
     g_last_big_motion_ms = millis();
     if (g_ota.is_active() || g_ota.is_reboot_pending()) {
@@ -532,27 +575,36 @@ void on_config_command(slope::ConfigOpcode opcode) {
             Serial.println("[CMD] Flash ERASED");
             break;
         case slope::ConfigOpcode::SetBootLeft:
-            g_boot_side = slope::BootSide::Left;
-            save_persisted_config();
+            if (g_boot_side != slope::BootSide::Left) {
+                g_boot_side = slope::BootSide::Left;
+                save_persisted_config();
+            }
             Serial.println("[CMD] Boot side = LEFT (saved)");
             break;
         case slope::ConfigOpcode::SetBootRight:
-            g_boot_side = slope::BootSide::Right;
-            save_persisted_config();
+            if (g_boot_side != slope::BootSide::Right) {
+                g_boot_side = slope::BootSide::Right;
+                save_persisted_config();
+            }
             Serial.println("[CMD] Boot side = RIGHT (saved)");
             break;
         case slope::ConfigOpcode::SetAutoPauseOff:
-            g_auto_pause_en = false;
             reset_auto_pause_state();
-            save_persisted_config();
+            if (g_auto_pause_en) {
+                g_auto_pause_en = false;
+                save_persisted_config();
+            }
             Serial.println("[CMD] Auto-pause OFF — mode rando/fond (montees enregistrees, saved)");
             break;
         case slope::ConfigOpcode::SetAutoPauseOn:
-            g_auto_pause_en = true;
-            save_persisted_config();
+            if (!g_auto_pause_en) {
+                g_auto_pause_en = true;
+                save_persisted_config();
+            }
             Serial.println("[CMD] Auto-pause ON — mode piste (arret + telesiege, saved)");
             break;
     }
+    publish_ble_status();
 }
 
 void handle_serial_cli() {
@@ -707,6 +759,57 @@ void service_flash_dump(uint32_t now_ms) {
     }
 }
 
+void on_ble_config_write(slope::ConfigOpcode opcode) {
+    ble_queue_lock();
+    const uint8_t next_head = static_cast<uint8_t>((g_ble_cmd_head + 1u) % kBleCmdQueueCap);
+    if (next_head != g_ble_cmd_tail) {
+        g_ble_cmd_queue[g_ble_cmd_head] = opcode;
+        g_ble_cmd_head                  = next_head;
+    }
+    ble_queue_unlock();
+}
+
+void on_ble_dump_write(uint32_t start_block, uint32_t block_count) {
+    ble_queue_lock();
+    g_ble_dump_start   = start_block;
+    g_ble_dump_count   = block_count;
+    g_ble_dump_pending = true;
+    ble_queue_unlock();
+}
+
+void service_pending_ble_commands() {
+    while (true) {
+        bool                has_cmd = false;
+        slope::ConfigOpcode op      = slope::ConfigOpcode::StopRecording;
+        ble_queue_lock();
+        if (g_ble_cmd_tail != g_ble_cmd_head) {
+            op             = g_ble_cmd_queue[g_ble_cmd_tail];
+            g_ble_cmd_tail = static_cast<uint8_t>((g_ble_cmd_tail + 1u) % kBleCmdQueueCap);
+            has_cmd        = true;
+        }
+        ble_queue_unlock();
+        if (!has_cmd) {
+            break;
+        }
+        on_config_command(op);
+    }
+
+    bool     has_dump   = false;
+    uint32_t dump_start = 0u;
+    uint32_t dump_count = 0u;
+    ble_queue_lock();
+    if (g_ble_dump_pending) {
+        dump_start         = g_ble_dump_start;
+        dump_count         = g_ble_dump_count;
+        g_ble_dump_pending = false;
+        has_dump           = true;
+    }
+    ble_queue_unlock();
+    if (has_dump) {
+        on_dump_request(dump_start, dump_count);
+    }
+}
+
 void on_ota_ack(const slope::SlopeOtaAck& ack) {
     g_ble.notify_ota_ack(ack);
 }
@@ -752,8 +855,8 @@ void setup() {
     }
     g_ota.begin(on_ota_ack);
     const bool ble_ok = g_ble.begin(g_boot_side,
-                                    on_config_command,
-                                    on_dump_request,
+                                    on_ble_config_write,
+                                    on_ble_dump_write,
                                     on_ota_control,
                                     on_ota_data);
     g_ble_ready       = ble_ok;
@@ -816,6 +919,7 @@ void setup() {
 
 void loop() {
     handle_serial_cli();
+    service_pending_ble_commands();
     const uint32_t now_ms = millis();
 
     // 0. Validation anti-rollback matériel (après 3 s de boot sain) & service OTA BLE
@@ -895,18 +999,7 @@ void loop() {
             (void)g_imu.read_temperature(&g_last_temp_c);
         }
         g_last_batt_mv = read_battery_mv();
-
-        slope::SlopeStatusPayload st{};
-        st.fw_major          = SLOPE_FW_VERSION_MAJOR;
-        st.fw_minor          = SLOPE_FW_VERSION_MINOR;
-        st.boot_side         = static_cast<uint8_t>(g_boot_side);
-        st.state_flags       = current_flags();
-        st.batt_mv           = g_last_batt_mv;
-        st.temp_c_x100       = g_last_temp_c;
-        st.flash_blocks_used = g_storage.blocks_used();
-        st.sample_counter    = g_samples_104;
-        st.pressure_dpa      = g_last_press_dpa;
-        g_ble.update_status(st);
+        publish_ble_status();
     }
 
     // 6. Gestion d'énergie (deep sleep adaptatif + Wake-on-Motion)

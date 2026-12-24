@@ -18,19 +18,54 @@ class BootCalibration {
   final double pcaExplainedRatio;
 }
 
-/// Identifies quasi-static instants (skier stopped at top of run).
+/// Identifies quasi-static instants (skier stopped at top of run), robust to
+/// realistic MEMS zero-rate gyro offsets (e.g. LSM6DS3 ±5–10 °/s).
 List<bool> findStaticMask(
   List<Vec3> accelMps2,
   List<Vec3> gyroRads, {
   double maxGyroNormRads = 0.08,
   double maxAccelDevMps2 = 0.45,
+  double maxStaticBiasRads = 0.35,
 }) {
   final n = accelMps2.length;
-  return List<bool>.generate(
+  if (n == 0) {
+    return const [];
+  }
+  final accelOk = List<bool>.generate(
     n,
     (i) =>
-        gyroRads[i].norm < maxGyroNormRads &&
         (accelMps2[i].norm - SlopeProtocol.gravityMps2).abs() < maxAccelDevMps2,
+  );
+  if (n >= 10) {
+    final sx = <double>[];
+    final sy = <double>[];
+    final sz = <double>[];
+    for (var i = 0; i < n; i++) {
+      if (!accelOk[i] || gyroRads[i].norm >= maxStaticBiasRads) {
+        continue;
+      }
+      final prev = i > 0 ? gyroRads[i - 1] : gyroRads[0];
+      if ((gyroRads[i] - prev).norm < 0.05) {
+        sx.add(gyroRads[i].x);
+        sy.add(gyroRads[i].y);
+        sz.add(gyroRads[i].z);
+      }
+    }
+    if (sx.length >= 10) {
+      final biasEst = Vec3(
+        percentile(sx, 50.0),
+        percentile(sy, 50.0),
+        percentile(sz, 50.0),
+      );
+      return List<bool>.generate(
+        n,
+        (i) => accelOk[i] && (gyroRads[i] - biasEst).norm < maxGyroNormRads,
+      );
+    }
+  }
+  return List<bool>.generate(
+    n,
+    (i) => accelOk[i] && gyroRads[i].norm < maxGyroNormRads,
   );
 }
 

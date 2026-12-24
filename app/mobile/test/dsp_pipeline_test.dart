@@ -417,5 +417,21 @@ void main() {
       expect(snap.readMetric(LiveMetricId.lastJumpImpact).value, '≥ 16');
       expect(snap.readMetric(LiveMetricId.vam).value, '900');
     });
+
+    test('findStaticMask and calibration handle LSM6DS3 static gyro bias', () {
+      final sim = simulateSkiRun(durationSkiS: 12.0, staticStartS: 2.0);
+      final extraBias = Vec3(
+        degToRad(2.6),
+        degToRad(-5.9),
+        degToRad(-2.6),
+      );
+      final biasedGyro = [for (final g in sim.imu104.gyroRads) g + extraBias];
+      final mask = findStaticMask(sim.imu104.accelMps2, biasedGyro);
+      final staticCount = mask.where((m) => m).length;
+      expect(staticCount, greaterThanOrEqualTo(150));
+
+      final cal = calibrateSensorToBoot(sim.imu104.accelMps2, biasedGyro);
+      expect((cal.gyroBiasRads - extraBias).norm, lessThan(0.03));
+    });
   });
 }

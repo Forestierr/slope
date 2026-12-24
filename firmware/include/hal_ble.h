@@ -344,8 +344,8 @@ private:
     BLECharacteristic chr_status_;
     BLECharacteristic chr_ota_ctrl_;
     BLECharacteristic chr_ota_data_;
-    bool              connected_ = false;
-    bool              stopping_  = false;
+    volatile bool     connected_ = false;
+    volatile bool     stopping_  = false;
 
 #elif defined(SLOPE_TARGET_NRF52840)
     static inline HalBle* s_instance_ = nullptr;

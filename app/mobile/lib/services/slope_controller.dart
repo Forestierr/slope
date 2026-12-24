@@ -1272,7 +1272,9 @@ class SlopeController extends ChangeNotifier {
     }
 
     String? savedFitName;
-    final gpsTrack = await _locationService.stopRecording();
+    final gpsTrack = _locationService.isRecording
+        ? await _locationService.stopRecording()
+        : null;
     if (gpsTrack != null && gpsTrack.length >= 2) {
       final fitBytes = exportFitBytes(gpsTrack);
       savedFitName = _storage.formatTrackFilename('.fit', stamp);

@@ -169,8 +169,12 @@ public:
             // Paquet perdu au milieu de la fenêtre : attend la fin de la rafale (30 ms)
             // puis flushe le préfixe contigu déjà reçu et demande la reprise à expected_offset_.
             resync_pending_ = true;
+        } else if (buf_len_ == 0u) {
+            // Fenêtre déjà flashée réémise suite à une perte d'ACK_WINDOW :
+            // ré-émettra ACK_WINDOW(flashed_offset_) après 30 ms de silence.
+            resync_pending_ = true;
         }
-        // offset < expected_offset_ : doublon retardé, ignoré silencieusement.
+        // offset < expected_offset_ avec buf_len_ > 0 : doublon tardif, ignoré.
         unlock();
     }
 
@@ -272,37 +276,49 @@ public:
         // 4. Vérification si une fenêtre doit être écrite en Flash (complète, resync ou timeout partiel)
         bool should_flush = false;
         lock();
+        const uint32_t check_ms   = millis();
+        const uint32_t quiet_ms   = elapsed_ms(check_ms, last_rx_ms_);
         if (flush_requested_) {
             should_flush = true;
-        } else if (resync_pending_ && (now_ms - last_rx_ms_ >= kOtaResyncQuietMs)) {
+        } else if (resync_pending_ && (quiet_ms >= kOtaResyncQuietMs)) {
             flush_requested_ = true;
             should_flush     = true;
-        } else if (buf_len_ > 0u && (now_ms - last_rx_ms_ >= kOtaPartialFlushMs)) {
+        } else if (buf_len_ > 0u && (quiet_ms >= kOtaPartialFlushMs)) {
             flush_requested_ = true;
             should_flush     = true;
         }
         unlock();
 
         if (should_flush) {
-            if (!flush_window_to_flash(now_ms)) {
+            if (!flush_window_to_flash(millis())) {
                 return;
             }
         }
 
         // 5. Validation finale + bascule partition sur COMMIT
         if (do_commit) {
-            handle_commit(now_ms);
+            handle_commit(millis());
             return;
         }
 
-        // 6. Timeout d'inactivité (20 s sans paquet) -> libère le capteur proprement
-        if (now_ms - last_rx_ms_ >= kOtaIdleTimeoutMs) {
+        // 6. Timeout d'inactivité (20 s sans paquet) -> libère le capteur proprement.
+        //    Lecture fraîche de millis() + last_rx_ms_ sous verrou pour éviter tout
+        //    underflow uint32_t quand on_data_write() (tâche NimBLE) met à jour last_rx_ms_
+        //    après l'entrée dans poll() ou pendant flush_window_to_flash().
+        lock();
+        const uint32_t idle_ms = elapsed_ms(millis(), last_rx_ms_);
+        unlock();
+        if (idle_ms >= kOtaIdleTimeoutMs) {
             Serial.println("[OTA] Timeout inactivite 20 s -> abandon propre");
             abort(true);
         }
     }
 
 private:
+    static inline uint32_t elapsed_ms(uint32_t now_ms, uint32_t since_ms) {
+        const int32_t diff = static_cast<int32_t>(now_ms - since_ms);
+        return (diff > 0) ? static_cast<uint32_t>(diff) : 0u;
+    }
     void lock() {
 #if defined(SLOPE_TARGET_ESP32C3)
         portENTER_CRITICAL(&mux_);
@@ -455,7 +471,7 @@ private:
         flush_requested_ = false;
         resync_pending_  = false;
         expected_offset_ = flashed_offset_;
-        last_rx_ms_      = now_ms;
+        last_rx_ms_      = millis();
         unlock();
 
         emit_ack(OtaStatus::AckWindow, flashed_offset_);

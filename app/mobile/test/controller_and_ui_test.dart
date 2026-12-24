@@ -1560,6 +1560,48 @@ void main() {
       expect(pres.heroLabel, 'D+ barométrique · Ski de rando');
     },
   );
+
+  test(
+    'disabling phone GPS after a GPS session does not attach stale .fit track',
+    () async {
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:99', name: 'SLOPE-R');
+      final loc = _FakeLocationService();
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: loc,
+        fileShareService: FileShareService(),
+      );
+      await controller.initialize();
+      await controller.toggleSensorConnection(BootSide.right);
+
+      // Session 1 with phone GPS ON -> populates location service fixes.
+      await controller.setRecordPhoneGps(true);
+      await controller.startRecordingSession();
+      fakeDev.liveCtrl.add(_encodeTestLivePacket(seq: 1, t0Us: 100000));
+      fakeDev.liveCtrl.add(_encodeTestLivePacket(seq: 2, t0Us: 200000));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await controller.stopRecordingSession();
+      expect(controller.sessions.first.sources.hasGps, isTrue);
+
+      // Session 2 with phone GPS OFF -> must NOT export stale GPS fixes.
+      await controller.setRecordPhoneGps(false);
+      await controller.updateSettings(
+        controller.settings.copyWith(useIphoneBarometer: false),
+      );
+      await controller.startRecordingSession();
+      expect(loc.isRecording, isFalse);
+      fakeDev.liveCtrl.add(_encodeTestLivePacket(seq: 3, t0Us: 300000));
+      fakeDev.liveCtrl.add(_encodeTestLivePacket(seq: 4, t0Us: 400000));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await controller.stopRecordingSession();
+
+      expect(controller.sessions.first.sources.hasGps, isFalse);
+      expect(controller.sessions.first.sources.hasAnySlp, isTrue);
+      expect(controller.currentReport?.kind, AnalysisKind.slp);
+      controller.dispose();
+    },
+  );
 }
 
 Uint8List _encodeTestLivePacket({
