@@ -1558,6 +1558,16 @@ void main() {
 
       final pres = resolveDisciplinePresentation(SkiDiscipline.touring, report);
       expect(pres.heroLabel, 'D+ barométrique · Ski de rando');
+      expect(
+        report.gridItems.any((k) => k.label == 'Pression baro'),
+        isTrue,
+      );
+      expect(
+        report.extraSeries.any(
+          (s) => s.title.contains('Altitude barométrique capteur'),
+        ),
+        isTrue,
+      );
     },
   );
 

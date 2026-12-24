@@ -301,6 +301,71 @@ abstract final class AnalysisEngine {
     return out;
   }
 
+  static ({
+    List<double> altM,
+    double meanHpa,
+    double minAltM,
+    double maxAltM,
+    double gainM,
+    double dropM,
+  })? _extractBaroSeries(List<double>? pressurePa) {
+    if (pressurePa == null || pressurePa.isEmpty) {
+      return null;
+    }
+    var sumPa = 0.0;
+    var validCount = 0;
+    double? lastValidAlt;
+    for (final p in pressurePa) {
+      if (p.isFinite && p > 30000.0 && p < 120000.0) {
+        lastValidAlt ??= 44330.0 * (1.0 - math.pow(p / 101325.0, 0.19029495));
+        sumPa += p;
+        validCount++;
+      }
+    }
+    if (validCount == 0 || lastValidAlt == null) {
+      return null;
+    }
+    final altM = List<double>.filled(pressurePa.length, lastValidAlt);
+    var curAlt = lastValidAlt;
+    for (var i = 0; i < pressurePa.length; i++) {
+      final p = pressurePa[i];
+      if (p.isFinite && p > 30000.0 && p < 120000.0) {
+        curAlt = 44330.0 * (1.0 - math.pow(p / 101325.0, 0.19029495));
+      }
+      altM[i] = curAlt;
+    }
+    var minAlt = altM.first;
+    var maxAlt = altM.first;
+    var gain = 0.0;
+    var drop = 0.0;
+    var anchor = altM.first;
+    for (final a in altM) {
+      if (a < minAlt) {
+        minAlt = a;
+      }
+      if (a > maxAlt) {
+        maxAlt = a;
+      }
+      final delta = a - anchor;
+      if (delta.abs() >= 0.4) {
+        if (delta > 0) {
+          gain += delta;
+        } else {
+          drop += -delta;
+        }
+        anchor = a;
+      }
+    }
+    return (
+      altM: altM,
+      meanHpa: (sumPa / validCount) / 100.0,
+      minAltM: minAlt,
+      maxAltM: maxAlt,
+      gainM: gain,
+      dropM: drop,
+    );
+  }
+
   static AnalysisReport buildSlpReport(
     Uint8List rawBytes,
     String title, {
@@ -377,6 +442,8 @@ abstract final class AnalysisEngine {
           )
         : null;
 
+    final baro = _extractBaroSeries(stream.pressurePa);
+
     final grid = <KpiGridItem>[
       KpiGridItem(value: '${rawBytes.length ~/ 256}', label: 'Blocs Flash'),
       KpiGridItem(value: '${stream.length}', label: 'Échantillons'),
@@ -388,6 +455,25 @@ abstract final class AnalysisEngine {
         unit: 'g',
         label: 'Charge max',
       ),
+      if (baro != null) ...[
+        KpiGridItem(
+          value: baro.meanHpa.toStringAsFixed(1),
+          unit: 'hPa',
+          label: 'Pression baro',
+        ),
+        KpiGridItem(
+          value: '${baro.altM.last.round()}',
+          unit: 'm',
+          label: 'Alt. baro ISA',
+        ),
+        KpiGridItem(
+          value: baro.dropM >= baro.gainM
+              ? '-${baro.dropM.round()}'
+              : '+${baro.gainM.round()}',
+          unit: 'm',
+          label: baro.dropM >= baro.gainM ? 'D− baro' : 'D+ baro',
+        ),
+      ],
     ];
 
     if (dual != null) {
@@ -453,6 +539,17 @@ abstract final class AnalysisEngine {
           colorHex: 0xFFE93B77,
           yMin: 0,
         ),
+        if (baro != null)
+          ChartSeriesData(
+            title: 'Altitude barométrique capteur (m)',
+            statsLabel: '${baro.minAltM.round()} m → ${baro.maxAltM.round()} m '
+                '· ${baro.meanHpa.toStringAsFixed(1)} hPa',
+            xs: _downsample(tRel),
+            ys: _downsample(baro.altM),
+            xUnit: 's',
+            yUnit: 'm',
+            colorHex: 0xFFD4FF00,
+          ),
       ],
       sourceSlpBytes: rawBytes,
       summaryCache: SessionSummaryCache(
@@ -750,6 +847,7 @@ abstract final class AnalysisEngine {
             ? ('Dérapé', 'red')
             : ('Mixte', 'amber');
 
+    final baro = _extractBaroSeries(imu.pressurePa);
     final loadG = [
       for (final a in accelB) a.norm / SlopeProtocol.gravityMps2,
     ];
@@ -859,6 +957,17 @@ abstract final class AnalysisEngine {
             yUnit: 'km/h',
             colorHex: 0xFF4CE14C,
             yMin: 0,
+          ),
+        if (baro != null)
+          ChartSeriesData(
+            title: 'Altitude barométrique capteur (m)',
+            statsLabel: '${baro.minAltM.round()} m → ${baro.maxAltM.round()} m '
+                '· ${baro.meanHpa.toStringAsFixed(1)} hPa',
+            xs: _downsample(tRel),
+            ys: _downsample(baro.altM),
+            xUnit: 's',
+            yUnit: 'm',
+            colorHex: 0xFFD4FF00,
           ),
       ],
       coachTips: tips,

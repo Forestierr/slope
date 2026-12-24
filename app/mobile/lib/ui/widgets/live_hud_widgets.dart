@@ -248,6 +248,8 @@ class _LiveRecordingCockpitState extends State<LiveRecordingCockpit> {
               singleRttMs: c.lastSyncRttMs,
               gpsEnabled: c.recordPhoneGps,
               gpsFixCount: c.liveGpsFixes.length,
+              sensorPressureHpa: c.liveSensorPressureHpa,
+              sensorBaroAltM: c.liveSensorBaroAltM,
               onTapSensors: () => showActiveSensorsSheet(context, c),
               onTapCustomize: () => showHudCustomizerSheet(context, c),
             ),
@@ -557,6 +559,8 @@ class _CockpitHeaderCard extends StatelessWidget {
     required this.gpsFixCount,
     required this.onTapSensors,
     required this.onTapCustomize,
+    this.sensorPressureHpa,
+    this.sensorBaroAltM,
   });
 
   final SkiDiscipline discipline;
@@ -569,6 +573,8 @@ class _CockpitHeaderCard extends StatelessWidget {
   final double? singleRttMs;
   final bool gpsEnabled;
   final int gpsFixCount;
+  final double? sensorPressureHpa;
+  final double? sensorBaroAltM;
   final VoidCallback onTapSensors;
   final VoidCallback onTapCustomize;
 
@@ -665,6 +671,13 @@ class _CockpitHeaderCard extends StatelessWidget {
                       CorosPill(
                         label: gpsFixCount > 0 ? 'GPS OK' : 'GPS...',
                         tone: gpsFixCount > 0 ? PillTone.green : PillTone.muted,
+                      ),
+                    if (sensorPressureHpa != null)
+                      CorosPill(
+                        label: sensorBaroAltM != null
+                            ? 'Baro ${sensorPressureHpa!.toStringAsFixed(1)} hPa · ${sensorBaroAltM!.round()} m'
+                            : 'Baro ${sensorPressureHpa!.toStringAsFixed(1)} hPa',
+                        tone: PillTone.green,
                       ),
                   ],
                 ),

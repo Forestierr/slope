@@ -523,6 +523,79 @@ class SensorsTab extends StatelessWidget {
                     ],
                   ),
                   const Divider(height: 20, color: CorosColors.grid),
+                  Builder(
+                    builder: (_) {
+                      final baroHist = controller.baroAltHistory;
+                      final pHpa = controller.liveSensorPressureHpa;
+                      final altM = controller.liveSensorBaroAltM;
+                      final tempC = controller.liveSensorTempC;
+                      var minAlt = 0.0;
+                      var maxAlt = 10.0;
+                      if (baroHist.isNotEmpty) {
+                        minAlt = baroHist.first;
+                        maxAlt = baroHist.first;
+                        for (final a in baroHist) {
+                          if (a < minAlt) {
+                            minAlt = a;
+                          }
+                          if (a > maxAlt) {
+                            maxAlt = a;
+                          }
+                        }
+                        if ((maxAlt - minAlt) < 2.0) {
+                          final mid = 0.5 * (minAlt + maxAlt);
+                          minAlt = mid - 1.0;
+                          maxAlt = mid + 1.0;
+                        } else {
+                          minAlt -= 0.5;
+                          maxAlt += 0.5;
+                        }
+                      }
+                      final subLine = altM != null
+                          ? 'Alt. ${altM.round()} m'
+                              '${tempC != null ? ' · ${tempC.toStringAsFixed(1)}°C' : ''}'
+                          : 'Baro BMP390/388';
+                      return Row(
+                        children: [
+                          SizedBox(
+                            width: 110,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.baseline,
+                                  textBaseline: TextBaseline.alphabetic,
+                                  children: [
+                                    Text(
+                                      pHpa != null
+                                          ? pHpa.toStringAsFixed(1)
+                                          : '--',
+                                      style: CorosText.smNum,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    const Text('hPa', style: CorosText.unit),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(subLine, style: CorosText.subLabel),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: LoadSparkline(
+                              values: baroHist,
+                              color: CorosColors.gpsFluo,
+                              minV: minAlt,
+                              maxV: maxAlt,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                  const Divider(height: 20, color: CorosColors.grid),
                   Container(
                     constraints: const BoxConstraints(maxHeight: 120),
                     width: double.infinity,

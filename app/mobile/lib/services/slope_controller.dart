@@ -92,6 +92,8 @@ class _RecordedImuBuffer {
   final List<Vec3> acc = [];
   final List<Vec3> gyr = [];
   final List<double> vib = [];
+  final List<double> pressurePa = [];
+  bool hasBaro = false;
   bool isSimulated = false;
 
   void clear() {
@@ -99,6 +101,8 @@ class _RecordedImuBuffer {
     acc.clear();
     gyr.clear();
     vib.clear();
+    pressurePa.clear();
+    hasBaro = false;
     isSimulated = false;
   }
 }
@@ -180,6 +184,7 @@ class SlopeController extends ChangeNotifier {
   // Live telemetry state (Skier tab)
   final List<double> _vibHistory = [];
   final List<double> _loadHistory = [];
+  final List<double> _baroAltHistory = [];
   final List<String> _bleLogs = [];
   final List<GpsFix> _liveGpsFixes = [];
   DateTime? _sessionStartedAt;
@@ -190,6 +195,10 @@ class SlopeController extends ChangeNotifier {
   int? _liveVibMg;
   double? _liveLoadG;
   double? _liveRollDps;
+  double? _liveSensorPressureHpa;
+  double? _liveSensorBaroAltM;
+  double? _liveSensorTempC;
+  double? _prevSensorBaroAltM;
   double? _lastSyncRttMs;
   String? _lastAudioCue;
   bool _hadDisconnectDuringRecording = false;
@@ -254,11 +263,18 @@ class SlopeController extends ChangeNotifier {
   List<GpsFix> get liveGpsFixes => List.unmodifiable(_liveGpsFixes);
   LiveSessionMetrics get liveMetrics => _liveTelemetry.snapshot();
   double? get liveSpeedKmh => _liveSpeedKmh;
-  double? get liveAltitudeM => _liveAltitudeM;
+  double? get liveAltitudeM => _liveAltitudeM ?? _liveSensorBaroAltM;
   double get liveVerticalDropM => _liveVerticalDropM;
   double get liveDistanceKm => _liveDistanceKm;
-  bool get isBarometerActive => _locationService.isBarometerActive;
-  double? get liveBaroPressureHpa => _locationService.liveBaroPressureHpa;
+  bool get hasSensorBaro => _liveSensorPressureHpa != null;
+  double? get liveSensorPressureHpa => _liveSensorPressureHpa;
+  double? get liveSensorBaroAltM => _liveSensorBaroAltM;
+  double? get liveSensorTempC => _liveSensorTempC;
+  List<double> get baroAltHistory => List.unmodifiable(_baroAltHistory);
+  bool get isBarometerActive =>
+      _locationService.isBarometerActive || hasSensorBaro;
+  double? get liveBaroPressureHpa =>
+      _locationService.liveBaroPressureHpa ?? _liveSensorPressureHpa;
   double? get liveBaroAltDeltaM => _locationService.liveBaroAltDeltaM;
   String? get lastAudioCue => _lastAudioCue;
   String? get errorBanner => _errorBanner;
@@ -882,6 +898,11 @@ class SlopeController extends ChangeNotifier {
     if (_sensors.isEmpty) {
       _syncTimer?.cancel();
       _syncTimer = null;
+      _liveSensorPressureHpa = null;
+      _liveSensorBaroAltM = null;
+      _liveSensorTempC = null;
+      _prevSensorBaroAltM = null;
+      _baroAltHistory.clear();
     }
   }
 
@@ -892,10 +913,61 @@ class SlopeController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Standard ISA hypsometric altitude (m) from pressure in Pa (QNH 1013.25 hPa).
+  static double pressurePaToAltitudeM(double pressurePa) {
+    if (!pressurePa.isFinite || pressurePa <= 0.0) {
+      return 0.0;
+    }
+    return 44330.0 * (1.0 - math.pow(pressurePa / 101325.0, 0.19029495));
+  }
+
   void _handleStatusBytes(_ActiveSensor active, Uint8List bytes) {
     try {
       final status = parseStatusPayload(bytes);
       active.snapshot = active.snapshot.copyWith(status: status);
+
+      final isPrimarySide = active.side == BootSide.right ||
+          !_sensors.containsKey(BootSide.right);
+      if (isPrimarySide) {
+        _liveSensorTempC = status.tempC;
+        final pPa = status.pressurePa;
+        if (status.hasBaro && pPa != null && pPa.isFinite && pPa > 0.0) {
+          final altM = pressurePaToAltitudeM(pPa);
+          _liveSensorPressureHpa = pPa / 100.0;
+          _liveSensorBaroAltM = altM;
+          _baroAltHistory.add(altM);
+          if (_baroAltHistory.length > _maxHistorySamples) {
+            _baroAltHistory.removeAt(0);
+          }
+
+          // When recording without phone GPS, feed the sensor BMP390/BMP388
+          // altitude directly into the live Skier HUD (Altitude, D+, D-, VAM).
+          if (anyRecording && !_locationService.isRecording) {
+            double? deltaAlt;
+            if (_prevSensorBaroAltM != null) {
+              final rawDelta = altM - _prevSensorBaroAltM!;
+              if (rawDelta.isFinite &&
+                  rawDelta.abs() >= 0.25 &&
+                  rawDelta.abs() < 40.0) {
+                deltaAlt = rawDelta;
+                _prevSensorBaroAltM = altM;
+                if (rawDelta < -0.3) {
+                  _liveVerticalDropM += -rawDelta;
+                }
+              }
+            } else {
+              _prevSensorBaroAltM = altM;
+            }
+            final nowS = _monotonicClock.elapsedMicroseconds * 1e-6;
+            _liveTelemetry.updateKinematics(
+              timeS: nowS,
+              altitudeM: altM,
+              deltaAltM: deltaAlt,
+            );
+            _liveCoachTracker.updateKinematics(altM: altM);
+          }
+        }
+      }
       notifyListeners();
     } catch (_) {}
   }
@@ -937,6 +1009,12 @@ class SlopeController extends ChangeNotifier {
         final shockBuf =
             _isShockSyncCapturing ? _shockSyncBuffers[active.side] : null;
 
+        final statusPressPa = active.snapshot.status?.pressurePa;
+        final hasValidBaro = (active.snapshot.status?.hasBaro ?? false) &&
+            statusPressPa != null &&
+            statusPressPa.isFinite &&
+            statusPressPa > 0.0;
+
         for (var k = 0; k < packet.samples.length; k++) {
           final s = packet.samples[k];
           final tSensS = (packet.t0Us + k * packet.dtUs) * 1e-6;
@@ -947,6 +1025,12 @@ class SlopeController extends ChangeNotifier {
             recBuf.acc.add(s.accelMps2);
             recBuf.gyr.add(s.gyroRads);
             recBuf.vib.add(s.vibRmsMps2);
+            if (hasValidBaro) {
+              recBuf.hasBaro = true;
+              recBuf.pressurePa.add(statusPressPa);
+            } else {
+              recBuf.pressurePa.add(double.nan);
+            }
           }
           if (shockBuf != null) {
             shockBuf.t.add(tPhoneS);
@@ -1098,6 +1182,7 @@ class SlopeController extends ChangeNotifier {
     _liveGpsFixes.clear();
     _liveSpeedKmh = null;
     _liveAltitudeM = null;
+    _prevSensorBaroAltM = _liveSensorBaroAltM;
     _liveVerticalDropM = 0.0;
     _liveDistanceKm = 0.0;
     _sessionStartedAt = DateTime.now();
@@ -1159,6 +1244,14 @@ class SlopeController extends ChangeNotifier {
         },
         onFix: _handleLiveGpsFix,
       );
+    }
+    if (!gpsStarted && _liveSensorBaroAltM != null) {
+      final nowS = _monotonicClock.elapsedMicroseconds * 1e-6;
+      _liveTelemetry.updateKinematics(
+        timeS: nowS,
+        altitudeM: _liveSensorBaroAltM,
+      );
+      _liveCoachTracker.updateKinematics(altM: _liveSensorBaroAltM);
     }
     _isPhoneRecording = true;
 
@@ -1296,6 +1389,7 @@ class SlopeController extends ChangeNotifier {
           accelMps2: List<Vec3>.from(buf.acc),
           gyroRads: List<Vec3>.from(buf.gyr),
           vibRmsMps2: List<double>.from(buf.vib),
+          pressurePa: buf.hasBaro ? List<double>.from(buf.pressurePa) : null,
           bootSide: side,
           isSimulated: buf.isSimulated,
         );
