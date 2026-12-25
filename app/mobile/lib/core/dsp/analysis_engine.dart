@@ -44,6 +44,7 @@ class ChartSeriesData {
     this.yUnit = '',
     this.yMin,
     this.yMax,
+    this.xOriginLocal,
   });
 
   final String title;
@@ -55,6 +56,7 @@ class ChartSeriesData {
   final int colorHex;
   final double? yMin;
   final double? yMax;
+  final DateTime? xOriginLocal;
 }
 
 /// ENU map run polyline.
@@ -646,6 +648,7 @@ abstract final class AnalysisEngine {
       (trk.startUnixS * 1000).round(),
       isUtc: true,
     );
+    final startLocal = trk.startUnixS > 1000000000.0 ? startDt.toLocal() : null;
     final dateStr = DateFormat('dd MMM yyyy · HH:mm').format(startDt);
 
     return AnalysisReport(
@@ -657,8 +660,12 @@ abstract final class AnalysisEngine {
       heroLabel: 'Distance de descente',
       mapData: enuMap,
       geoMapData: geoMap,
+      recordingStartLocal: startLocal,
       gridItems: [
-        KpiGridItem(value: '${runs.length}', label: 'Descentes'),
+        KpiGridItem(
+          value: '${runs.length}',
+          label: runs.length <= 1 ? 'Descente' : 'Descentes',
+        ),
         KpiGridItem(
           value: formatDurationCompact(stats.skiTimeS),
           label: 'Temps descente',
@@ -700,6 +707,7 @@ abstract final class AnalysisEngine {
         yUnit: 'km/h',
         colorHex: 0xFF4CE14C,
         yMin: 0,
+        xOriginLocal: startLocal,
       ),
       chart2: ChartSeriesData(
         title: 'Fréquence cardiaque (bpm)',
@@ -711,6 +719,7 @@ abstract final class AnalysisEngine {
         colorHex: 0xFF38BDF8,
         yMin: 60,
         yMax: math.max(185, maxHr + 10).toDouble(),
+        xOriginLocal: startLocal,
       ),
       extraSeries: [
         ChartSeriesData(
@@ -721,6 +730,7 @@ abstract final class AnalysisEngine {
           xUnit: 'm',
           yUnit: 'm',
           colorHex: 0xFFD4FF00,
+          xOriginLocal: startLocal,
         ),
       ],
       runs: runs,
@@ -994,7 +1004,10 @@ abstract final class AnalysisEngine {
       mapData: enuMap,
       geoMapData: geoMap,
       gridItems: [
-        KpiGridItem(value: '${s.turns.length}', label: 'Virages'),
+        KpiGridItem(
+          value: '${s.turns.length}',
+          label: s.turns.length <= 1 ? 'Virage' : 'Virages',
+        ),
         KpiGridItem(
           value: s.meanMaxEdgeDeg.toStringAsFixed(1),
           unit: '°',
@@ -1012,14 +1025,14 @@ abstract final class AnalysisEngine {
           unit: '%',
           label: 'Symétrie G/D',
         ),
-        KpiGridItem(value: '${jumps.length}', label: 'Sauts'),
-        KpiGridItem(value: '${falls.length}', label: 'Chutes'),
-        if (walkSteps.estimatedStepsCount > 0)
-          KpiGridItem(
-            value: '${walkSteps.estimatedStepsCount}',
-            label: 'Pas (marche)',
-            badgeText: '${walkSteps.meanCadenceSpm.round()} ppm',
-          ),
+        KpiGridItem(
+          value: '${jumps.length}',
+          label: jumps.length <= 1 ? 'Saut' : 'Sauts',
+        ),
+        KpiGridItem(
+          value: '${falls.length}',
+          label: falls.length <= 1 ? 'Chute' : 'Chutes',
+        ),
       ],
       chart1: ChartSeriesData(
         title: 'Angle de Carre 3D (°)',
@@ -1031,6 +1044,7 @@ abstract final class AnalysisEngine {
         colorHex: 0xFF38BDF8,
         yMin: -80,
         yMax: 80,
+        xOriginLocal: recordingStartLocal,
       ),
       chart2: ChartSeriesData(
         title: 'Vibration Neige 50–190 Hz (mg)',
@@ -1041,6 +1055,7 @@ abstract final class AnalysisEngine {
         yUnit: 'mg',
         colorHex: 0xFFFF9500,
         yMin: 0,
+        xOriginLocal: recordingStartLocal,
       ),
       extraSeries: [
         ChartSeriesData(
@@ -1052,6 +1067,7 @@ abstract final class AnalysisEngine {
           yUnit: 'g',
           colorHex: 0xFFE93B77,
           yMin: 0,
+          xOriginLocal: recordingStartLocal,
         ),
         if (speedKmhDs != null)
           ChartSeriesData(
@@ -1063,6 +1079,7 @@ abstract final class AnalysisEngine {
             yUnit: 'km/h',
             colorHex: 0xFF4CE14C,
             yMin: 0,
+            xOriginLocal: recordingStartLocal,
           ),
         if (baro != null)
           ChartSeriesData(
@@ -1074,6 +1091,7 @@ abstract final class AnalysisEngine {
             xUnit: 's',
             yUnit: 'm',
             colorHex: 0xFFD4FF00,
+            xOriginLocal: recordingStartLocal,
           ),
       ],
       coachTips: tips,

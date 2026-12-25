@@ -204,7 +204,12 @@ class _FullscreenChartScreenState extends State<FullscreenChartScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            't = ${xSample.toStringAsFixed(1)} ${_primary.xUnit}',
+                            formatChartXLabel(
+                              xSample,
+                              xUnit: _primary.xUnit,
+                              visibleSpan: math.max(xMax - xMin, 1e-3),
+                              xOriginLocal: _primary.xOriginLocal,
+                            ),
                             style: const TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,

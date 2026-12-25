@@ -187,6 +187,7 @@ class SessionDetailScreen extends StatelessWidget {
             if (session != null) ...[
               _SourcesFusionBar(
                 session: session,
+                report: report,
                 onTapSlot: (slot) =>
                     _showAttachSourceSheet(context, session, slot),
               ),
@@ -266,112 +267,82 @@ class SessionDetailScreen extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      Flexible(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              report.title,
-                              textAlign: TextAlign.right,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              report.subtitle,
-                              textAlign: TextAlign.right,
-                              style: CorosText.subLabel,
-                            ),
-                          ],
-                        ),
-                      ),
+                      _HeroContextSummary(report: report),
                     ],
                   ),
                   const SizedBox(height: 14),
                   const Divider(height: 1, color: CorosColors.grid),
                   const SizedBox(height: 14),
                   _KpiGrid3(items: hero.gridItems),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if (report.stravaSummary != null)
-                        ElevatedButton.icon(
-                          onPressed: () =>
-                              _copyStrava(context, report.stravaSummary!),
-                          icon: const Icon(Icons.copy, size: 15),
-                          label: const Text('Copier Strava'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: CorosColors.corosRed,
-                            foregroundColor: CorosColors.text,
-                            elevation: 0,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                        ),
-                      if (report.sourceTrack != null)
-                        Builder(
-                          builder: (btnCtx) => ElevatedButton.icon(
-                            onPressed: () =>
-                                controller.exportAndShareCurrentReportFit(
-                              sharePositionOrigin: _rectFromContext(btnCtx),
-                            ),
-                            icon: const Icon(Icons.ios_share, size: 15),
-                            label: const Text('Partager .fit'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF143044),
-                              foregroundColor: CorosColors.sky,
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                  if (report.stravaSummary != null ||
+                      report.sourceTrack != null ||
+                      report.sourceSlpBytes != null) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        if (report.stravaSummary != null)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () =>
+                                  _copyStrava(context, report.stravaSummary!),
+                              icon: const Icon(Icons.copy_rounded, size: 15),
+                              label: const Text(
+                                'Copier Strava',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: const Color(0xFF143044),
+                                foregroundColor: CorosColors.sky,
+                                side: BorderSide(
+                                  color: CorosColors.sky.withValues(alpha: 0.4),
+                                ),
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 11),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      if (report.sourceTrack != null)
-                        Builder(
-                          builder: (btnCtx) => ElevatedButton.icon(
-                            onPressed: () =>
-                                controller.exportAndShareCurrentReportGpx(
-                              sharePositionOrigin: _rectFromContext(btnCtx),
-                            ),
-                            icon: const Icon(Icons.route, size: 15),
-                            label: const Text('.gpx'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: CorosColors.buttonBg,
-                              foregroundColor: CorosColors.text,
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                        if (report.stravaSummary != null &&
+                            (report.sourceTrack != null ||
+                                report.sourceSlpBytes != null))
+                          const SizedBox(width: 10),
+                        if (report.sourceTrack != null ||
+                            report.sourceSlpBytes != null)
+                          Expanded(
+                            child: Builder(
+                              builder: (btnCtx) => OutlinedButton.icon(
+                                onPressed: () => _showExportSheet(
+                                  context,
+                                  report,
+                                  sharePositionOrigin: _rectFromContext(btnCtx),
+                                ),
+                                icon: const Icon(
+                                  Icons.ios_share_rounded,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Exporter',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: CorosColors.buttonBg,
+                                  foregroundColor: CorosColors.text,
+                                  side:
+                                      const BorderSide(color: CorosColors.grid),
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 11),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      if (report.sourceSlpBytes != null)
-                        Builder(
-                          builder: (btnCtx) => ElevatedButton.icon(
-                            onPressed: () =>
-                                controller.exportAndShareCurrentReportSlp(
-                              sharePositionOrigin: _rectFromContext(btnCtx),
-                            ),
-                            icon: const Icon(Icons.memory, size: 15),
-                            label: const Text('.slp'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: CorosColors.buttonBg,
-                              foregroundColor: CorosColors.text,
-                              elevation: 0,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -419,65 +390,76 @@ class SessionDetailScreen extends StatelessWidget {
               const SizedBox(height: 12),
             ],
 
-            // 3. Coach Slope Tips (Alpine Piste only — avoids carving penalties in Freeride/Nordic)
-            if (isAlpine && report.coachTips.isNotEmpty) ...[
-              CorosCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const _CardHeader(
-                      icon: Icons.track_changes,
-                      iconColor: CorosColors.pillGreenText,
-                      title: 'Coach Slope · Conseils Techniques',
-                    ),
-                    const SizedBox(height: 12),
-                    for (var i = 0; i < report.coachTips.length; i++) ...[
-                      if (i > 0)
-                        const Divider(height: 20, color: CorosColors.grid),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+            // 3. Coach Slope Tips (complementary punctual alerts not already covered by Diagnostic Piste)
+            if (isAlpine) ...[
+              () {
+                final tips = _filterComplementaryCoachTips(
+                  report.coachTips,
+                  report.pisteDiagnostic,
+                );
+                if (tips.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: CorosCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const _CardHeader(
+                          icon: Icons.track_changes,
+                          iconColor: CorosColors.pillGreenText,
+                          title: 'Coach Slope · Alertes & Conseils',
+                        ),
+                        const SizedBox(height: 12),
+                        for (var i = 0; i < tips.length; i++) ...[
+                          if (i > 0)
+                            const Divider(height: 20, color: CorosColors.grid),
+                          Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Expanded(
-                                child: Text(
-                                  report.coachTips[i].title,
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: CorosColors.text,
-                                    height: 1.3,
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      tips[i].title,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: CorosColors.text,
+                                        height: 1.3,
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                  const SizedBox(width: 10),
+                                  CorosPill(
+                                    label: tips[i].metricBadge,
+                                    tone: switch (tips[i].severity) {
+                                      'high' => PillTone.red,
+                                      'positive' => PillTone.green,
+                                      _ => PillTone.amber,
+                                    },
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: 10),
-                              CorosPill(
-                                label: report.coachTips[i].metricBadge,
-                                tone: switch (report.coachTips[i].severity) {
-                                  'high' => PillTone.red,
-                                  'positive' => PillTone.green,
-                                  _ => PillTone.amber,
-                                },
+                              const SizedBox(height: 6),
+                              Text(
+                                tips[i].detail,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: CorosColors.muted,
+                                  height: 1.42,
+                                ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            report.coachTips[i].detail,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: CorosColors.muted,
-                              height: 1.42,
-                            ),
-                          ),
                         ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
+                      ],
+                    ),
+                  ),
+                );
+              }(),
             ],
 
             // 4. Jumps & Falls Card (Alpine / Freeride / Freestyle)
@@ -785,6 +767,121 @@ class SessionDetailScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _showExportSheet(
+    BuildContext context,
+    AnalysisReport report, {
+    Rect? sharePositionOrigin,
+  }) async {
+    await showCorosBottomSheet<void>(
+      context: context,
+      builder: (ctx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Exporter la sortie', style: CorosText.cardTitle),
+          const SizedBox(height: 4),
+          const Text(
+            'Choisis le format de fichier à partager ou archiver.',
+            style: CorosText.subLabel,
+          ),
+          const SizedBox(height: 12),
+          if (report.sourceTrack != null)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.ios_share_rounded,
+                color: CorosColors.sky,
+              ),
+              title: const Text(
+                'Trace GPS (.fit)',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Compatible Strava, COROS, Garmin & Apple Health',
+                style: CorosText.subLabel,
+              ),
+              trailing: const Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: CorosColors.muted,
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(
+                  controller.exportAndShareCurrentReportFit(
+                    sharePositionOrigin: sharePositionOrigin,
+                  ),
+                );
+              },
+            ),
+          if (report.sourceTrack != null) ...[
+            const Divider(height: 1, color: CorosColors.grid),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.route_rounded,
+                color: CorosColors.pillGreenText,
+              ),
+              title: const Text(
+                'Trace universelle (.gpx)',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Format cartographique XML standard',
+                style: CorosText.subLabel,
+              ),
+              trailing: const Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: CorosColors.muted,
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(
+                  controller.exportAndShareCurrentReportGpx(
+                    sharePositionOrigin: sharePositionOrigin,
+                  ),
+                );
+              },
+            ),
+          ],
+          if (report.sourceSlpBytes != null) ...[
+            if (report.sourceTrack != null)
+              const Divider(height: 1, color: CorosColors.grid),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(
+                Icons.memory_rounded,
+                color: CorosColors.cyan,
+              ),
+              title: const Text(
+                'Flux capteur IMU brut (.slp)',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              subtitle: const Text(
+                'Données 104 Hz brutes pour analyse Python hors-ligne',
+                style: CorosText.subLabel,
+              ),
+              trailing: const Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: CorosColors.muted,
+              ),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                unawaited(
+                  controller.exportAndShareCurrentReportSlp(
+                    sharePositionOrigin: sharePositionOrigin,
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   String _sessionMetaSubtitle(SkiSession session, UserProfile profile) {
     final gearMatch =
         profile.gear.where((g) => g.id == session.gearId).toList();
@@ -999,15 +1096,30 @@ class SessionDetailScreen extends StatelessWidget {
 
 enum _SourceSlot { rightSlp, leftSlp, gps }
 
-class _SourcesFusionBar extends StatelessWidget {
-  const _SourcesFusionBar({required this.session, required this.onTapSlot});
+class _SourcesFusionBar extends StatefulWidget {
+  const _SourcesFusionBar({
+    required this.session,
+    required this.report,
+    required this.onTapSlot,
+  });
 
   final SkiSession session;
+  final AnalysisReport report;
   final void Function(_SourceSlot slot) onTapSlot;
 
   @override
+  State<_SourcesFusionBar> createState() => _SourcesFusionBarState();
+}
+
+class _SourcesFusionBarState extends State<_SourcesFusionBar> {
+  bool _showTechInfo = false;
+
+  @override
   Widget build(BuildContext context) {
-    final s = session.sources;
+    final s = widget.session.sources;
+    final walk = widget.report.walkSteps;
+    final hasWalk = walk != null && walk.estimatedStepsCount > 0;
+
     return CorosCard(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Column(
@@ -1019,7 +1131,7 @@ class _SourcesFusionBar extends StatelessWidget {
               const SizedBox(width: 6),
               const Expanded(
                 child: Text(
-                  'Sources fusionnées (taper pour compléter)',
+                  'Sources fusionnées (toucher pour compléter)',
                   style: CorosText.subLabel,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1037,26 +1149,205 @@ class _SourcesFusionBar extends StatelessWidget {
                 label: s.hasRightSlp ? '✓ SLOPE-R' : '+ SLOPE-R',
                 active: s.hasRightSlp,
                 activeColor: CorosColors.cyan,
-                onTap: () => onTapSlot(_SourceSlot.rightSlp),
+                onTap: () => widget.onTapSlot(_SourceSlot.rightSlp),
               ),
               _SourceActionChip(
                 label: s.hasLeftSlp ? '✓ SLOPE-L' : '+ SLOPE-L',
                 active: s.hasLeftSlp,
                 activeColor: CorosColors.cyan,
-                onTap: () => onTapSlot(_SourceSlot.leftSlp),
+                onTap: () => widget.onTapSlot(_SourceSlot.leftSlp),
               ),
               _SourceActionChip(
                 label: s.hasGps ? '✓ GPS / .fit' : '+ Associer .fit',
                 active: s.hasGps,
                 activeColor: CorosColors.gpsFluo,
-                onTap: () => onTapSlot(_SourceSlot.gps),
+                onTap: () => widget.onTapSlot(_SourceSlot.gps),
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => setState(() => _showTechInfo = !_showTechInfo),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    size: 13,
+                    color: CorosColors.muted,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      hasWalk
+                          ? 'Infos techniques · ${walk.estimatedStepsCount} pas (marche)'
+                          : 'Infos techniques & synchro',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: CorosColors.muted,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Icon(
+                    _showTechInfo
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: CorosColors.muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_showTechInfo) ...[
+            const SizedBox(height: 6),
+            const Divider(height: 1, color: CorosColors.grid),
+            const SizedBox(height: 6),
+            Text(
+              widget.report.subtitle,
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: CorosColors.titleText,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            if (s.hasRightSlp) ...[
+              const SizedBox(height: 3),
+              Text(
+                'SLOPE-R : ${s.slpRightFile}',
+                style: CorosText.subLabel,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+            if (s.hasLeftSlp) ...[
+              const SizedBox(height: 3),
+              Text(
+                'SLOPE-L : ${s.slpLeftFile}',
+                style: CorosText.subLabel,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+            if (s.hasGps) ...[
+              const SizedBox(height: 3),
+              Text(
+                'GPS : ${s.gpsFile}',
+                style: CorosText.subLabel,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+            if (hasWalk) ...[
+              const SizedBox(height: 3),
+              Text(
+                'Marche hors-ski : ${walk.estimatedStepsCount} pas '
+                '(${walk.meanCadenceSpm.round()} ppm)',
+                style: CorosText.subLabel,
+              ),
+            ],
+          ],
         ],
       ),
     );
   }
+}
+
+/// Concise, human-readable right-hand context on the Hero KPI card
+/// (replaces noisy technical filenames and `Δt / corr` developer strings).
+class _HeroContextSummary extends StatelessWidget {
+  const _HeroContextSummary({required this.report});
+
+  final AnalysisReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final durS = report.summaryCache?.durationS ?? 0.0;
+    final runsCount = report.runs.length;
+    final lines = <String>[];
+    if (durS >= 10.0) {
+      lines.add(formatElapsedHuman(durS));
+    }
+    if (runsCount > 0) {
+      lines.add('$runsCount ${runsCount > 1 ? 'descentes' : 'descente'}');
+    } else if (report.kind == AnalysisKind.watch) {
+      lines.add(report.subtitle);
+    }
+    if (lines.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Text(
+          lines.first,
+          textAlign: TextAlign.right,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: CorosColors.titleText,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        for (var i = 1; i < lines.length; i++) ...[
+          const SizedBox(height: 3),
+          Text(
+            lines[i],
+            textAlign: TextAlign.right,
+            style: CorosText.subLabel,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Filters out Coach Slope tips that duplicate topics already presented in
+/// [PisteDiagnostic] (focus or strength) so punctual alerts (jumps, falls,
+/// complementary tips) stand out without editorial repetition.
+List<CoachTip> _filterComplementaryCoachTips(
+  List<CoachTip> tips,
+  PisteDiagnostic? diagnostic,
+) {
+  if (diagnostic == null || tips.isEmpty) {
+    return tips;
+  }
+  final covered = <String>{};
+  final focusRule = diagnostic.focus?.ruleId;
+  if (focusRule == 'derapage') {
+    covered.add('carving');
+  } else if (focusRule == 'asymetrie') {
+    covered.add('symmetry');
+  } else if (focusRule == 'transition_lente') {
+    covered.add('transition');
+  }
+  final strengthCat = diagnostic.strength?.category;
+  if (strengthCat != null) {
+    covered.add(strengthCat);
+  }
+
+  return [
+    for (final tip in tips)
+      if (!_isTipCovered(tip, covered)) tip,
+  ];
+}
+
+bool _isTipCovered(CoachTip tip, Set<String> covered) {
+  if (covered.contains(tip.category)) {
+    return true;
+  }
+  if (tip.category == 'positive') {
+    final lower = tip.title.toLowerCase();
+    if (covered.contains('symmetry') && lower.contains('symétrie')) {
+      return true;
+    }
+    if (covered.contains('carving') &&
+        (lower.contains('coupée') || lower.contains('carving'))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 class _SourceActionChip extends StatelessWidget {
@@ -1132,29 +1423,10 @@ class _InteractiveChartCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: CorosColors.buttonBg,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.open_in_full,
-                            size: 13, color: CorosColors.sky),
-                        SizedBox(width: 4),
-                        Text(
-                          'Comparer',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: CorosColors.sky,
-                          ),
-                        ),
-                      ],
-                    ),
+                  const Icon(
+                    Icons.open_in_full_rounded,
+                    size: 16,
+                    color: CorosColors.muted,
                   ),
                 ],
               ),
@@ -1585,6 +1857,12 @@ class _SubscoresCard extends StatelessWidget {
 
   final SessionSummary summary;
 
+  Color _semanticBarColor(double value) => switch (carvingToneForIndex(value)) {
+        PillTone.green => CorosColors.pillGreenText,
+        PillTone.red => CorosColors.pillRedText,
+        _ => CorosColors.pillAmberText,
+      };
+
   @override
   Widget build(BuildContext context) {
     final capLabel = summary.appliedLevelCap != null
@@ -1603,25 +1881,25 @@ class _SubscoresCard extends StatelessWidget {
           _SubscoreBar(
             label: capLabel,
             value: summary.subscoreAngle,
-            color: CorosColors.sky,
+            color: _semanticBarColor(summary.subscoreAngle),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
           _SubscoreBar(
             label: 'Pureté Carving',
             value: summary.subscoreCarve,
-            color: CorosColors.neonGreen,
+            color: _semanticBarColor(summary.subscoreCarve),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
           _SubscoreBar(
             label: 'Transition / Rythme',
             value: summary.subscoreTransition,
-            color: CorosColors.magenta,
+            color: _semanticBarColor(summary.subscoreTransition),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
           _SubscoreBar(
             label: 'Symétrie Gauche / Droite',
             value: summary.subscoreSymmetry,
-            color: CorosColors.amber,
+            color: _semanticBarColor(summary.subscoreSymmetry),
           ),
         ],
       ),
@@ -1658,11 +1936,11 @@ class _SubscoreBar extends StatelessWidget {
             const SizedBox(width: 8),
             Text(
               '$pct%',
-              style: const TextStyle(
-                fontSize: 12,
+              style: TextStyle(
+                fontSize: 12.5,
                 fontWeight: FontWeight.w700,
-                color: CorosColors.text,
-                fontFeatures: [FontFeature.tabularFigures()],
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ],
@@ -1923,8 +2201,7 @@ class _TurnChronologyStripState extends State<_TurnChronologyStrip> {
           ),
           if (widget.segments.length > 1) ...[
             const SizedBox(height: 10),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
+            _HorizontalFadeScroll(
               child: Row(
                 children: [
                   _FilterChipButton(
@@ -1949,6 +2226,7 @@ class _TurnChronologyStripState extends State<_TurnChronologyStrip> {
                       }),
                     ),
                   ],
+                  const SizedBox(width: 18),
                 ],
               ),
             ),
@@ -2439,17 +2717,99 @@ class _TurnsDetailCardState extends State<_TurnsDetailCard> {
             iconColor: CorosColors.sky,
             title: 'Détail des ${widget.turns.length} '
                 '${widget.turns.length > 1 ? 'virages' : 'virage'}',
-            trailing: isFiltered
-                ? CorosPill(
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isFiltered) ...[
+                  CorosPill(
                     label: '${filtered.length} / ${widget.turns.length}',
                     tone: PillTone.info,
-                  )
-                : null,
+                  ),
+                  if (widget.segments.length > 1) const SizedBox(width: 6),
+                ],
+                if (widget.segments.length > 1)
+                  PopupMenuButton<int>(
+                    tooltip: 'Filtrer par descente',
+                    color: CorosColors.cardElev,
+                    onSelected: (val) => setState(() {
+                      _selectedSegmentIdx = val < 0 ? null : val;
+                      _visibleCount = _pageSize;
+                    }),
+                    itemBuilder: (_) => [
+                      PopupMenuItem<int>(
+                        value: -1,
+                        child: Text(
+                          'Toutes les descentes (${widget.turns.length})',
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      for (var i = 0; i < widget.segments.length; i++)
+                        PopupMenuItem<int>(
+                          value: i,
+                          child: Text(
+                            widget.segments[i].timeLabel != null
+                                ? '${widget.segments[i].label} · '
+                                    '${widget.segments[i].timeLabel} '
+                                    '(${widget.segments[i].turns.length})'
+                                : '${widget.segments[i].label} '
+                                    '(${widget.segments[i].turns.length})',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _selectedSegmentIdx != null
+                            ? CorosColors.pillInfoBg
+                            : CorosColors.buttonBg,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _selectedSegmentIdx != null
+                              ? CorosColors.pillInfoBorder
+                              : CorosColors.grid,
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _selectedSegmentIdx == null
+                                ? 'Descentes'
+                                : 'Desc. #${widget.segments[_selectedSegmentIdx!].index}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: _selectedSegmentIdx != null
+                                  ? CorosColors.pillInfoText
+                                  : CorosColors.titleText,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.arrow_drop_down_rounded,
+                            size: 16,
+                            color: _selectedSegmentIdx != null
+                                ? CorosColors.pillInfoText
+                                : CorosColors.muted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
           const SizedBox(height: 10),
-          // Filter bar
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          // Filter bar with subtle right-edge fade indicating horizontal scroll.
+          _HorizontalFadeScroll(
             child: Row(
               children: [
                 _FilterChipButton(
@@ -2509,13 +2869,13 @@ class _TurnsDetailCardState extends State<_TurnsDetailCard> {
                     _visibleCount = _pageSize;
                   }),
                 ),
+                const SizedBox(width: 18),
               ],
             ),
           ),
           const SizedBox(height: 8),
-          // Sort bar + optional descent selector
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
+          // Clean dedicated Sort row (descent selector moved to compact header dropdown).
+          _HorizontalFadeScroll(
             child: Row(
               children: [
                 const Text(
@@ -2548,33 +2908,7 @@ class _TurnsDetailCardState extends State<_TurnsDetailCard> {
                     onTap: () => setState(() => _sort = _TurnSort.carvingAsc),
                   ),
                 ],
-                if (widget.segments.length > 1) ...[
-                  const SizedBox(width: 10),
-                  const Text(
-                    'Descente :',
-                    style: TextStyle(fontSize: 11.5, color: CorosColors.muted),
-                  ),
-                  const SizedBox(width: 6),
-                  _SortPill(
-                    label: 'Toutes',
-                    selected: _selectedSegmentIdx == null,
-                    onTap: () => setState(() {
-                      _selectedSegmentIdx = null;
-                      _visibleCount = _pageSize;
-                    }),
-                  ),
-                  for (var i = 0; i < widget.segments.length; i++) ...[
-                    const SizedBox(width: 6),
-                    _SortPill(
-                      label: '#${widget.segments[i].index}',
-                      selected: _selectedSegmentIdx == i,
-                      onTap: () => setState(() {
-                        _selectedSegmentIdx = i;
-                        _visibleCount = _pageSize;
-                      }),
-                    ),
-                  ],
-                ],
+                const SizedBox(width: 14),
               ],
             ),
           ),
@@ -2927,6 +3261,27 @@ class _SortPill extends StatelessWidget {
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
+        ),
+      );
+}
+
+/// Horizontal scroll container with a subtle right-edge fade so overflowing
+/// filter/segment chips visually hint at horizontal scrolling instead of clipping.
+class _HorizontalFadeScroll extends StatelessWidget {
+  const _HorizontalFadeScroll({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ShaderMask(
+        shaderCallback: (bounds) => const LinearGradient(
+          stops: [0.0, 0.88, 1.0],
+          colors: [Colors.white, Colors.white, Colors.transparent],
+        ).createShader(bounds),
+        blendMode: BlendMode.dstIn,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: child,
         ),
       );
 }

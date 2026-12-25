@@ -128,11 +128,18 @@ List<Widget> buildSkiTileLayers({
   ];
 }
 
-/// Builds polylines (muted lifts/bg + glowing neon ski runs) and run markers.
+/// Builds polylines (muted lifts/bg + glowing neon ski runs) and non-overlapping
+/// run start markers:
+/// - In preview cards (`compactMarkers == true` with > 4 runs), draws discrete
+///   start dots so the ski trace stays clean and readable.
+/// - In fullscreen overview (`clusterRadiusMeters > 0`), clusters colliding run
+///   starts into a compact `×N` badge that expands smoothly when zooming in.
 List<Widget> buildSkiTrackLayers({
   required GeoMapData geoData,
   int? selectedRunIndex,
   bool isLightBase = false,
+  bool compactMarkers = false,
+  double clusterRadiusMeters = 0.0,
 }) {
   final bgPts = [for (final (lat, lon) in geoData.background) LatLng(lat, lon)];
   final polylines = <Polyline>[
@@ -146,7 +153,6 @@ List<Widget> buildSkiTrackLayers({
       ),
   ];
 
-  final markers = <Marker>[];
   for (final r in geoData.runs) {
     final isSelected = selectedRunIndex == null || selectedRunIndex == r.index;
     final pts = [for (final (lat, lon) in r.points) LatLng(lat, lon)];
@@ -163,42 +169,155 @@ List<Widget> buildSkiTrackLayers({
         ),
       );
     }
-    markers.add(
-      Marker(
-        point: LatLng(r.startLat, r.startLon),
-        width: 24,
-        height: 24,
-        child: Container(
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: isSelected
-                ? (isLightBase ? CorosColors.corosRed : CorosColors.gpsFluo)
-                : CorosColors.cardElev.withValues(alpha: 0.85),
-            border: Border.all(
-              color: const Color(0xFF0D111A),
-              width: 1.8,
-            ),
-          ),
-          child: Text(
-            '${r.index}',
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w800,
-              color: isSelected && !isLightBase
-                  ? const Color(0xFF0D111A)
-                  : CorosColors.text,
+  }
+
+  final markers = <Marker>[];
+  final useDots =
+      compactMarkers && selectedRunIndex == null && geoData.runs.length > 4;
+
+  if (useDots) {
+    // Discrete non-overlapping start dots on the compact preview map.
+    final placed = <(double lat, double lon)>[];
+    for (final r in geoData.runs) {
+      final tooClose = placed.any(
+        (p) => _approxMeters(p.$1, p.$2, r.startLat, r.startLon) < 45.0,
+      );
+      if (tooClose) {
+        continue;
+      }
+      placed.add((r.startLat, r.startLon));
+      markers.add(
+        Marker(
+          point: LatLng(r.startLat, r.startLon),
+          width: 10,
+          height: 10,
+          child: Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: isLightBase ? CorosColors.corosRed : CorosColors.gpsFluo,
+              border: Border.all(color: const Color(0xFF0D111A), width: 1.5),
             ),
           ),
         ),
-      ),
-    );
+      );
+    }
+  } else if (selectedRunIndex == null &&
+      clusterRadiusMeters > 0.0 &&
+      geoData.runs.length > 1) {
+    // Dynamic proximity clustering so numbered markers never collide on zoom-out.
+    final clusters = <List<GeoRunTrack>>[];
+    for (final r in geoData.runs) {
+      List<GeoRunTrack>? match;
+      for (final c in clusters) {
+        if (_approxMeters(
+              c.first.startLat,
+              c.first.startLon,
+              r.startLat,
+              r.startLon,
+            ) <=
+            clusterRadiusMeters) {
+          match = c;
+          break;
+        }
+      }
+      if (match != null) {
+        match.add(r);
+      } else {
+        clusters.add(<GeoRunTrack>[r]);
+      }
+    }
+    for (final c in clusters) {
+      final avgLat = c.fold<double>(0.0, (s, r) => s + r.startLat) / c.length;
+      final avgLon = c.fold<double>(0.0, (s, r) => s + r.startLon) / c.length;
+      final isCluster = c.length > 1;
+      markers.add(
+        Marker(
+          point: LatLng(avgLat, avgLon),
+          width: isCluster ? 30 : 24,
+          height: 24,
+          child: Container(
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              color: isCluster
+                  ? const Color(0xEB0D111A)
+                  : (isLightBase ? CorosColors.corosRed : CorosColors.gpsFluo),
+              border: Border.all(
+                color: isCluster
+                    ? (isLightBase ? CorosColors.corosRed : CorosColors.gpsFluo)
+                    : const Color(0xFF0D111A),
+                width: 1.8,
+              ),
+            ),
+            child: Text(
+              isCluster ? '×${c.length}' : '${c.first.index}',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                color: isCluster
+                    ? (isLightBase ? CorosColors.corosRed : CorosColors.gpsFluo)
+                    : (!isLightBase
+                        ? const Color(0xFF0D111A)
+                        : CorosColors.text),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+  } else {
+    for (final r in geoData.runs) {
+      final isSelected =
+          selectedRunIndex == null || selectedRunIndex == r.index;
+      if (selectedRunIndex != null && !isSelected) {
+        continue;
+      }
+      markers.add(
+        Marker(
+          point: LatLng(r.startLat, r.startLon),
+          width: 24,
+          height: 24,
+          child: Container(
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: isSelected
+                  ? (isLightBase ? CorosColors.corosRed : CorosColors.gpsFluo)
+                  : CorosColors.cardElev.withValues(alpha: 0.85),
+              border: Border.all(
+                color: const Color(0xFF0D111A),
+                width: 1.8,
+              ),
+            ),
+            child: Text(
+              '${r.index}',
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                color: isSelected && !isLightBase
+                    ? const Color(0xFF0D111A)
+                    : CorosColors.text,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
   }
 
   return [
     PolylineLayer(polylines: polylines),
     MarkerLayer(markers: markers),
   ];
+}
+
+double _approxMeters(double lat1, double lon1, double lat2, double lon2) {
+  final meanLatRad = ((lat1 + lat2) * 0.5) * math.pi / 180.0;
+  final dLatM = (lat2 - lat1) * 111320.0;
+  final dLonM = (lon2 - lon1) * 111320.0 * math.cos(meanLatRad);
+  return math.sqrt(dLatM * dLatM + dLonM * dLonM);
 }
 
 /// Embedded COROS ski trail map card backed by OpenSnowMap pistes & lifts,
@@ -309,6 +428,7 @@ class _CorosSkiTrailMapState extends State<CorosSkiTrailMap> {
                   ...buildSkiTrackLayers(
                     geoData: widget.geoData,
                     isLightBase: isLight,
+                    compactMarkers: true,
                   ),
                 ],
               ),

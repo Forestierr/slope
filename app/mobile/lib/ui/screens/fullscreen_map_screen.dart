@@ -31,6 +31,7 @@ class _FullscreenMapScreenState extends State<FullscreenMapScreen> {
   late SkiMapStyle _style;
   bool _showPistes = true;
   int? _selectedRunIndex;
+  double _currentZoom = 13.5;
 
   @override
   void initState() {
@@ -134,6 +135,11 @@ class _FullscreenMapScreenState extends State<FullscreenMapScreen> {
                 ),
                 minZoom: 5,
                 maxZoom: 18.5,
+                onPositionChanged: (camera, _) {
+                  if ((camera.zoom - _currentZoom).abs() >= 0.4) {
+                    setState(() => _currentZoom = camera.zoom);
+                  }
+                },
               ),
               children: [
                 ...buildSkiTileLayers(
@@ -145,6 +151,15 @@ class _FullscreenMapScreenState extends State<FullscreenMapScreen> {
                   geoData: widget.geoData,
                   selectedRunIndex: _selectedRunIndex,
                   isLightBase: isLight,
+                  clusterRadiusMeters: _selectedRunIndex != null
+                      ? 0.0
+                      : _currentZoom < 13.5
+                          ? 140.0
+                          : _currentZoom < 15.0
+                              ? 65.0
+                              : _currentZoom < 16.2
+                                  ? 25.0
+                                  : 0.0,
                 ),
               ],
             ),

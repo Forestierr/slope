@@ -2376,13 +2376,17 @@ PisteFocusFeedback _buildPisteFocus(
   int n,
   SessionSummary summary,
 ) {
+  final total = summary.turns.length;
+  final scopeLabel = (total > 0 && n < total)
+      ? '$n virages mesurés (sur $total)'
+      : '$n virages';
   return switch (ruleId) {
     'engagement_tardif' => PisteFocusFeedback(
         ruleId: ruleId,
         priority: priority,
         title: 'Engagement de carre tardif',
         message:
-            'Sur $n virages, $k engagent la carre après la ligne de pente. Essaie de basculer plus tôt, dès que les spatules pointent vers le bas.',
+            'Sur $scopeLabel, $k engagent la carre après la ligne de pente. Essaie de basculer plus tôt, dès que les spatules pointent vers le bas.',
         drill:
             'Virages en C sur piste bleue en cherchant la prise de carre avant la ligne de pente.',
         affectedTurns: k,
@@ -2393,7 +2397,7 @@ PisteFocusFeedback _buildPisteFocus(
         priority: priority,
         title: 'Conduite dérapée',
         message:
-            'Sur $n virages, $k montrent un dérapage marqué (carving ${(summary.meanCarvingIndex * 100).round()}%). Cherche à dessiner deux rails fins dans la neige.',
+            'Sur $scopeLabel, $k montrent un dérapage marqué (carving ${(summary.meanCarvingIndex * 100).round()}%). Cherche à dessiner deux rails fins dans la neige.',
         drill:
             'Virages longs sur pente douce en écoutant la glisse : zéro bruit de raclement.',
         affectedTurns: k,
@@ -2404,7 +2408,7 @@ PisteFocusFeedback _buildPisteFocus(
         priority: priority,
         title: 'Ski intérieur laissé à plat',
         message:
-            'Sur $n virages, $k montrent un ski intérieur trop plat. Laisse le genou et le pied intérieurs rentrer vers l\'intérieur du virage.',
+            'Sur $scopeLabel, $k montrent un ski intérieur trop plat. Laisse le genou et le pied intérieurs rentrer vers l\'intérieur du virage.',
         drill:
             'Virages moyens en cherchant à sentir le petit orteil du pied intérieur mordre la neige.',
         affectedTurns: k,
@@ -2426,7 +2430,7 @@ PisteFocusFeedback _buildPisteFocus(
         priority: priority,
         title: 'Position légèrement reculée',
         message:
-            'Sur $n virages, $k montrent un appui en arrière à l\'apex. Garde le contact des tibias contre la languette.',
+            'Sur $scopeLabel, $k montrent un appui en arrière à l\'apex. Garde le contact des tibias contre la languette.',
         drill:
             'Virages sur pente douce mains devant soi, contact tibia-languette constant.',
         affectedTurns: k,
@@ -2437,7 +2441,7 @@ PisteFocusFeedback _buildPisteFocus(
         priority: priority,
         title: 'Mise en pression saccadée',
         message:
-            'Sur $n virages, $k présentent une montée de charge brusque. Construis la pression progressivement jusqu\'au bas du C.',
+            'Sur $scopeLabel, $k présentent une montée de charge brusque. Construis la pression progressivement jusqu\'au bas du C.',
         drill:
             'Grands virages arrondis avec pression fluide et progressive jusqu\'à l\'apex.',
         affectedTurns: k,

@@ -502,6 +502,124 @@ class CorosLineChart extends StatelessWidget {
       );
 }
 
+/// Computes clean human-readable Y-axis bounds and tick values (e.g.
+/// `80, 40, 0, -40, -80` or `5000, 2500, 0`) instead of awkward `/3` fractions.
+(double minVal, double maxVal, List<double> ticks) computeNiceYAxis(
+  double rawMin,
+  double rawMax, {
+  double? fixedMin,
+  double? fixedMax,
+}) {
+  final lo = fixedMin ?? rawMin;
+  final hi = fixedMax ?? math.max(rawMax, lo + 1.0);
+
+  // Symmetric zero-centered axis (e.g. -80..80 for edge angle): 4 clean intervals.
+  if (lo < 0.0 && hi > 0.0 && (lo.abs() - hi.abs()).abs() < 1e-6) {
+    final half = hi / 2.0;
+    return (lo, hi, [hi, half, 0.0, -half, lo]);
+  }
+
+  final span = math.max(hi - lo, 1e-6);
+  final exp = (math.log(span) / math.ln10).floor();
+  final basePow = math.pow(10.0, exp - 1).toDouble();
+  const candidates = <double>[1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0];
+
+  var bestStep = span / 4.0;
+  var bestMin = lo;
+  var bestMax = hi;
+  var bestScore = double.infinity;
+
+  for (final mult in candidates) {
+    final step = mult * basePow;
+    if (step <= 0.0) {
+      continue;
+    }
+    final nMin = fixedMin ?? (lo / step).floorToDouble() * step;
+    final nMax = fixedMax ?? (hi / step).ceilToDouble() * step;
+    final count = ((nMax - nMin) / step).round();
+    if (count < 2 || count > 4) {
+      continue;
+    }
+    final overshoot = ((nMax - hi) + (lo - nMin)) / span;
+    final countPenalty = (count - 3).abs() * 0.15;
+    final score = overshoot + countPenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestStep = step;
+      bestMin = nMin;
+      bestMax = nMax;
+    }
+  }
+
+  final count =
+      math.max(2, math.min(4, ((bestMax - bestMin) / bestStep).round()));
+  final ticks = <double>[
+    for (var i = 0; i <= count; i++)
+      bestMax - i * ((bestMax - bestMin) / count),
+  ];
+  return (bestMin, bestMax, ticks);
+}
+
+/// Formats a chart X-axis coordinate (in seconds or minutes) as either real
+/// local wall-clock time (`HH:mm` / `HH:mm:ss`) or concise human duration
+/// (`0h`, `1h15`, `2h30`, `5m`, `45s`) instead of raw `4690s` / `9381s`.
+String formatChartXLabel(
+  double value, {
+  required String xUnit,
+  required double visibleSpan,
+  DateTime? xOriginLocal,
+}) {
+  final isTimeSec = xUnit == 's';
+  final isTimeMin = xUnit == 'm';
+  if (!isTimeSec && !isTimeMin) {
+    return visibleSpan < 15
+        ? '${value.toStringAsFixed(1)}$xUnit'
+        : '${value.round()}$xUnit';
+  }
+  final sec = isTimeMin ? value * 60.0 : value;
+  final spanSec = isTimeMin ? visibleSpan * 60.0 : visibleSpan;
+
+  if (xOriginLocal != null) {
+    final dt = xOriginLocal.add(
+      Duration(milliseconds: (sec * 1000.0).round()),
+    );
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    if (spanSec < 120.0) {
+      final ss = dt.second.toString().padLeft(2, '0');
+      return '$hh:$mm:$ss';
+    }
+    return '$hh:$mm';
+  }
+
+  final totalS = math.max(0, sec.round());
+  if (spanSec < 15.0) {
+    return '${sec.toStringAsFixed(1)}s';
+  }
+  if (spanSec < 120.0) {
+    return '${totalS}s';
+  }
+  final h = totalS ~/ 3600;
+  final m = (totalS % 3600) ~/ 60;
+  final s = totalS % 60;
+  if (spanSec >= 3600.0) {
+    if (h == 0 && m == 0) {
+      return '0h';
+    }
+    if (h == 0) {
+      return '${m}m';
+    }
+    return m == 0 ? '${h}h' : '${h}h${m.toString().padLeft(2, '0')}';
+  }
+  if (h > 0) {
+    return '${h}h${m.toString().padLeft(2, '0')}';
+  }
+  if (spanSec < 600.0 && s > 0) {
+    return '${m}m${s.toString().padLeft(2, '0')}';
+  }
+  return '${m}m';
+}
+
 class _CorosLineChartPainter extends CustomPainter {
   const _CorosLineChartPainter({
     required this.series,
@@ -526,9 +644,9 @@ class _CorosLineChartPainter extends CustomPainter {
       return;
     }
 
-    const padL = 42.0;
-    final padR = overlaySeries != null ? 42.0 : 12.0;
-    const padT = 10.0;
+    const padL = 44.0;
+    final padR = overlaySeries != null ? 44.0 : 12.0;
+    const padT = 12.0;
     const padB = 22.0;
     final pw = size.width - padL - padR;
     final ph = size.height - padT - padB;
@@ -564,11 +682,15 @@ class _CorosLineChartPainter extends CustomPainter {
     final xMax = fullXMin + vEnd * fullSpan;
     final dx = math.max(xMax - xMin, 1e-6);
 
-    final yMin = series.yMin ?? rawYMin;
-    final yMax = series.yMax ?? math.max(rawYMax, yMin + 1.0);
+    final (yMin, yMax, yTicks) = computeNiceYAxis(
+      rawYMin,
+      rawYMax,
+      fixedMin: series.yMin,
+      fixedMax: series.yMax,
+    );
     final dy = math.max(yMax - yMin, 1e-6);
 
-    // Optional overlay Y-axis bounds.
+    // Optional overlay Y-axis bounds (aligned to same number of horizontal gridlines).
     double? oyMin;
     double? oyMax;
     double? ody;
@@ -584,8 +706,14 @@ class _CorosLineChartPainter extends CustomPainter {
           oRawMax = y;
         }
       }
-      oyMin = ov.yMin ?? oRawMin;
-      oyMax = ov.yMax ?? math.max(oRawMax, oyMin + 1.0);
+      final (niceOMin, niceOMax, _) = computeNiceYAxis(
+        oRawMin,
+        oRawMax,
+        fixedMin: ov.yMin,
+        fixedMax: ov.yMax,
+      );
+      oyMin = niceOMin;
+      oyMax = niceOMax;
       ody = math.max(oyMax - oyMin, 1e-6);
     }
 
@@ -593,16 +721,28 @@ class _CorosLineChartPainter extends CustomPainter {
       ..color = CorosColors.grid.withValues(alpha: 0.45)
       ..strokeWidth = 1.0;
 
-    // 4 horizontal gridlines + left (primary) & optional right (overlay) Y ticks.
-    const ticks = 3;
-    for (var i = 0; i <= ticks; i++) {
-      final f = i / ticks;
+    // Clean horizontal gridlines + nice left (primary) & optional right (overlay) Y ticks.
+    final tickIntervals = math.max(1, yTicks.length - 1);
+    for (var i = 0; i < yTicks.length; i++) {
+      final f = i / tickIntervals;
       final y = padT + f * ph;
-      final val = yMax - f * (yMax - yMin);
-      canvas.drawLine(Offset(padL, y), Offset(size.width - padR, y), gridPaint);
+      final val = yTicks[i];
+      final isZero = val.abs() < 1e-6 && yMin < 0 && yMax > 0;
+      canvas.drawLine(
+        Offset(padL, y),
+        Offset(size.width - padR, y),
+        isZero
+            ? (Paint()
+              ..color = CorosColors.grid.withValues(alpha: 0.85)
+              ..strokeWidth = 1.1)
+            : gridPaint,
+      );
+      final label = (val - val.roundToDouble()).abs() < 0.05
+          ? val.round().toString()
+          : val.toStringAsFixed(1);
       _drawText(
         canvas,
-        val.round().toString(),
+        label,
         Offset(padL - 6, y - 6),
         alignRight: true,
         color: ov != null ? Color(series.colorHex) : CorosColors.muted,
@@ -618,10 +758,13 @@ class _CorosLineChartPainter extends CustomPainter {
       }
     }
 
-    // 3 X-axis ticks (aligned safely inside chart width).
-    String fmtX(double v) => dx < 15
-        ? '${v.toStringAsFixed(1)}${series.xUnit}'
-        : '${v.round()}${series.xUnit}';
+    // 3 humanized X-axis ticks (wall-clock HH:mm or clean duration).
+    String fmtX(double v) => formatChartXLabel(
+          v,
+          xUnit: series.xUnit,
+          visibleSpan: dx,
+          xOriginLocal: series.xOriginLocal,
+        );
     _drawText(canvas, fmtX(xMin), Offset(padL, size.height - 14));
     _drawText(
       canvas,
@@ -734,6 +877,46 @@ class _CorosLineChartPainter extends CustomPainter {
         ..strokeWidth = 1.9
         ..strokeJoin = StrokeJoin.round,
     );
+
+    // Inline pill annotation for the dashed red mean line so it is never unexplained.
+    final avgNum =
+        avg.abs() < 10 ? avg.toStringAsFixed(1) : avg.round().toString();
+    final avgLabel =
+        'Moy. $avgNum${series.yUnit.isNotEmpty ? ' ${series.yUnit}' : ''}';
+    final avgTp = TextPainter(
+      text: TextSpan(
+        text: avgLabel,
+        style: const TextStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+          color: CorosColors.pillRedText,
+          fontFeatures: [FontFeature.tabularFigures()],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final pillW = avgTp.width + 10.0;
+    final pillH = avgTp.height + 4.0;
+    final pillX = size.width - padR - pillW - 2.0;
+    final pillY = (yAvg - pillH - 3.0 >= padT + 1.0)
+        ? yAvg - pillH - 3.0
+        : math.min(padT + ph - pillH - 2.0, yAvg + 3.0);
+    final pillRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(pillX, pillY, pillW, pillH),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(
+      pillRect,
+      Paint()..color = CorosColors.bg.withValues(alpha: 0.88),
+    );
+    canvas.drawRRect(
+      pillRect,
+      Paint()
+        ..color = CorosColors.corosRed.withValues(alpha: 0.55)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8,
+    );
+    avgTp.paint(canvas, Offset(pillX + 5.0, pillY + 2.0));
 
     // Optional interactive vertical crosshair + glowing point markers.
     if (crosshairFrac != null) {
@@ -1134,15 +1317,17 @@ class _EnuMapPainter extends CustomPainter {
       canvas.drawPath(p, runPaint);
     }
 
-    // Numbered run markers.
+    // Non-overlapping numbered run markers.
     final runs = mapData.runs;
-    final stepLbl = math.max(1, (runs.length / 8).ceil());
+    final drawnCenters = <Offset>[];
     for (var idx = 0; idx < runs.length; idx++) {
-      if (idx % stepLbl != 0 && idx != runs.length - 1) {
-        continue;
-      }
       final r = runs[idx];
       final c = toXy(r.start.$1, r.start.$2);
+      final collides = drawnCenters.any((p) => (p - c).distance < 24.0);
+      if (collides) {
+        continue;
+      }
+      drawnCenters.add(c);
       final rect = RRect.fromRectAndRadius(
         Rect.fromCenter(center: c, width: 20, height: 16),
         const Radius.circular(8),

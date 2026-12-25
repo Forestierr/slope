@@ -1792,6 +1792,47 @@ void main() {
       controller.dispose();
     },
   );
+
+  test(
+    'Chart nice Y-axis ticks and humanized X-axis timestamps avoid raw math divisions and seconds',
+    () {
+      // 1. Symmetric edge-angle axis produces clean 40° intervals.
+      final (eMin, eMax, eTicks) =
+          computeNiceYAxis(-80.0, 80.0, fixedMin: -80.0, fixedMax: 80.0);
+      expect(eMin, -80.0);
+      expect(eMax, 80.0);
+      expect(eTicks, [80.0, 40.0, 0.0, -40.0, -80.0]);
+
+      // 2. Vibration axis 0..4925 rounds cleanly to 5000 / 2500 / 0.
+      final (vMin, vMax, vTicks) = computeNiceYAxis(0.0, 4925.0, fixedMin: 0.0);
+      expect(vMin, 0.0);
+      expect(vMax, 5000.0);
+      expect(vTicks, [5000.0, 2500.0, 0.0]);
+
+      // 3. Long sessions format X axis as human duration or wall-clock HH:mm.
+      expect(
+        formatChartXLabel(0.0, xUnit: 's', visibleSpan: 9381.0),
+        '0h',
+      );
+      expect(
+        formatChartXLabel(4690.0, xUnit: 's', visibleSpan: 9381.0),
+        '1h18',
+      );
+      expect(
+        formatChartXLabel(9381.0, xUnit: 's', visibleSpan: 9381.0),
+        '2h36',
+      );
+      expect(
+        formatChartXLabel(
+          4690.0,
+          xUnit: 's',
+          visibleSpan: 9381.0,
+          xOriginLocal: DateTime(2026, 12, 25, 9, 20),
+        ),
+        '10:38',
+      );
+    },
+  );
 }
 
 Uint8List _encodeTestLivePacket({
