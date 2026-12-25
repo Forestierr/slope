@@ -1711,10 +1711,12 @@ void main() {
       await tester.runAsync(() => controller.runSimulation('mixed'));
       await tester.pumpAndSettle();
 
-      final scrollable = find.descendant(
-        of: find.byType(ListView).last,
-        matching: find.byType(Scrollable),
-      ).first;
+      final scrollable = find
+          .descendant(
+            of: find.byType(ListView).last,
+            matching: find.byType(Scrollable),
+          )
+          .first;
 
       // 1. Frise des Virages shows unified legend & visual chart header.
       final friseTitle = find.text('Frise des Virages');

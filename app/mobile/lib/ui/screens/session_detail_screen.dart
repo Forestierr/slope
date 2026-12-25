@@ -148,516 +148,523 @@ class SessionDetailScreen extends StatelessWidget {
         ListView(
           padding: EdgeInsets.fromLTRB(16, 6, 16, 32 + bottomInset),
           children: [
-        // 0. Sources & 1-Click Fusion Bar (for persisted SkiSessions)
-        if (session != null) ...[
-          _SourcesFusionBar(
-            session: session,
-            onTapSlot: (slot) => _showAttachSourceSheet(context, session, slot),
-          ),
-          const SizedBox(height: 12),
-        ],
-
-        // 1. OpenSnowMap Ski Trail Map (with offline ENU fallback)
-        if (report.geoMapData != null && controller.settings.useOpenSkiMap) ...[
-          CorosSkiTrailMap(
-            geoData: report.geoMapData!,
-            fallbackEnuData: report.mapData,
-            onExpandFullscreen: (style) => _openFullscreenMap(
-              context,
-              geoData: report.geoMapData!,
-              title: session?.title ?? report.title,
-              initialStyle: style,
-            ),
-          ),
-          const SizedBox(height: 12),
-        ] else if (report.mapData != null) ...[
-          CorosEnuMap(mapData: report.mapData!),
-          const SizedBox(height: 12),
-        ],
-
-        // 2. Adaptive Hero KPI + 3-col COROS Grid + Export/Share Actions
-        CorosCard(
-          elevated: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            const SlopeHexLogo(size: 16),
-                            const Text(
-                              'SLOPE',
-                              style: TextStyle(
-                                fontSize: 12,
-                                letterSpacing: 1.8,
-                                color: Color(0xFFCBD5E1),
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            CorosPill(label: discipline.shortLabel),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: [
-                              Text(hero.heroValue, style: CorosText.heroNum),
-                              if (hero.heroUnit.isNotEmpty) ...[
-                                const SizedBox(width: 5),
-                                Text(hero.heroUnit, style: CorosText.unit),
-                              ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(hero.heroLabel, style: CorosText.subLabel),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          report.title,
-                          textAlign: TextAlign.right,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          report.subtitle,
-                          textAlign: TextAlign.right,
-                          style: CorosText.subLabel,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+            // 0. Sources & 1-Click Fusion Bar (for persisted SkiSessions)
+            if (session != null) ...[
+              _SourcesFusionBar(
+                session: session,
+                onTapSlot: (slot) =>
+                    _showAttachSourceSheet(context, session, slot),
               ),
-              const SizedBox(height: 14),
-              const Divider(height: 1, color: CorosColors.grid),
-              const SizedBox(height: 14),
-              _KpiGrid3(items: hero.gridItems),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  if (report.stravaSummary != null)
-                    ElevatedButton.icon(
-                      onPressed: () =>
-                          _copyStrava(context, report.stravaSummary!),
-                      icon: const Icon(Icons.copy, size: 15),
-                      label: const Text('Copier Strava'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: CorosColors.corosRed,
-                        foregroundColor: CorosColors.text,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                    ),
-                  if (report.sourceTrack != null)
-                    Builder(
-                      builder: (btnCtx) => ElevatedButton.icon(
-                        onPressed: () =>
-                            controller.exportAndShareCurrentReportFit(
-                          sharePositionOrigin: _rectFromContext(btnCtx),
-                        ),
-                        icon: const Icon(Icons.ios_share, size: 15),
-                        label: const Text('Partager .fit'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF143044),
-                          foregroundColor: CorosColors.sky,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (report.sourceTrack != null)
-                    Builder(
-                      builder: (btnCtx) => ElevatedButton.icon(
-                        onPressed: () =>
-                            controller.exportAndShareCurrentReportGpx(
-                          sharePositionOrigin: _rectFromContext(btnCtx),
-                        ),
-                        icon: const Icon(Icons.route, size: 15),
-                        label: const Text('.gpx'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: CorosColors.buttonBg,
-                          foregroundColor: CorosColors.text,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (report.sourceSlpBytes != null)
-                    Builder(
-                      builder: (btnCtx) => ElevatedButton.icon(
-                        onPressed: () =>
-                            controller.exportAndShareCurrentReportSlp(
-                          sharePositionOrigin: _rectFromContext(btnCtx),
-                        ),
-                        icon: const Icon(Icons.memory, size: 15),
-                        label: const Text('.slp'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: CorosColors.buttonBg,
-                          foregroundColor: CorosColors.text,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              const SizedBox(height: 12),
             ],
-          ),
-        ),
-        const SizedBox(height: 12),
 
-        // 2b. Discipline-specific summary cards (`docs/model.md` § 9)
-        if (isFreeride && ins?.freeride != null) ...[
-          FreerideSummaryCard(insights: ins!.freeride!),
-          const SizedBox(height: 12),
-        ],
-        if (isFreestyle && ins?.freestyle != null) ...[
-          FreestyleSummaryCard(insights: ins!.freestyle!),
-          const SizedBox(height: 12),
-        ],
-        if (isTouring && ins?.rando != null) ...[
-          RandoSummaryCard(insights: ins!.rando!),
-          const SizedBox(height: 12),
-        ],
-        if (isNordic && ins?.nordic != null) ...[
-          NordicSummaryCard(
-            insights: ins!.nordic!,
-            isSkating: discipline == SkiDiscipline.crossCountrySkate,
-          ),
-          const SizedBox(height: 12),
-        ],
-
-        // 2c. Alpine Piste only: 4 Sub-scores, Diagnostic Piste & Turn Chronology
-        if (isAlpine &&
-            report.sessionSummary != null &&
-            report.sessionSummary!.turns.isNotEmpty) ...[
-          _SubscoresCard(summary: report.sessionSummary!),
-          const SizedBox(height: 12),
-        ],
-        if (isAlpine && report.pisteDiagnostic != null) ...[
-          _PisteDiagnosticCard(diagnostic: report.pisteDiagnostic!),
-          const SizedBox(height: 12),
-        ],
-        if (isAlpine && report.turns.isNotEmpty) ...[
-          _TurnChronologyStrip(
-            turns: report.turns,
-            segments: turnSegments,
-            focusRuleId: report.pisteDiagnostic?.focus?.ruleId,
-            onTapTurn: openTurnZoom,
-          ),
-          const SizedBox(height: 12),
-        ],
-
-        // 3. Coach Slope Tips (Alpine Piste only — avoids carving penalties in Freeride/Nordic)
-        if (isAlpine && report.coachTips.isNotEmpty) ...[
-          CorosCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const _CardHeader(
-                  icon: Icons.track_changes,
-                  iconColor: CorosColors.pillGreenText,
-                  title: 'Coach Slope · Conseils Techniques',
+            // 1. OpenSnowMap Ski Trail Map (with offline ENU fallback)
+            if (report.geoMapData != null &&
+                controller.settings.useOpenSkiMap) ...[
+              CorosSkiTrailMap(
+                geoData: report.geoMapData!,
+                fallbackEnuData: report.mapData,
+                onExpandFullscreen: (style) => _openFullscreenMap(
+                  context,
+                  geoData: report.geoMapData!,
+                  title: session?.title ?? report.title,
+                  initialStyle: style,
                 ),
-                const SizedBox(height: 12),
-                for (var i = 0; i < report.coachTips.length; i++) ...[
-                  if (i > 0) const Divider(height: 20, color: CorosColors.grid),
-                  Column(
+              ),
+              const SizedBox(height: 12),
+            ] else if (report.mapData != null) ...[
+              CorosEnuMap(mapData: report.mapData!),
+              const SizedBox(height: 12),
+            ],
+
+            // 2. Adaptive Hero KPI + 3-col COROS Grid + Export/Share Actions
+            CorosCard(
+              elevated: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              report.coachTips[i].title,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                                color: CorosColors.text,
-                                height: 1.3,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                const SlopeHexLogo(size: 16),
+                                const Text(
+                                  'SLOPE',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    letterSpacing: 1.8,
+                                    color: Color(0xFFCBD5E1),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                CorosPill(label: discipline.shortLabel),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.baseline,
+                                textBaseline: TextBaseline.alphabetic,
+                                children: [
+                                  Text(hero.heroValue,
+                                      style: CorosText.heroNum),
+                                  if (hero.heroUnit.isNotEmpty) ...[
+                                    const SizedBox(width: 5),
+                                    Text(hero.heroUnit, style: CorosText.unit),
+                                  ],
+                                ],
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          CorosPill(
-                            label: report.coachTips[i].metricBadge,
-                            tone: switch (report.coachTips[i].severity) {
-                              'high' => PillTone.red,
-                              'positive' => PillTone.green,
-                              _ => PillTone.amber,
-                            },
-                          ),
-                        ],
+                            const SizedBox(height: 5),
+                            Text(hero.heroLabel, style: CorosText.subLabel),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        report.coachTips[i].detail,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: CorosColors.muted,
-                          height: 1.42,
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              report.title,
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              report.subtitle,
+                              textAlign: TextAlign.right,
+                              style: CorosText.subLabel,
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-
-        // 4. Jumps & Falls Card (Alpine / Freeride / Freestyle)
-        if (!isNordic &&
-            !isTouring &&
-            (report.jumps.isNotEmpty || report.falls.isNotEmpty)) ...[
-          CorosCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _CardHeader(
-                  icon: Icons.bolt_rounded,
-                  iconColor: CorosColors.sky,
-                  title: isFreeride
-                      ? 'Drops, Sauts-virages & Chutes'
-                      : 'Sauts, Figures & Chutes',
-                ),
-                const SizedBox(height: 12),
-                for (var i = 0; i < report.jumps.length; i++) ...[
-                  if (i > 0) const Divider(height: 20, color: CorosColors.grid),
-                  _JumpEventTile(
-                    jump: report.jumps[i],
-                    recordingStartLocal: report.recordingStartLocal,
-                  ),
-                ],
-                for (var i = 0; i < report.falls.length; i++) ...[
-                  if (i > 0 || report.jumps.isNotEmpty)
-                    const Divider(height: 20, color: CorosColors.grid),
-                  _FallEventTile(
-                    fall: report.falls[i],
-                    recordingStartLocal: report.recordingStartLocal,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-
-        // 5. Interactive Primary Charts (tap to expand / overlay compare)
-        _InteractiveChartCard(
-          series: report.chart1,
-          onExpand: () => _openFullscreenChart(
-            context,
-            allSeries: allSeries,
-            primaryIndex: 0,
-            subtitle: session?.title ?? report.title,
-          ),
-        ),
-        const SizedBox(height: 12),
-        _InteractiveChartCard(
-          series: report.chart2,
-          onExpand: () => _openFullscreenChart(
-            context,
-            allSeries: allSeries,
-            primaryIndex: 1,
-            subtitle: session?.title ?? report.title,
-          ),
-        ),
-        if (allSeries.length > 2) ...[
-          const SizedBox(height: 10),
-          CorosCard(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                const Icon(Icons.layers, size: 16, color: CorosColors.sky),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Comparer ${allSeries.length} courbes (Carre, Vibration, Charge G, Vitesse...)',
-                    style: CorosText.subLabel,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: () => _openFullscreenChart(
-                    context,
-                    allSeries: allSeries,
-                    primaryIndex: 0,
-                    overlayIndex: 1,
-                    subtitle: session?.title ?? report.title,
-                  ),
-                  child: const Text(
-                    'Superposer',
-                    style: TextStyle(
-                      color: CorosColors.sky,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-
-        // 6. Interactive Turns or Runs Detail List
-        if ((isAlpine || isFreeride) && report.turns.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          _TurnsDetailCard(
-            turns: report.turns,
-            segments: turnSegments,
-            isAlpine: isAlpine,
-            onTapTurn: openTurnZoom,
-          ),
-        ] else if (report.runs.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          CorosCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _CardHeader(
-                  icon: Icons.terrain_rounded,
-                  iconColor: CorosColors.pillGreenText,
-                  title: 'Détail des ${report.runs.length} '
-                      '${report.runs.length > 1 ? 'descentes' : 'descente'}',
-                ),
-                const SizedBox(height: 10),
-                for (var i = 0; i < report.runs.length; i++) ...[
-                  if (i > 0) const Divider(height: 14, color: CorosColors.grid),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: report.geoMapData == null
-                        ? null
-                        : () => _openFullscreenMap(
-                              context,
-                              geoData: report.geoMapData!,
-                              title: session?.title ?? report.title,
-                              initialRunIndex: report.runs[i].runIndex,
-                            ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Text(
-                                      'Descente #${report.runs[i].runIndex}',
-                                      style: const TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: CorosColors.text,
-                                        fontFeatures: [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    CorosPill(
-                                      label:
-                                          'Pente ${report.runs[i].meanSlopeDeg.toStringAsFixed(1)}°',
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                _MetaChipRow(
-                                  items: [
-                                    _MetaStat(
-                                      value:
-                                          '${(report.runs[i].distanceM / 1000.0).toStringAsFixed(2)} km',
-                                    ),
-                                    _MetaStat(
-                                      label: 'D-',
-                                      value:
-                                          '${report.runs[i].verticalDropM.round()} m',
-                                    ),
-                                    _MetaStat(
-                                      value: formatElapsedHuman(
-                                        report.runs[i].durationS,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
+                  const SizedBox(height: 14),
+                  const Divider(height: 1, color: CorosColors.grid),
+                  const SizedBox(height: 14),
+                  _KpiGrid3(items: hero.gridItems),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (report.stravaSummary != null)
+                        ElevatedButton.icon(
+                          onPressed: () =>
+                              _copyStrava(context, report.stravaSummary!),
+                          icon: const Icon(Icons.copy, size: 15),
+                          label: const Text('Copier Strava'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CorosColors.corosRed,
+                            foregroundColor: CorosColors.text,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
+                        ),
+                      if (report.sourceTrack != null)
+                        Builder(
+                          builder: (btnCtx) => ElevatedButton.icon(
+                            onPressed: () =>
+                                controller.exportAndShareCurrentReportFit(
+                              sharePositionOrigin: _rectFromContext(btnCtx),
+                            ),
+                            icon: const Icon(Icons.ios_share, size: 15),
+                            label: const Text('Partager .fit'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF143044),
+                              foregroundColor: CorosColors.sky,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (report.sourceTrack != null)
+                        Builder(
+                          builder: (btnCtx) => ElevatedButton.icon(
+                            onPressed: () =>
+                                controller.exportAndShareCurrentReportGpx(
+                              sharePositionOrigin: _rectFromContext(btnCtx),
+                            ),
+                            icon: const Icon(Icons.route, size: 15),
+                            label: const Text('.gpx'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: CorosColors.buttonBg,
+                              foregroundColor: CorosColors.text,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (report.sourceSlpBytes != null)
+                        Builder(
+                          builder: (btnCtx) => ElevatedButton.icon(
+                            onPressed: () =>
+                                controller.exportAndShareCurrentReportSlp(
+                              sharePositionOrigin: _rectFromContext(btnCtx),
+                            ),
+                            icon: const Icon(Icons.memory, size: 15),
+                            label: const Text('.slp'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: CorosColors.buttonBg,
+                              foregroundColor: CorosColors.text,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // 2b. Discipline-specific summary cards (`docs/model.md` § 9)
+            if (isFreeride && ins?.freeride != null) ...[
+              FreerideSummaryCard(insights: ins!.freeride!),
+              const SizedBox(height: 12),
+            ],
+            if (isFreestyle && ins?.freestyle != null) ...[
+              FreestyleSummaryCard(insights: ins!.freestyle!),
+              const SizedBox(height: 12),
+            ],
+            if (isTouring && ins?.rando != null) ...[
+              RandoSummaryCard(insights: ins!.rando!),
+              const SizedBox(height: 12),
+            ],
+            if (isNordic && ins?.nordic != null) ...[
+              NordicSummaryCard(
+                insights: ins!.nordic!,
+                isSkating: discipline == SkiDiscipline.crossCountrySkate,
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // 2c. Alpine Piste only: 4 Sub-scores, Diagnostic Piste & Turn Chronology
+            if (isAlpine &&
+                report.sessionSummary != null &&
+                report.sessionSummary!.turns.isNotEmpty) ...[
+              _SubscoresCard(summary: report.sessionSummary!),
+              const SizedBox(height: 12),
+            ],
+            if (isAlpine && report.pisteDiagnostic != null) ...[
+              _PisteDiagnosticCard(diagnostic: report.pisteDiagnostic!),
+              const SizedBox(height: 12),
+            ],
+            if (isAlpine && report.turns.isNotEmpty) ...[
+              _TurnChronologyStrip(
+                turns: report.turns,
+                segments: turnSegments,
+                focusRuleId: report.pisteDiagnostic?.focus?.ruleId,
+                onTapTurn: openTurnZoom,
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // 3. Coach Slope Tips (Alpine Piste only — avoids carving penalties in Freeride/Nordic)
+            if (isAlpine && report.coachTips.isNotEmpty) ...[
+              CorosCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const _CardHeader(
+                      icon: Icons.track_changes,
+                      iconColor: CorosColors.pillGreenText,
+                      title: 'Coach Slope · Conseils Techniques',
+                    ),
+                    const SizedBox(height: 12),
+                    for (var i = 0; i < report.coachTips.length; i++) ...[
+                      if (i > 0)
+                        const Divider(height: 20, color: CorosColors.grid),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                '${report.runs[i].maxSpeedKmh.toStringAsFixed(1)} km/h',
-                                style: const TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w700,
-                                  color: CorosColors.pillGreenText,
-                                  fontFeatures: [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                              Expanded(
+                                child: Text(
+                                  report.coachTips[i].title,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: CorosColors.text,
+                                    height: 1.3,
+                                  ),
                                 ),
                               ),
-                              Text(
-                                'moy ${report.runs[i].avgSpeedKmh.toStringAsFixed(1)}',
-                                style: CorosText.subLabel,
+                              const SizedBox(width: 10),
+                              CorosPill(
+                                label: report.coachTips[i].metricBadge,
+                                tone: switch (report.coachTips[i].severity) {
+                                  'high' => PillTone.red,
+                                  'positive' => PillTone.green,
+                                  _ => PillTone.amber,
+                                },
                               ),
                             ],
                           ),
-                          if (report.geoMapData != null) ...[
-                            const SizedBox(width: 4),
-                            const Icon(
-                              Icons.chevron_right,
-                              size: 16,
+                          const SizedBox(height: 6),
+                          Text(
+                            report.coachTips[i].detail,
+                            style: const TextStyle(
+                              fontSize: 12.5,
                               color: CorosColors.muted,
+                              height: 1.42,
                             ),
-                          ],
+                          ),
                         ],
                       ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // 4. Jumps & Falls Card (Alpine / Freeride / Freestyle)
+            if (!isNordic &&
+                !isTouring &&
+                (report.jumps.isNotEmpty || report.falls.isNotEmpty)) ...[
+              CorosCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _CardHeader(
+                      icon: Icons.bolt_rounded,
+                      iconColor: CorosColors.sky,
+                      title: isFreeride
+                          ? 'Drops, Sauts-virages & Chutes'
+                          : 'Sauts, Figures & Chutes',
                     ),
-                  ),
-                ],
-              ],
+                    const SizedBox(height: 12),
+                    for (var i = 0; i < report.jumps.length; i++) ...[
+                      if (i > 0)
+                        const Divider(height: 20, color: CorosColors.grid),
+                      _JumpEventTile(
+                        jump: report.jumps[i],
+                        recordingStartLocal: report.recordingStartLocal,
+                      ),
+                    ],
+                    for (var i = 0; i < report.falls.length; i++) ...[
+                      if (i > 0 || report.jumps.isNotEmpty)
+                        const Divider(height: 20, color: CorosColors.grid),
+                      _FallEventTile(
+                        fall: report.falls[i],
+                        recordingStartLocal: report.recordingStartLocal,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            // 5. Interactive Primary Charts (tap to expand / overlay compare)
+            _InteractiveChartCard(
+              series: report.chart1,
+              onExpand: () => _openFullscreenChart(
+                context,
+                allSeries: allSeries,
+                primaryIndex: 0,
+                subtitle: session?.title ?? report.title,
+              ),
             ),
-          ),
-        ],
-      ],
-    ),
+            const SizedBox(height: 12),
+            _InteractiveChartCard(
+              series: report.chart2,
+              onExpand: () => _openFullscreenChart(
+                context,
+                allSeries: allSeries,
+                primaryIndex: 1,
+                subtitle: session?.title ?? report.title,
+              ),
+            ),
+            if (allSeries.length > 2) ...[
+              const SizedBox(height: 10),
+              CorosCard(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(
+                  children: [
+                    const Icon(Icons.layers, size: 16, color: CorosColors.sky),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Comparer ${allSeries.length} courbes (Carre, Vibration, Charge G, Vitesse...)',
+                        style: CorosText.subLabel,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () => _openFullscreenChart(
+                        context,
+                        allSeries: allSeries,
+                        primaryIndex: 0,
+                        overlayIndex: 1,
+                        subtitle: session?.title ?? report.title,
+                      ),
+                      child: const Text(
+                        'Superposer',
+                        style: TextStyle(
+                          color: CorosColors.sky,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            // 6. Interactive Turns or Runs Detail List
+            if ((isAlpine || isFreeride) && report.turns.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _TurnsDetailCard(
+                turns: report.turns,
+                segments: turnSegments,
+                isAlpine: isAlpine,
+                onTapTurn: openTurnZoom,
+              ),
+            ] else if (report.runs.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              CorosCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _CardHeader(
+                      icon: Icons.terrain_rounded,
+                      iconColor: CorosColors.pillGreenText,
+                      title: 'Détail des ${report.runs.length} '
+                          '${report.runs.length > 1 ? 'descentes' : 'descente'}',
+                    ),
+                    const SizedBox(height: 10),
+                    for (var i = 0; i < report.runs.length; i++) ...[
+                      if (i > 0)
+                        const Divider(height: 14, color: CorosColors.grid),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: report.geoMapData == null
+                            ? null
+                            : () => _openFullscreenMap(
+                                  context,
+                                  geoData: report.geoMapData!,
+                                  title: session?.title ?? report.title,
+                                  initialRunIndex: report.runs[i].runIndex,
+                                ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Text(
+                                          'Descente #${report.runs[i].runIndex}',
+                                          style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: CorosColors.text,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        CorosPill(
+                                          label:
+                                              'Pente ${report.runs[i].meanSlopeDeg.toStringAsFixed(1)}°',
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    _MetaChipRow(
+                                      items: [
+                                        _MetaStat(
+                                          value:
+                                              '${(report.runs[i].distanceM / 1000.0).toStringAsFixed(2)} km',
+                                        ),
+                                        _MetaStat(
+                                          label: 'D-',
+                                          value:
+                                              '${report.runs[i].verticalDropM.round()} m',
+                                        ),
+                                        _MetaStat(
+                                          value: formatElapsedHuman(
+                                            report.runs[i].durationS,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  Text(
+                                    '${report.runs[i].maxSpeedKmh.toStringAsFixed(1)} km/h',
+                                    style: const TextStyle(
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w700,
+                                      color: CorosColors.pillGreenText,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    'moy ${report.runs[i].avgSpeedKmh.toStringAsFixed(1)}',
+                                    style: CorosText.subLabel,
+                                  ),
+                                ],
+                              ),
+                              if (report.geoMapData != null) ...[
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.chevron_right,
+                                  size: 16,
+                                  color: CorosColors.muted,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
         if (bottomInset > 0)
           Positioned(
             left: 0,
@@ -1278,9 +1285,8 @@ class _MetaChipRow extends StatelessWidget {
                   item.value,
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: item.label != null
-                        ? FontWeight.w600
-                        : FontWeight.w500,
+                    fontWeight:
+                        item.label != null ? FontWeight.w600 : FontWeight.w500,
                     color: item.valueColor ?? CorosColors.titleText,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
@@ -1513,7 +1519,9 @@ List<_TurnSegment> _groupTurnsIntoSegments({
 
   // Fallback: split by natural pauses (> 25 s gap between consecutive turns).
   const pauseThresholdS = 25.0;
-  final chunks = <List<TurnMetrics>>[<TurnMetrics>[turns.first]];
+  final chunks = <List<TurnMetrics>>[
+    <TurnMetrics>[turns.first]
+  ];
   for (var i = 1; i < turns.length; i++) {
     final gap = turns[i].tStartS - turns[i - 1].tEndS;
     if (gap > pauseThresholdS) {

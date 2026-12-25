@@ -169,23 +169,23 @@ BootCalibration calibrateSensorToBoot(
   var activeIndices = <int>[
     if (useSki)
       for (final i in skiIndices)
-        if (perpNorm[i] >= minTurnRateRads) i
-    else
-      for (var i = 0; i < n; i++)
-        if (perpNorm[i] >= minTurnRateRads) i,
+        if (perpNorm[i] >= minTurnRateRads)
+          i
+        else
+          for (var i = 0; i < n; i++)
+            if (perpNorm[i] >= minTurnRateRads) i,
   ];
   if (activeIndices.length < 20) {
-    final pool = useSki
-        ? [for (final i in skiIndices) perpNorm[i]]
-        : perpNorm;
+    final pool = useSki ? [for (final i in skiIndices) perpNorm[i]] : perpNorm;
     final thresh = percentile(pool, 60.0);
     activeIndices = <int>[
       if (useSki)
         for (final i in skiIndices)
-          if (perpNorm[i] >= thresh) i
-      else
-        for (var i = 0; i < n; i++)
-          if (perpNorm[i] >= thresh) i,
+          if (perpNorm[i] >= thresh)
+            i
+          else
+            for (var i = 0; i < n; i++)
+              if (perpNorm[i] >= thresh) i,
     ];
   }
   if (activeIndices.isEmpty) {
@@ -523,7 +523,9 @@ class ClockSynchronizer {
         wrapRepaired++;
         final dUnwrapped = d + uint32UsWrapS;
         cleanT[i] = cleanT[i - 1] +
-            (dUnwrapped > 0.0 && dUnwrapped <= maxValidDtS ? dUnwrapped : nomDt);
+            (dUnwrapped > 0.0 && dUnwrapped <= maxValidDtS
+                ? dUnwrapped
+                : nomDt);
       } else {
         jumpsRepaired++;
         cleanT[i] = cleanT[i - 1] + nomDt;

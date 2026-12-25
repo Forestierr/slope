@@ -708,7 +708,8 @@ class LiveTelemetryEngine {
     required int vibRmsMg,
     bool isAutoPaused = false,
   }) {
-    final rawDt = _prevSampleS != null ? (timeS - _prevSampleS!) : (1.0 / 104.0);
+    final rawDt =
+        _prevSampleS != null ? (timeS - _prevSampleS!) : (1.0 / 104.0);
     final hasTimeGap = _prevSampleS != null && (rawDt <= 0.0 || rawDt > 0.15);
     final dt = rawDt.clamp(0.0, 0.25);
     _prevSampleS = timeS;

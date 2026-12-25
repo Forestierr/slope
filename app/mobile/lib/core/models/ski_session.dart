@@ -83,9 +83,8 @@ class SkiGear {
 
   factory SkiGear.fromJson(Map<String, Object?> json) {
     final rawName = (json['name'] as String?) ?? 'Skis Piste';
-    final normalizedName = rawName == 'Skis Alpin Principaux'
-        ? 'Skis Alpins Principaux'
-        : rawName;
+    final normalizedName =
+        rawName == 'Skis Alpin Principaux' ? 'Skis Alpins Principaux' : rawName;
     return SkiGear(
       id: (json['id'] as String?) ?? 'gear_default',
       name: normalizedName,

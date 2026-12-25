@@ -1120,7 +1120,15 @@ WalkStepSummary detectWalkingSteps(
     }
   }
 
-  final cands = <(int i0, int pk, int hsIdx, double tSw, double tHs, double swDps, double hsG)>[];
+  final cands = <(
+    int i0,
+    int pk,
+    int hsIdx,
+    double tSw,
+    double tHs,
+    double swDps,
+    double hsG
+  )>[];
   var i = 0;
   while (i < n) {
     if (!allowed[i] || gyroBRads[i].y > -minSwingPitchRads) {
@@ -1197,7 +1205,8 @@ WalkStepSummary detectWalkingSteps(
   var k = 0;
   while (k < cands.length) {
     var m = k;
-    while (m + 1 < cands.length && (cands[m + 1].$4 - cands[m].$4) <= maxStrideS) {
+    while (
+        m + 1 < cands.length && (cands[m + 1].$4 - cands[m].$4) <= maxStrideS) {
       m++;
     }
     final boutLen = m - k + 1;
@@ -1446,9 +1455,7 @@ List<CoachTip> generateCoachTips(
       CoachTip(
         category: 'falls',
         severity: 'high',
-        title: nFalls == 1
-            ? '1 chute détectée'
-            : '$nFalls chutes détectées',
+        title: nFalls == 1 ? '1 chute détectée' : '$nFalls chutes détectées',
         detail: 'Impact max ${f0.impactG.toStringAsFixed(1)} g à '
             '$when (${f0.causeHint}). '
             'Vérifie l\'accroche des carres sur ce passage.',

@@ -68,7 +68,8 @@ class CorosPill extends StatelessWidget {
     };
 
     return Container(
-      constraints: minWidth != null ? BoxConstraints(minWidth: minWidth!) : null,
+      constraints:
+          minWidth != null ? BoxConstraints(minWidth: minWidth!) : null,
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
         color: bg,

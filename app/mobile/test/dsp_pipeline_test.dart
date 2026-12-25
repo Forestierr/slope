@@ -463,7 +463,8 @@ void main() {
                 tVal -= uint32UsWrapS;
               }
               tRaw.add(tVal);
-              accRaw.add(Vec3(0.01 * idx, 0.02 * idx, SlopeProtocol.gravityMps2));
+              accRaw
+                  .add(Vec3(0.01 * idx, 0.02 * idx, SlopeProtocol.gravityMps2));
               gyrRaw.add(Vec3(0.001 * idx, 0.0, 0.0));
               vibRaw.add(0.1);
             }
