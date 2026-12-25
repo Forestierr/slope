@@ -470,6 +470,7 @@ class LiveSessionMetrics {
 class LiveTelemetryEngine {
   // Kinematics
   double? _speedKmh;
+  double? _lastSpeedFixS;
   double _maxSpeedKmh = 0.0;
   double? _altitudeM;
   double? _altAnchorM;
@@ -511,6 +512,7 @@ class LiveTelemetryEngine {
 
   // Online jump detector (freefall OR vib_collapse + >= 16g saturation)
   bool _inAir = false;
+  bool _airHadFreefall = false;
   double _airStartS = 0.0;
   double _airYawDeg = 0.0;
   double _airPitchDeg = 0.0;
@@ -554,6 +556,7 @@ class LiveTelemetryEngine {
 
   void reset() {
     _speedKmh = null;
+    _lastSpeedFixS = null;
     _maxSpeedKmh = 0.0;
     _altitudeM = null;
     _altAnchorM = null;
@@ -591,6 +594,7 @@ class LiveTelemetryEngine {
     _recentPitchDeg.clear();
 
     _inAir = false;
+    _airHadFreefall = false;
     _airStartS = 0.0;
     _airYawDeg = 0.0;
     _airPitchDeg = 0.0;
@@ -647,6 +651,7 @@ class LiveTelemetryEngine {
     if (speedMps != null && speedMps.isFinite && speedMps >= 0) {
       final kmh = speedMps * 3.6;
       _speedKmh = kmh;
+      _lastSpeedFixS = timeS;
       if (kmh > _maxSpeedKmh) {
         _maxSpeedKmh = kmh;
       }
@@ -703,9 +708,9 @@ class LiveTelemetryEngine {
     required int vibRmsMg,
     bool isAutoPaused = false,
   }) {
-    final dt = _prevSampleS != null
-        ? (timeS - _prevSampleS!).clamp(0.0, 0.25)
-        : (1.0 / 104.0);
+    final rawDt = _prevSampleS != null ? (timeS - _prevSampleS!) : (1.0 / 104.0);
+    final hasTimeGap = _prevSampleS != null && (rawDt <= 0.0 || rawDt > 0.15);
+    final dt = rawDt.clamp(0.0, 0.25);
     _prevSampleS = timeS;
 
     final accNormG = accelG.norm;
@@ -773,8 +778,9 @@ class LiveTelemetryEngine {
       final dur = timeS - _turnStartS;
       if (dur >= 0.40 && _turnPeakEdgeDeg >= 15.0 && _turnVibCount > 0) {
         final meanVib = _turnVibSumMg / _turnVibCount;
+        // Calibrated for real winter snow boot vibrations (~350 mg clean carving .. ~1500 mg skidding).
         final carvingPct =
-            ((1.0 - (meanVib - 60.0) / 240.0).clamp(0.0, 1.0)) * 100.0;
+            ((1.0 - (meanVib - 350.0) / 1150.0).clamp(0.0, 1.0)) * 100.0;
         _turnsCount++;
         _lastTurnEdgeDeg = _turnPeakEdgeDeg;
         if (_maxEdgeDeg == null || _turnPeakEdgeDeg > _maxEdgeDeg!) {
@@ -798,23 +804,46 @@ class LiveTelemetryEngine {
     }
 
     // 3. Online Jump detection (freefall OR vib_collapse during 3D rotation + >= 16g)
+    // Rejects walking footsteps (speed < 10.8 km/h when known, or vib_collapse without >= 120° rotation)
+    // and breaks airborne tracking on any BLE timestamp gap (> 0.15 s) or airtime > 4.0 s.
+    final hasFreshSpeed = _speedKmh != null &&
+        _lastSpeedFixS != null &&
+        (timeS - _lastSpeedFixS!).abs() <= 5.0;
+    final speedOkForJump = !hasFreshSpeed || _speedKmh! >= 10.8;
+    final isFreefallSample = accNormG < 0.35;
+    final isRotAirSample = vibG < 0.025 && spinFlipOmegaRads >= 3.0;
     final isAirSample = !isAutoPaused &&
-        (accNormG < 0.35 || (vibG < 0.025 && spinFlipOmegaRads >= 3.0));
+        !hasTimeGap &&
+        speedOkForJump &&
+        (isFreefallSample || isRotAirSample);
     if (isAirSample) {
       if (!_inAir) {
         _inAir = true;
+        _airHadFreefall = false;
         _airStartS = timeS;
         _airYawDeg = 0.0;
         _airPitchDeg = 0.0;
         _airRollDeg = 0.0;
+      }
+      if (isFreefallSample) {
+        _airHadFreefall = true;
       }
       _airRollDeg += gyroDps.x * dt;
       _airPitchDeg += gyroDps.y * dt;
       _airYawDeg += gyroDps.z * dt;
     } else if (_inAir) {
       final airDur = timeS - _airStartS;
+      final hadFreefall = _airHadFreefall;
       _inAir = false;
-      if (airDur >= 0.25) {
+      _airHadFreefall = false;
+      final maxRotDeg = math.max(
+        _airRollDeg.abs(),
+        math.max(_airPitchDeg.abs(), _airYawDeg.abs()),
+      );
+      if (!hasTimeGap &&
+          airDur >= 0.25 &&
+          airDur <= 4.0 &&
+          (hadFreefall || maxRotDeg >= 120.0)) {
         _pendingLandingCheck = true;
         _pendingAirTimeS = airDur;
         _pendingLandingDeadlineS = timeS + 0.35;

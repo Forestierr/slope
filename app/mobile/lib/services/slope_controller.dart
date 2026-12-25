@@ -121,6 +121,8 @@ class _ActiveSensor {
 
   SensorConnectionSnapshot snapshot;
   int? lastSeq;
+  int? lastT0Us;
+  int wrap32Count = 0;
 
   Future<void> cancelSubscriptions() async {
     for (final sub in subscriptions) {
@@ -616,6 +618,10 @@ class SlopeController extends ChangeNotifier {
     bool isReconnect = false,
   }) async {
     _cancelReconnect(side);
+    final previous = _sensors.remove(side);
+    if (previous != null) {
+      await previous.cancelSubscriptions();
+    }
     final active = _ActiveSensor(
       side: side,
       handle: handle,
@@ -922,6 +928,9 @@ class SlopeController extends ChangeNotifier {
   }
 
   void _handleStatusBytes(_ActiveSensor active, Uint8List bytes) {
+    if (_sensors[active.side] != active) {
+      return;
+    }
     try {
       final status = parseStatusPayload(bytes);
       active.snapshot = active.snapshot.copyWith(status: status);
@@ -973,9 +982,17 @@ class SlopeController extends ChangeNotifier {
   }
 
   void _handleLiveDataBytes(_ActiveSensor active, Uint8List bytes) {
+    if (_sensors[active.side] != active) {
+      return;
+    }
     try {
       final packet = parseLivePacket(bytes);
       if (packet.samples.isEmpty) {
+        return;
+      }
+
+      // Guard against duplicate BLE notifications (e.g. CoreBluetooth/FBP replay on reconnect).
+      if (active.lastSeq == packet.seq && active.lastT0Us == packet.t0Us) {
         return;
       }
 
@@ -990,7 +1007,13 @@ class SlopeController extends ChangeNotifier {
           }
         }
       }
+      if (active.lastT0Us != null &&
+          packet.t0Us < active.lastT0Us! &&
+          (active.lastT0Us! - packet.t0Us) > 0x80000000) {
+        active.wrap32Count++;
+      }
       active.lastSeq = packet.seq;
+      active.lastT0Us = packet.t0Us;
 
       final isPrimarySide = active.side == BootSide.right ||
           !_sensors.containsKey(BootSide.right);
@@ -1015,13 +1038,32 @@ class SlopeController extends ChangeNotifier {
             statusPressPa.isFinite &&
             statusPressPa > 0.0;
 
+        final nowPhoneS = _monotonicClock.elapsedMicroseconds * 1e-6;
+        final dtS = packet.dtUs > 0
+            ? packet.dtUs * 1e-6
+            : (1.0 / SlopeProtocol.streamOdrHz);
+        final hasSync = active.clockSync.hasExchange;
+        final t0Sens32S = packet.t0Us * 1e-6;
+        final t0Sens64S = hasSync
+            ? active.clockSync.unwrapSensorTimestamp32(t0Sens32S)
+            : (t0Sens32S + active.wrap32Count * uint32UsWrapS);
+
         for (var k = 0; k < packet.samples.length; k++) {
           final s = packet.samples[k];
-          final tSensS = (packet.t0Us + k * packet.dtUs) * 1e-6;
-          final tPhoneS = active.clockSync.mapSingle(tSensS);
+          final double tPhoneS;
+          if (hasSync) {
+            tPhoneS = active.clockSync.mapSingle(t0Sens64S + k * dtS);
+          } else {
+            // Before the first Sync exchange completes (e.g. right after reconnect),
+            // anchor samples on the phone monotonic clock instead of raw sensor uptime.
+            tPhoneS = nowPhoneS - (packet.samples.length - 1 - k) * dtS;
+          }
 
           if (recBuf != null) {
-            recBuf.t.add(tPhoneS);
+            final safeT = (recBuf.t.isNotEmpty && tPhoneS <= recBuf.t.last)
+                ? recBuf.t.last + dtS
+                : tPhoneS;
+            recBuf.t.add(safeT);
             recBuf.acc.add(s.accelMps2);
             recBuf.gyr.add(s.gyroRads);
             recBuf.vib.add(s.vibRmsMps2);
@@ -1118,6 +1160,9 @@ class SlopeController extends ChangeNotifier {
   }
 
   void _handleSyncBytes(_ActiveSensor active, Uint8List bytes) {
+    if (_sensors[active.side] != active) {
+      return;
+    }
     try {
       final frame = parseSyncFrame(bytes);
       final t3Us = _monotonicClock.elapsedMicroseconds;

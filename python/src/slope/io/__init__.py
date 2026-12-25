@@ -239,6 +239,102 @@ def decode_slp_bytes(raw: bytes, verify_crc: bool = True) -> ImuStream:
     )
 
 
+@dataclass(frozen=True)
+class SanitizeReport:
+    """Bilan du nettoyage d'un flux `.slp` (déduplication BLE et réparation des timestamps)."""
+
+    original_samples: int
+    cleaned_samples: int
+    duplicate_packets_removed: int
+    wrap32_repaired: int
+    timestamp_jumps_repaired: int
+
+
+def sanitize_imu_stream(
+    stream: ImuStream,
+    live_packet_samples: int = 10,
+    max_valid_dt_s: float = 2.0,
+) -> tuple[ImuStream, SanitizeReport]:
+    """Nettoie un flux `ImuStream` issu d'une capture BLE live potentiellement corrompue.
+
+    1. Supprime les paquets BLE de `live_packet_samples` (10 éch.) dupliqués à l'identique
+       suite à un double abonnement sur reconnexion.
+    2. Répare les retours arrière causés par le débordement 32 bits (`2^32 µs = 4294.967296 s`)
+       ou par une désynchronisation d'horloge après redémarrage capteur, en garantissant une base
+       temporelle strictement monotone.
+    3. Laisse strictement inchangé tout flux déjà propre et monotone.
+    """
+    n_orig = len(stream.t_s)
+    if n_orig < 2:
+        return stream, SanitizeReport(n_orig, n_orig, 0, 0, 0)
+
+    # 1. Détection et suppression des paquets 10-échantillons consécutifs strictement identiques
+    dup_pkts = 0
+    keep_mask = np.ones(n_orig, dtype=np.bool_)
+    n_pkts = n_orig // live_packet_samples
+    if n_pkts >= 2:
+        p_acc = stream.accel_mps2[: n_pkts * live_packet_samples].reshape(n_pkts, live_packet_samples, 3)
+        p_gyr = stream.gyro_rads[: n_pkts * live_packet_samples].reshape(n_pkts, live_packet_samples, 3)
+        p_vib = stream.vib_rms_mps2[: n_pkts * live_packet_samples].reshape(n_pkts, live_packet_samples)
+        same_acc = np.all(p_acc[1:] == p_acc[:-1], axis=(1, 2))
+        same_gyr = np.all(p_gyr[1:] == p_gyr[:-1], axis=(1, 2))
+        same_vib = np.all(p_vib[1:] == p_vib[:-1], axis=1)
+        dup_flags = same_acc & same_gyr & same_vib
+        dup_pkts = int(np.sum(dup_flags))
+        if dup_pkts > 0:
+            for p_idx in np.flatnonzero(dup_flags):
+                i0 = int(p_idx + 1) * live_packet_samples
+                keep_mask[i0 : i0 + live_packet_samples] = False
+
+    t_s = stream.t_s[keep_mask].copy()
+    acc = stream.accel_mps2[keep_mask]
+    gyr = stream.gyro_rads[keep_mask]
+    vib = stream.vib_rms_mps2[keep_mask]
+    press = stream.pressure_pa[keep_mask] if stream.pressure_pa is not None else None
+
+    # 2. Réparation des wraps 32 bits et discontinuités temporelles
+    wrap32_s = (2**32) * 1e-6
+    dt = np.diff(t_s)
+    wrap_repaired = 0
+    jumps_repaired = 0
+
+    if np.any(dt <= 0.0) or np.any(dt > max_valid_dt_s):
+        valid_dts = dt[(dt > 1e-4) & (dt < 0.05)]
+        nom_dt = float(np.median(valid_dts)) if len(valid_dts) > 0 else (1.0 / STREAM_ODR_HZ)
+        t_clean = np.empty_like(t_s)
+        t_clean[0] = t_s[0]
+        for i in range(1, len(t_s)):
+            d = float(t_s[i] - t_s[i - 1])
+            if 0.0 < d <= max_valid_dt_s:
+                t_clean[i] = t_clean[i - 1] + d
+            elif abs(d + wrap32_s) <= 2.0:
+                wrap_repaired += 1
+                d_unwrapped = d + wrap32_s
+                t_clean[i] = t_clean[i - 1] + (d_unwrapped if 0.0 < d_unwrapped <= max_valid_dt_s else nom_dt)
+            else:
+                jumps_repaired += 1
+                t_clean[i] = t_clean[i - 1] + nom_dt
+        t_s = t_clean
+
+    cleaned = ImuStream(
+        t_s=t_s,
+        accel_mps2=acc,
+        gyro_rads=gyr,
+        vib_rms_mps2=vib,
+        boot_side=stream.boot_side,
+        is_simulated=stream.is_simulated,
+        pressure_pa=press,
+    )
+    report = SanitizeReport(
+        original_samples=n_orig,
+        cleaned_samples=len(t_s),
+        duplicate_packets_removed=dup_pkts,
+        wrap32_repaired=wrap_repaired,
+        timestamp_jumps_repaired=jumps_repaired,
+    )
+    return cleaned, report
+
+
 def parse_live_packet(payload: bytes) -> ImuStream:
     """Décode un paquet BLE `SlopeLivePacket` (jusqu'à 150 octets) reçu en notification."""
     if len(payload) < LIVE_HEADER_SIZE:

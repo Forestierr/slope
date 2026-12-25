@@ -65,3 +65,21 @@ data/raw/YYYY-MM-DD_<station>/
 - **Précision temporelle de l'inflexion ($\theta_{\text{carre}} = 0^\circ$)** : erreur médiane $< 80\text{ ms}$ face au passage à ski plat visible à la caméra.
 - **Séparation Carving vs Dérapage** : AUC-ROC $> 0,90$ entre les virages étiquetés *coupés* et *dérapés* sur piste damée.
 - **Tenue au froid** : aucune coupure ni corruption CRC-16 après $20\text{ h}$ cumulées à $-15\,^\circ\text{C}$ (test congélateur préalable).
+
+---
+
+## 6. Retours terrain enregistrés & correctifs associés
+
+### Session #1 — Gryon (25 déc. 2026 · 08h47–11h36 CET, 27 descentes, 3 662 m D−)
+- **Configuration** : mono-capteur `SLOPE-R` porté sur la chaussure **gauche**, flux BLE live sauvegardé en `.slp` (`63 712` blocs, `0` erreur CRC-16) + montre `.fit`.
+- **Validations matérielles** :
+  - Chaîne DSP $416 \to 104\text{ Hz}$ validée : plancher de bruit vibratoire `50–190 Hz` à **$8\text{ mg}$** au repos, **$16\text{ mg}$** en télésiège, **$181\text{ mg}$** en glisse lente, **$701\text{ mg}$** en glisse moyenne et **$1013\text{ mg}$** à haute vitesse ($> 12\text{ m/s}$).
+  - Un seul échantillon saturé à $16{,}0\,g$ sur toute la matinée ; ODR réel mesuré à **$101{,}43\text{ Hz}$** (tolérance RC interne LSM6DS3).
+  - Auto-calibrage $R_{B \leftarrow S}$ insensible au côté L/R en mono-capteur (corrélation positive vérifiée entre $\theta_{\text{carre}}$ et la courbure GPS $-\dot{\psi}_{\text{GPS}}$).
+- **Bugs identifiés et corrigés** :
+  1. **Wrap 32 bits (`4294,97 s`) + double souscription BLE sur reconnexion** (`slope_controller.dart`, `calibration.dart`, `io/__init__.py`) : provoquait `21 449` paquets dupliqués, des sauts de `±6801 s`, un échec d'alignement GPS (`Carre 67,5°` au lieu de `~41°`) et un faux saut `1438,60 s · Backflip 52380`.
+  2. **Faux sauts en marchant (`vib_collapse`)** (`jumps.py`, `metrics.dart`, `live_telemetry.dart`) : 41 pas en chaussures de ski détectés comme sauts ; corrigé par filtrage `SKIING` / vitesse $\ge 3\text{ m/s}$, rupture sur trou temporel, plafond $4\text{ s}$ et rotation $\ge 120^\circ$ en mode `vib_collapse` (retrouve les **7 vrais sauts `Straight Air`**).
+  3. **Fausses chutes à l'arrêt / déchaussage** (`falls.py`, `metrics.dart`) : 4 chocs de $7{,}8\text{–}10\,g$ en état `walk` ($< 4\text{ km/h}$) ; corrigé par exigence de glisse active dans les $1{,}5\text{ s}$ avant impact (**0 fausse chute**).
+  4. **Calibration de l'Indice de Carving sur vraie neige** (`metrics/__init__.py`, `metrics.dart`) : $\gamma$ recalibré de `0,22` à `1,15` avec normalisation vitesse (`v / 10 m/s`), car les vraies vibrations neige sur collier rigide sont $3\times\text{ à }5\times$ supérieures aux hypothèses simulées initiales.
+  5. **Calibration $Z_B$/PCA polluée par télésiège/marche & score de rythme** (`calibration`, `metrics`) : filtrage au sol pour $Z_B$, restriction `SKIING` pour la PCA (ratio `0,62 → 0,76`), plafond durée virage `8 s` et score de rythme robuste (IQR/médiane).
+  6. **Ajout de la détection des pas de marche** (`steps.py`, `metrics.dart`) : détecte les foulées en chaussures de ski (balancement $\omega_Y \le -1{,}4\text{ rad/s}$ + choc talon $\ge 1{,}35\,g$ en rafales rythmiques ; `~160 pas` détectés à `80–102 pas/min` sur la sortie).

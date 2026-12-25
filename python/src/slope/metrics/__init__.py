@@ -149,8 +149,9 @@ def segment_turns_and_score(
     active_mask: NDArray[np.bool_] | None = None,
     hysteresis_deg: float = 5.0,
     min_turn_duration_s: float = 0.35,
+    max_turn_duration_s: float = 8.0,
     min_peak_edge_deg: float = 12.0,
-    carving_gamma: float = 0.22,
+    carving_gamma: float = 1.15,
     *,
     rot_wb: NDArray[np.float64] | None = None,
     slope_normals_enu: NDArray[np.float64] | None = None,
@@ -273,7 +274,7 @@ def segment_turns_and_score(
 
     for seg_k, (i0, i1, sign) in enumerate(raw_segments):
         dur = float(t_s[i1] - t_s[i0])
-        if dur < min_turn_duration_s or i1 <= i0 + 3:
+        if dur < min_turn_duration_s or dur > max_turn_duration_s or i1 <= i0 + 3:
             continue
 
         seg_abs = sign * theta_deg[i0 : i1 + 1]
@@ -296,8 +297,19 @@ def segment_turns_and_score(
         mean_load = float(np.mean(accel_g[apex_indices]))
         mean_vib = float(np.mean(vib_g[apex_indices]))
 
-        # Indice de Carving : ratio vibration HF / charge normale
-        ratio = mean_vib / max(1e-3, carving_gamma * mean_load)
+        # Contexte vitesse et normalisation vitesse de E_vib (référence 10 m/s)
+        mean_spd: float | None = None
+        vib_norm_spd: float | None = None
+        if speed_mps is not None:
+            mean_spd = float(np.mean(speed_mps[apex_indices]))
+            speed_factor = float(np.clip(mean_spd / 10.0, 0.6, 1.8))
+            vib_norm_spd = float(mean_vib / max(mean_spd / 10.0, 0.5))
+        else:
+            speed_factor = 1.0
+
+        # Indice de Carving : ratio vibration HF (50-190 Hz) / (gamma * charge * facteur vitesse)
+        # Calibré sur vraie neige hivernale (Gryon : gamma = 1.15 ; carving ~0.3-0.5, dérapage >1.1)
+        ratio = mean_vib / max(1e-3, carving_gamma * mean_load * speed_factor)
         carve_idx = float(np.clip(1.0 - ratio, 0.0, 1.0))
 
         # Temps à plat à cheval sur la transition d'entrée (|theta| < flat_threshold_deg)
@@ -324,13 +336,6 @@ def segment_turns_and_score(
             load_jerk = float(np.sqrt(np.mean(load_jerk_gs[i0 : i_load_peak + 1] ** 2)))
         else:
             load_jerk = 0.0
-
-        # Contexte vitesse et normalisation vitesse de E_vib (référence 10 m/s)
-        mean_spd: float | None = None
-        vib_norm_spd: float | None = None
-        if speed_mps is not None:
-            mean_spd = float(np.mean(speed_mps[apex_indices]))
-            vib_norm_spd = float(mean_vib / max(mean_spd / 10.0, 0.5))
 
         mean_slp: float | None = None
         if slope_deg_arr is not None:
@@ -415,7 +420,14 @@ def segment_turns_and_score(
         symmetry = 0.8
 
     durations = np.array([t.duration_s for t in turns], dtype=np.float64)
-    if len(durations) >= 2:
+    if len(durations) >= 6:
+        # Estimateur robuste (IQR normalisé / médiane) : résiste aux rares transitions atypiques
+        # ou changements de piste sur une journée complète
+        q25, q50, q75 = np.percentile(durations, [25.0, 50.0, 75.0])
+        robust_std = 0.7413 * float(q75 - q25)
+        cv_dur = robust_std / max(float(q50), 1e-3)
+        rhythm = float(np.clip(1.0 - cv_dur, 0.0, 1.0))
+    elif len(durations) >= 2:
         cv_dur = float(np.std(durations) / max(float(np.mean(durations)), 1e-3))
         rhythm = float(np.clip(1.0 - cv_dur, 0.0, 1.0))
     else:

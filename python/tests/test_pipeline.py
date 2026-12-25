@@ -252,6 +252,71 @@ class TestSlopePipeline(unittest.TestCase):
         self.assertGreater(dual.mean_parallel_score_pct, 90.0)
         self.assertAlmostEqual(dual.mean_outside_balance_pct, 50.0, delta=3.0)
 
+    def test_ble_wrap32_reboot_sanitizer_and_walking_steps_regression(self) -> None:
+        from slope import GRAVITY_MPS2
+        from slope.calibration import UINT32_US_WRAP_S
+        from slope.io import ImuStream, sanitize_imu_stream
+        from slope.metrics.falls import detect_falls
+        from slope.metrics.jumps import detect_jumps_and_tricks
+        from slope.metrics.steps import detect_walking_steps
+
+        # 1. ClockSynchronizer : unwrap 32 bits au-delà de 71 min 35 s + reset sur reboot capteur
+        sync = ClockSynchronizer(max_rtt_s=0.050)
+        sync.add_exchange(4400.0, 4390.0, 4400.010)
+        sync.add_exchange(4410.0, 4400.0, 4410.010)
+        t32_wrapped = 4405.0 - UINT32_US_WRAP_S  # ~110.03 s après wrap 32 bits
+        t64_unwrapped = sync.unwrap_sensor_timestamp_32(t32_wrapped)
+        self.assertAlmostEqual(t64_unwrapped, 4405.0, delta=1e-4)
+
+        # Reboot capteur : t2 repart à 5.0 s -> le synchroniseur doit purger l'ancienne époque
+        sync.add_exchange(5000.0, 5.0, 5000.010)
+        mapped = float(sync.map_sensor_to_phone(np.array([10.0]))[0])
+        self.assertAlmostEqual(mapped, 5005.005, delta=0.02)
+
+        # 2. sanitize_imu_stream : déduplique les paquets de 10 éch. et répare un wrap 32 bits
+        fs = 104.0
+        n_pkt = 6
+        base_acc = np.arange(n_pkt * 10 * 3, dtype=np.float64).reshape(n_pkt, 10, 3) * 0.01
+        base_gyr = np.arange(n_pkt * 10 * 3, dtype=np.float64).reshape(n_pkt, 10, 3) * 0.001
+        base_vib = np.full((n_pkt, 10), 0.1, dtype=np.float64)
+        # Dupliquer les 3 derniers paquets (comme sur reconnexion BLE)
+        pkts_acc = np.concatenate([base_acc[:3], np.repeat(base_acc[3:], 2, axis=0)], axis=0).reshape(-1, 3)
+        pkts_gyr = np.concatenate([base_gyr[:3], np.repeat(base_gyr[3:], 2, axis=0)], axis=0).reshape(-1, 3)
+        pkts_vib = np.concatenate([base_vib[:3], np.repeat(base_vib[3:], 2, axis=0)], axis=0).reshape(-1)
+        t_corrupt = np.arange(len(pkts_vib), dtype=np.float64) / fs + 4294.7
+        t_corrupt[40:] -= UINT32_US_WRAP_S  # Wrap 32 bits
+        dirty = ImuStream(t_corrupt, pkts_acc, pkts_gyr, pkts_vib)
+        clean, rep = sanitize_imu_stream(dirty)
+        self.assertEqual(rep.duplicate_packets_removed, 3)
+        self.assertEqual(len(clean.t_s), 60)
+        self.assertGreaterEqual(rep.wrap32_repaired, 1)
+        self.assertTrue(np.all(np.diff(clean.t_s) > 0.0))
+
+        # 3. Marche en chaussures de ski : pas détectés, 0 faux saut, 0 fausse chute sur déchaussage
+        t_w = np.arange(0.0, 20.0, 1.0 / fs)
+        acc_w = np.tile(np.array([0.0, 0.0, GRAVITY_MPS2]), (len(t_w), 1))
+        gyr_w = np.zeros((len(t_w), 3))
+        vib_w = np.full(len(t_w), 0.010 * GRAVITY_MPS2)  # 10 mg en marchant
+        spd_w = np.full(len(t_w), 1.1)  # ~4 km/h
+        # 6 foulées espacées de 1.4 s (swing omega_Y = -3.8 rad/s sur 0.30 s => ~-65° + choc talon 3.5 g)
+        for k in range(6):
+            t0 = 2.0 + k * 1.4
+            m_sw = (t_w >= t0) & (t_w < t0 + 0.30)
+            gyr_w[m_sw, 1] = -3.8
+            m_hs = (t_w >= t0 + 0.32) & (t_w < t0 + 0.38)
+            acc_w[m_hs, 2] = 3.5 * GRAVITY_MPS2
+        # Choc de déchaussage 8.5 g à t=12 s suivi d'un arrêt complet (vitesse marche = 1.1 m/s)
+        acc_w[int(12.0 * fs), 2] = 8.5 * GRAVITY_MPS2
+
+        steps = detect_walking_steps(t_w, acc_w, gyr_w, vib_rms_mps2=vib_w, speed_mps=spd_w)
+        self.assertEqual(steps.strides_count, 6)
+        self.assertEqual(steps.estimated_steps_count, 12)
+        self.assertAlmostEqual(steps.mean_cadence_spm, 85.7, delta=3.0)
+
+        # Aucun faux saut (même sans vitesse GPS !) et aucune fausse chute
+        self.assertEqual(len(detect_jumps_and_tricks(t_w, acc_w, gyr_w, vib_rms_mps2=vib_w)), 0)
+        self.assertEqual(len(detect_falls(t_w, acc_w, gyr_w, vib_rms_mps2=vib_w, speed_mps=spd_w)), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

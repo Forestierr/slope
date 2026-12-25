@@ -56,18 +56,27 @@ def calibrate_sensor_to_boot(
     accel_s_mps2: NDArray[np.float64],
     gyro_s_rads: NDArray[np.float64],
     min_turn_rate_rads: float = 0.35,
+    *,
+    ski_mask: NDArray[np.bool_] | None = None,
+    ground_static_mask: NDArray[np.bool_] | None = None,
 ) -> BootCalibration:
     """Calibre automatiquement la rotation `R_{B <- S}` sans contrainte de pose du clip.
 
     Algorithme en 3 étapes (voir `docs/model.md` § 3) :
-      1. **Axe vertical `Z_B` et biais gyro** : moyennés sur les échantillons statiques au départ.
+      1. **Axe vertical `Z_B` et biais gyro** : moyennés sur les échantillons statiques au sol
+         (hors remontées mécaniques si `ground_static_mask` est fourni).
       2. **Direction longitudinale `+/- X_B` par PCA** : décomposition spectrale de la vitesse
-         angulaire projetée dans le plan orthogonal à `Z_B` pendant les basculements de carre.
+         angulaire projetée dans le plan orthogonal à `Z_B` pendant les basculements de carre
+         (restreinte à `ski_mask` si fourni pour exclure marche et balancement en télésiège).
       3. **Levée d'ambiguïté de signe (180°)** : invariant cinématique d'un virage incliné
          (comme un avion en virage coordonné : `omega_Y_B = -|psi_dot| * sin|phi| < 0` à gauche
          comme à droite lorsque `+X_B` pointe vers l'avant et `+Y_B = Z_B x X_B` vers la gauche).
     """
     static_mask = find_static_mask(accel_s_mps2, gyro_s_rads)
+    if ground_static_mask is not None and len(ground_static_mask) == len(static_mask):
+        refined_static = static_mask & ground_static_mask
+        if int(np.sum(refined_static)) >= 10:
+            static_mask = refined_static
     static_count = int(np.sum(static_mask))
 
     if static_count >= 10:
@@ -89,9 +98,16 @@ def calibrate_sensor_to_boot(
     omega_perp = omega_corr - np.outer(omega_z, z_b_in_s)
 
     perp_norm = np.linalg.norm(omega_perp, axis=-1)
-    active_mask = perp_norm >= min_turn_rate_rads
-    if int(np.sum(active_mask)) < 20:
-        active_mask = perp_norm >= np.percentile(perp_norm, 60.0)
+    use_ski = ski_mask is not None and len(ski_mask) == len(perp_norm) and int(np.sum(ski_mask)) >= 20
+    if use_ski:
+        assert ski_mask is not None
+        active_mask = ski_mask & (perp_norm >= min_turn_rate_rads)
+        if int(np.sum(active_mask)) < 20:
+            active_mask = ski_mask & (perp_norm >= np.percentile(perp_norm[ski_mask], 60.0))
+    else:
+        active_mask = perp_norm >= min_turn_rate_rads
+        if int(np.sum(active_mask)) < 20:
+            active_mask = perp_norm >= np.percentile(perp_norm, 60.0)
 
     omega_active = omega_perp[active_mask]
     cov = (omega_active.T @ omega_active) / max(1, len(omega_active))
@@ -114,7 +130,11 @@ def calibrate_sensor_to_boot(
     # 3. Levée d'ambiguïté de signe (180°) via l'invariant de virage incliné :
     # En virage engagé (|omega_Z| significatif), omega_Y = <omega, Z x X> a une moyenne strictement < 0
     # si +X pointe vers la spatule avant, et > 0 si +X pointe vers le talon.
-    turning_mask = np.abs(omega_z) >= np.percentile(np.abs(omega_z), 65.0)
+    if use_ski:
+        assert ski_mask is not None
+        turning_mask = ski_mask & (np.abs(omega_z) >= np.percentile(np.abs(omega_z[ski_mask]), 65.0))
+    else:
+        turning_mask = np.abs(omega_z) >= np.percentile(np.abs(omega_z), 65.0)
     mean_omega_y = float(np.mean(omega_corr[turning_mask] @ y_cand))
     if mean_omega_y > 0.0:
         x_cand = -x_cand
@@ -140,22 +160,51 @@ def apply_boot_calibration(
     return accel_b, gyro_b
 
 
+UINT32_US_WRAP_S: float = (2**32) * 1e-6  # 4294.967296 s (71 min 35 s)
+
+
 class ClockSynchronizer:
-    """Recalage linéaire d'horloge `t_phone = alpha * t_sensor + beta` (protocole Sync NTP BLE)."""
+    """Recalage linéaire d'horloge `t_phone = alpha * t_sensor + beta` (protocole Sync NTP BLE).
+
+    Gère automatiquement :
+    - la remise à zéro lors d'un redémarrage / réveil deep-sleep du capteur (`t2_sensor_s` recule
+      ou l'offset saute de > 2 s) pour éviter de mélanger deux époques dans la régression ;
+    - le déroulage 32 bits (`unwrap_sensor_timestamp_32`) de `LiveData.t0_us` au-delà de 71 min 35 s ;
+    - le garde-fou sur la pente `alpha` (dérive quartz réaliste bornée à ±1 %).
+    """
 
     def __init__(self, max_rtt_s: float = 0.060) -> None:
         self.max_rtt_s = max_rtt_s
         self._t_sensor: list[float] = []
         self._t_phone_mid: list[float] = []
 
+    @property
+    def has_exchange(self) -> bool:
+        return bool(self._t_sensor)
+
     def add_exchange(self, t1_phone_s: float, t2_sensor_s: float, t3_phone_s: float) -> bool:
         """Enregistre un ping-pong BLE si son aller-retour (RTT) est inférieur à `max_rtt_s`."""
         rtt = t3_phone_s - t1_phone_s
         if rtt < 0.0 or rtt > self.max_rtt_s:
             return False
+        t_mid = 0.5 * (t1_phone_s + t3_phone_s)
+        if self._t_sensor:
+            prev_offset = self._t_phone_mid[-1] - self._t_sensor[-1]
+            new_offset = t_mid - t2_sensor_s
+            if t2_sensor_s < self._t_sensor[-1] - 1.0 or abs(new_offset - prev_offset) > 2.0:
+                self._t_sensor.clear()
+                self._t_phone_mid.clear()
         self._t_sensor.append(t2_sensor_s)
-        self._t_phone_mid.append(0.5 * (t1_phone_s + t3_phone_s))
+        self._t_phone_mid.append(t_mid)
         return True
+
+    def unwrap_sensor_timestamp_32(self, t32_sensor_s: float) -> float:
+        """Déroule un timestamp `LiveData.t0_us` 32 bits (modulo 4294.967296 s) sur la référence 64 bits."""
+        if not self._t_sensor:
+            return t32_sensor_s
+        ref = self._t_sensor[-1]
+        k = round((ref - t32_sensor_s) / UINT32_US_WRAP_S)
+        return t32_sensor_s + k * UINT32_US_WRAP_S
 
     def map_sensor_to_phone(self, t_sensor_s: NDArray[np.float64]) -> NDArray[np.float64]:
         """Convertit les timestamps locaux du capteur dans l'échelle de temps du téléphone."""
@@ -174,8 +223,10 @@ class ClockSynchronizer:
         dt_p = tp - tp0
         denom = float(np.dot(dt_s, dt_s))
         if denom < 1e-9:
-            return t_sensor_s + float(np.mean(tp - ts))
+            return t_sensor_s + float(tp[-1] - ts[-1])
         alpha = float(np.dot(dt_s, dt_p) / denom)
+        if alpha < 0.99 or alpha > 1.01:
+            return t_sensor_s + float(tp[-1] - ts[-1])
         beta = float(np.mean(dt_p - alpha * dt_s))
         return tp0 + alpha * (t_sensor_s - ts0) + beta
 
@@ -231,7 +282,16 @@ def align_imu_to_gps_by_activity(
         return 0.0, 0.0
 
     # 1. Enveloppe d'activité IMU rééchantillonnée sur grille régulière `grid_dt_s`
-    t_imu_rel = t_imu_s - t_imu_s[0]
+    # Garde-fou : si les timestamps bruts contiennent des sauts négatifs ou wraps 32 bits,
+    # reconstruire un axe monotone pour éviter que `t_imu_rel[-1]` ne s'effondre.
+    dt_raw = np.diff(t_imu_s)
+    if np.any(dt_raw <= 0.0):
+        pos_dts = dt_raw[(dt_raw > 1e-4) & (dt_raw < 1.0)]
+        nom_dt = float(np.median(pos_dts)) if len(pos_dts) > 0 else (1.0 / 104.0)
+        safe_dt = np.where((dt_raw > 0.0) & (dt_raw < 2.0), dt_raw, nom_dt)
+        t_imu_rel = np.concatenate([[0.0], np.cumsum(safe_dt)])
+    else:
+        t_imu_rel = t_imu_s - t_imu_s[0]
     n_imu = max(2, int(np.floor(t_imu_rel[-1] / grid_dt_s)) + 1)
     t_imu_grid = np.arange(n_imu, dtype=np.float64) * grid_dt_s
     gyro_norm = np.linalg.norm(gyro_imu_rads, axis=-1)

@@ -35,6 +35,7 @@ class PipelineOutput {
     required this.slopeNormals104Enu,
     required this.edgeAngleRad,
     required this.summary,
+    this.states = const [],
   });
 
   final BootCalibration calibration;
@@ -42,6 +43,7 @@ class PipelineOutput {
   final List<Vec3> slopeNormals104Enu;
   final List<double> edgeAngleRad;
   final SessionSummary summary;
+  final List<ActivityState> states;
 }
 
 class _GaussianRng {
@@ -227,7 +229,8 @@ SimulatedRun simulateSkiRun({
       };
       final edgeFactor =
           0.4 + 0.6 * math.min(1.0, trueEdge[i].abs() / degToRad(35.0));
-      final amp = (isSkid ? 5.5 : 0.35) * edgeFactor;
+      // Real-snow calibrated 50-190 Hz amplitudes (~0.15 g RMS carving vs ~2.1 g RMS skidding).
+      final amp = (isSkid ? 34.0 : 2.2) * edgeFactor;
       final lat = amp *
           (0.7 * math.sin(2.0 * math.pi * 95.0 * t[i]) +
               0.5 * math.sin(2.0 * math.pi * 142.0 * t[i] + 0.7));
@@ -316,12 +319,38 @@ SimulatedRun simulateSkiRun({
 
 /// Runs the full offline Slope algorithmic pipeline on a 104 Hz IMU stream + GPS track.
 PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
-  final cal = calibrateSensorToBoot(imu.accelMps2, imu.gyroRads);
+  final (cleanImu, _) = sanitizeImuStream(imu);
+  final vHGps = [
+    for (final v in gps.velEnuMps) math.sqrt(v.x * v.x + v.y * v.y),
+  ];
+  final vUGps = [for (final v in gps.velEnuMps) v.z];
+  final vH104 = linearInterp(cleanImu.tS, gps.tS, vHGps);
+  final vU104 = linearInterp(cleanImu.tS, gps.tS, vUGps);
+
+  var skiCount = 0;
+  var groundStaticCount = 0;
+  final gpsSkiMask = List<bool>.generate(cleanImu.length, (i) {
+    final ok = vH104[i] > 2.5 && vU104[i] < -0.25;
+    if (ok) skiCount++;
+    return ok;
+  });
+  final gpsGroundStatic = List<bool>.generate(cleanImu.length, (i) {
+    final ok = vH104[i] < 0.8 && vU104[i].abs() < 0.25;
+    if (ok) groundStaticCount++;
+    return ok;
+  });
+
+  final cal = calibrateSensorToBoot(
+    cleanImu.accelMps2,
+    cleanImu.gyroRads,
+    skiMask: skiCount >= 50 ? gpsSkiMask : null,
+    groundStaticMask: groundStaticCount >= 20 ? gpsGroundStatic : null,
+  );
   final (accelB, gyroB) =
-      applyBootCalibration(imu.accelMps2, imu.gyroRads, cal);
+      applyBootCalibration(cleanImu.accelMps2, cleanImu.gyroRads, cal);
 
   final quats = estimateAttitudeMahony(
-    imu.tS,
+    cleanImu.tS,
     accelB,
     gyroB,
     tGpsS: gps.tS,
@@ -329,32 +358,38 @@ PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
   );
 
   final normalsGps = estimateSlopeNormalsFromGps(gps.tS, gps.posEnuM);
-  final nx = linearInterp(imu.tS, gps.tS, [for (final v in normalsGps) v.x]);
-  final ny = linearInterp(imu.tS, gps.tS, [for (final v in normalsGps) v.y]);
-  final nz = linearInterp(imu.tS, gps.tS, [for (final v in normalsGps) v.z]);
+  final nx =
+      linearInterp(cleanImu.tS, gps.tS, [for (final v in normalsGps) v.x]);
+  final ny =
+      linearInterp(cleanImu.tS, gps.tS, [for (final v in normalsGps) v.y]);
+  final nz =
+      linearInterp(cleanImu.tS, gps.tS, [for (final v in normalsGps) v.z]);
   final normals104 = List<Vec3>.generate(
-    imu.length,
+    cleanImu.length,
     (i) => Vec3(nx[i], ny[i], nz[i]).normalized(),
   );
 
-  final edgeRad = List<double>.generate(imu.length, (i) {
+  final edgeRad = List<double>.generate(cleanImu.length, (i) {
     final rot = quats[i].toRotMat();
     return computeEdgeAngle(rot.col0, rot.col2, normals104[i]);
   });
 
   final states = classifyActivity(
-    imu.tS,
+    cleanImu.tS,
     gyroB,
     tGpsS: gps.tS,
     velGpsEnuMps: gps.velEnuMps,
   );
   final activeMask = [for (final s in states) s == ActivityState.skiing];
+  final speed3dGps = [for (final v in gps.velEnuMps) v.norm];
+  final speed104 = linearInterp(cleanImu.tS, gps.tS, speed3dGps);
   final summary = segmentTurnsAndScore(
-    imu.tS,
+    cleanImu.tS,
     edgeRad,
     accelB,
-    imu.vibRmsMps2,
+    cleanImu.vibRmsMps2,
     activeMask: activeMask,
+    speedMps: speed104,
   );
 
   return PipelineOutput(
@@ -363,5 +398,6 @@ PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
     slopeNormals104Enu: normals104,
     edgeAngleRad: edgeRad,
     summary: summary,
+    states: states,
   );
 }

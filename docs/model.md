@@ -59,7 +59,7 @@ $$
 L'objectif est d'estimer la matrice de rotation constante $R_{B \leftarrow S} \in SO(3)$ sans imposer au skieur un montage parfait sur la chaussure.
 
 ### Étape 1 : Axe vertical $\vec{Z}_B$ (Phase statique à plat)
-Lors d'une fenêtre immobile sur terrain quasi-plat ($\|\tilde{\vec{\omega}}_S\| < \omega_{\text{stat}}$ et variance de $\tilde{\vec{a}}_S$ faible pendant $\ge 2\text{ s}$) :
+Lors d'une fenêtre immobile **au sol** sur terrain quasi-plat ($\|\tilde{\vec{\omega}}_S\| < \omega_{\text{stat}}$ et variance de $\tilde{\vec{a}}_S$ faible pendant $\ge 2\text{ s}$, en excluant les phases assises en remontée mécanique lorsque le GPS est disponible, car les jambes pendantes ou verticales en télécabine/pause déplacent $\vec{Z}_B$ de $7^\circ\text{ à }19^\circ$) :
 1. Le biais gyroscopique initial est estimé : $\hat{\vec{b}}_g = \langle \tilde{\vec{\omega}}_S \rangle$.
 2. Le vecteur vertical unitaire exprimé dans $\mathcal{R}_S$ vaut :
 
@@ -68,7 +68,9 @@ $$
 $$
 
 ### Étape 2 : Axe longitudinal $\vec{X}_B$ par PCA (Premiers virages)
-Durant les premiers virages de la descente, le mouvement angulaire dominant de la chaussure est le basculement d'une carre à l'autre (**roulis** autour de $\vec{X}_B$), combiné à du lacet autour de $\vec{Z}_B$, tandis que le tangage relatif reste faible.
+Durant les phases de glisse (`SKIING`), le mouvement angulaire dominant de la chaussure est le basculement d'une carre à l'autre (**roulis** autour de $\vec{X}_B$), combiné à du lacet autour de $\vec{Z}_B$, tandis que le tangage relatif reste faible. Lorsque la trace GPS est disponible, la PCA est **restreinte au masque `SKIING`** afin d'exclure les phases de marche (fort tangage autour de $\vec{Y}_B$) et de télésiège : sur données terrain, ce filtrage fait passer le ratio de variance expliquée $\lambda_1 / (\lambda_1 + \lambda_2)$ de $0{,}62$ à **$0{,}74\text{–}0{,}78$**.
+
+> **Port inversé G/D en mono-capteur :** le flag `SLOPE-R` / `SLOPE-L` n'affecte pas la calibration $R_{B \leftarrow S}$ ni le signe de $\theta_{\text{carre}}$ en mode mono-capteur (validé sur neige à Gryon avec `SLOPE-R` porté sur la chaussure gauche : corrélation positive entre $\theta_{\text{carre}}$ et $-\dot{\psi}_{\text{GPS}}$). Le côté n'intervient que pour l'attribution ski extérieur / intérieur en mode bi-capteurs.
 
 1. On projette les vitesses angulaires corrigées $\vec{\omega}_S(k) = \tilde{\vec{\omega}}_S(k) - \hat{\vec{b}}_g$ orthogonalement à $\hat{\vec{z}}_B^{(S)}$ :
 
@@ -203,16 +205,24 @@ $$
 
 ## 6. Segmentation d'état et découpage des virages
 
-### 6.1 Classification d'activité (Machine à états)
+### 6.1 Classification d'activité (Machine à états) et détection des pas de marche
 Sur fenêtres glissantes de $2\text{ s}$ :
 1. **Immobile (`IDLE`)** : $\|\vec{\omega}_B\|_{\text{RMS}} < 0,08\text{ rad/s}$ et $v_{\text{GPS}} < 0,8\text{ m/s}$.
-2. **Remontée mécanique (`LIFT`)** : $\Delta z / \Delta t > +0,4\text{ m/s}$, vitesse régulière $2\text{–}7\text{ m/s}$, faible variance angulaire et faible $E_{\text{vib}}$.
-3. **Marche (`WALK`)** : chocs périodiques à $1,5\text{–}2,5\text{ Hz}$ sur $a_{Z_B}$, $v_{\text{GPS}} < 2\text{ m/s}$.
+2. **Remontée mécanique (`LIFT`)** : $\Delta z / \Delta t > +0,4\text{ m/s}$, vitesse régulière $2\text{–}7\text{ m/s}$, faible variance angulaire et faible $E_{\text{vib}}$ (médiane terrain $\approx 16\text{ mg}$).
+3. **Marche (`WALK`)** : chocs périodiques à $1,5\text{–}2,5\text{ Hz}$ sur $a_{Z_B}$, $v_{\text{GPS}} < 2,2\text{ m/s}$.
 4. **Descente (`SKIING`)** : $\Delta z / \Delta t < -0,3\text{ m/s}$ ou $v_{\text{GPS}} > 2,5\text{ m/s}$ avec activité angulaire significative.
+
+#### Détection dédiée des pas de marche en chaussures de ski (`detect_walking_steps`)
+Validée sur la première sortie terrain complète (Gryon, 25 déc. 2026), la marche en chaussures de ski présente une signature cyclique très nette :
+1. **Phase de balancement avant (*swing*)** : rotation négative autour de l'axe transversal $\vec{Y}_B$ ($\omega_{Y_B} \le -1{,}4\text{ rad/s}$, pic typique $-155\text{ à }-270\,^\circ/\text{s}$) sur $0{,}08\text{ à }0{,}70\text{ s}$, alors que la chaussure ne touche plus la neige ($E_{\text{vib}} < 80\text{ mg}$, médiane $\approx 10\text{ mg}$).
+2. **Choc talon (*heel strike*)** : pic d'accélération $\|\vec{a}\|/g_0 \ge 1{,}35\,g$ (typiquement $2{,}5\text{–}5\,g$) dans les $0{,}55\text{ s}$ suivant le pic de balancement.
+3. **Filtrage en séquences rythmiques** : regroupement en blocs d'au moins $2$ foulées consécutives espacées de $0{,}65\text{ à }2{,}8\text{ s}$ (soit une cadence bipède typique de $75\text{–}105\text{ pas/min}$ ; en mono-capteur, $1\text{ foulée du pied équipé} = 2\text{ pas}$).
+4. **Discrimination ski / marche** : la vitesse GPS est bornée ($v \le 2{,}5\text{ m/s}$) et, en mode IMU seul, les fenêtres de glisse continue à forte vibration neige ($E_{\text{vib,moy 1.5s}} \ge 300\text{ mg}$) sont exclues.
 
 ### 6.2 Détection et phases d'un virage
 En état `SKIING`, $\theta_{\text{carre}}(t)$ est filtré à $8\text{ Hz}$ pour la segmentation :
-- Une **transition (changement de carre)** est validée lorsque $\theta_{\text{carre}}(t)$ franchit une bande d'hystérésis $\pm \theta_{\text{hyst}}$ ($\theta_{\text{hyst}} = 5^\circ$) et que la demi-arche dure au moins $T_{\min} = 0,35\text{ s}$ avec $|\theta_{\text{carre}}|_{\max} \ge 12^\circ$.
+- Une **transition (changement de carre)** est validée lorsque $\theta_{\text{carre}}(t)$ franchit une bande d'hystérésis $\pm \theta_{\text{hyst}}$ ($\theta_{\text{hyst}} = 5^\circ$) et que la demi-arche dure entre $T_{\min} = 0,35\text{ s}$ et $T_{\max} = 8,0\text{ s}$ (exclusion des longues traversées plates) avec $|\theta_{\text{carre}}|_{\max} \ge 12^\circ$.
+- **Score de rythme robuste** : sur une journée complète ($\ge 6$ virages), la régularité des durées utilise un estimateur robuste basé sur l'écart interquartile ($1 - 0{,}7413 \cdot \text{IQR}(T) / \operatorname{median}(T)$) afin qu'une traversée atypique ne fasse pas chuter le score à $0\,\%$.
 - Chaque virage $j$ sur $[t_{\text{start}}, t_{\text{end}}]$ est découpé en 3 phases :
   1. **Initiation** ($t_{\text{start}} \to t_{50\%\uparrow}$) : engagement précoce sur la nouvelle carre.
   2. **Apex / Conduite** ($t_{50\%\uparrow} \to t_{50\%\downarrow}$) : zone autour de $|\theta_{\text{carre}}|_{\max}$ où la charge centrifuge est maximale.
@@ -232,7 +242,7 @@ Pour chaque virage $j$ (et en fusionnant `SLOPE-L` + `SLOPE-R` en mode 2 capteur
 | **Vitesse de prise de carre** | $\dot{\theta}_{\text{init}} = \max_{t \in \text{init}} \left\lvert\frac{d\theta_{\text{carre}}}{dt}\right\rvert$ | Rapidité et netteté du basculement d'une carre à l'autre ($^\circ/\text{s}$). |
 | **Engagement relatif (ligne de pente)** | $t_{\text{engage}} = \dfrac{t_{\lvert\theta\rvert > 15^\circ} - t_{\text{ligne\_de\_pente}}}{T_{\text{virage}}}$ | $t_{\text{ligne\_de\_pente}}$ est l'instant où le cap du ski égale l'azimut de pente $\psi_{\text{pente}}$. Une valeur $> 0$ indique une carre engagée **après** la ligne de pente (initiation tardive). Pondérée par la qualité GPS (dérive de cap sans magnétomètre). |
 | **Ratio de dérapage (géométrique)** | $\rho_{\text{skid}} = \dfrac{R_{\text{mesuré}}}{r_{\text{sidecut}} \cdot \cos\theta}$ avec $R_{\text{mesuré}} = \dfrac{v^2}{a_{\text{lat}}}$ | Complète $I_{\text{carve}}$ (nécessite le rayon du ski $r_{\text{sidecut}}$, corrigible de la flexion). En carving pur, $\rho_{\text{skid}} \approx 1$ ; en dérapage, $\rho_{\text{skid}} \gg 1$. $v$ provient du Doppler GPS et $a_{\text{lat}}$ de l'accélération cinématique dans le plan de la piste (recoupable par $v / \lvert\vec{\omega}_W \cdot \vec{n}_{\text{piste}}\rvert$). |
-| **Indice de Carving (vibratoire)** | $I_{\text{carve}} = \operatorname{clip}\!\left(1 - \dfrac{\tilde{E}_{\text{vib}, Y_B}}{\gamma \cdot \lVert\vec{a}_{\text{norm}}\rVert},\; 0, 1\right)$ | $E_{\text{vib}}$ dépend fortement de la vitesse $v$ et de la dureté de neige : il doit être normalisé par vitesse et rapporté à la baseline personnelle. |
+| **Indice de Carving (vibratoire)** | $I_{\text{carve}} = \operatorname{clip}\!\left(1 - \dfrac{E_{\text{vib}}}{\gamma \cdot \lVert\vec{a}_{\text{norm}}\rVert \cdot f_v},\; 0, 1\right)$ avec $\gamma = 1{,}15$ et $f_v = \operatorname{clip}(v/10, 0{,}6, 1{,}8)$ | Recalibré sur vraie neige hivernale (Gryon : repos $8\text{ mg}$, télésiège $16\text{ mg}$, glisse lente $181\text{ mg}$, moyenne $701\text{ mg}$, rapide $1013\text{ mg}$ ; ratio $E_{\text{vib}}/\|\vec{a}\|$ de $0{,}32$ en carving propre à $>1{,}15$ en dérapage). L'ancien seuil synthétique $\gamma = 0{,}22$ saturait à $0\,\%$ sur vraie neige. |
 | **Écart de carres à l'apex** *(2 capteurs)* | $\Delta\theta_{\text{apex}} = \lvert\theta_{\text{ext,apex}} - \theta_{\text{int,apex}}\rvert$ | Détecte le ski intérieur laissé à plat (A-frame) ou le chasse-neige. |
 | **Temps à plat (transition)** | $t_{\text{flat}} = \text{durée continue avec } \lvert\theta_{\text{carre}}\rvert < 5^\circ$ | Mesuré à cheval sur la transition entre deux virages consécutifs. Un plateau long signale une transition lente. |
 | **Tangage du tibia (Fore/Aft)** | $\Delta\phi_{\text{tibia,apex}} = \phi_{\text{tibia,apex}} - \phi_{\text{tibia,statique}}$ | Tangage à l'apex relatif à la posture statique d'étalonnage ; nettement négatif $\Rightarrow$ position reculée (*backseat*). |
@@ -326,17 +336,20 @@ Le mode de discipline peut être choisi manuellement avant la sortie, puis **sug
   - **Oscillation du tangage** (stabilité avant/arrière en neige changeante) ;
   - **Sauts-virages (*jump turns*) :** détection d'une courte phase aérienne couplée à une rotation en lacet de $90^\circ\text{–}180^\circ$ sur forte pente ($\alpha$ élevée) ;
   - **Drops :** même détecteur de saut que pour le freestyle (§ 9.2), incluant stabilité et amortissement à la réception.
-- **Détection de chutes (télémétrie uniquement) :** choc élevé suivi d'une orientation anormale du ski/tibia et d'une immobilité prolongée. Utile pour le journal de sortie et l'analyse, mais sujet aux fausses alertes : **ne remplace en aucun cas un DVA, une sonde, une pelle ni le jugement nivologique**.
+- **Détection de chutes (télémétrie uniquement) :** choc élevé ($\ge 6\,g$) suivi d'une immobilité prolongée ($\ge 3\text{ s}$). **Garde-fou pré-impact obligatoire (retour terrain)** : le skieur doit être en phase active `SKIING` dans les $1{,}5\text{ s}$ précédant l'impact ($\ge 30\,\%$ en `SKIING`, ou $v \ge 2{,}5\text{ m/s}$, ou $\omega_{\text{RMS}} \ge 0{,}35\text{ rad/s}$ en IMU seul) afin d'éliminer les fausses chutes causées par le déchaussage ou le déneigement des chaussures à l'arrêt ($7\text{–}10\,g$ à $< 4\text{ km/h}$). Utile pour le journal de sortie et l'analyse, mais sujet aux fausses alertes : **ne remplace en aucun cas un DVA, une sonde, une pelle ni le jugement nivologique**.
 - **Feedback et sécurité :** retours strictement descriptifs et orientés **contrôle / régularité**. **Ne jamais récompenser ni gamifier la vitesse brute ou la raideur de la pente.**
 
 ---
 
 ### 9.2 Freestyle (Park, Sauts & Bosses)
 
-- **Détection de saut robuste aux rotations :** ne pas se fier au seul critère d'apesanteur $\|\vec{a}\| \approx 0$. Lors d'une rotation aérienne, la chaussure située à une distance $r \approx 0{,}6\text{–}0{,}9\text{ m}$ du centre de masse subit une accélération centripète $\omega^2 r$ de l'ordre de **$1\,g$ en flat spin** et de **plusieurs $g$ en flip**. Le détecteur doit donc combiner :
-  1. **Pic d'impulsion au décollage** (*pop*) ;
-  2. **Effondrement brutal de $E_{\text{vib}}$** ($50\text{–}190\text{ Hz} \to \text{bruit de fond}$, indiquant la perte de contact ski/neige même en pleine rotation) ;
-  3. **Pic d'impact à l'atterrissage**.
+- **Détection de saut robuste aux rotations :** ne pas se fier au seul critère d'apesanteur $\|\vec{a}\| \approx 0$. Lors d'une rotation aérienne, la chaussure située à une distance $r \approx 0{,}6\text{–}0{,}9\text{ m}$ du centre de masse subit une accélération centripète $\omega^2 r$ de l'ordre de **$1\,g$ en flat spin** et de **plusieurs $g$ en flip**. Le détecteur combine :
+  1. Micro-gravité (`freefall`, $\|\vec{a}\| < 0{,}35\,g$) **OU** effondrement brutal de $E_{\text{vib}}$ ($< 25\text{ mg}$) durant une rotation soutenue (`vib_collapse`, $\sqrt{\omega_Y^2 + \omega_Z^2} \ge 2\text{–}3\text{ rad/s}$) ;
+  2. Pic d'impact à l'atterrissage ($\ge 1{,}6\,g$ dans les $0{,}35\text{ s}$) ;
+  3. **Garde-fous terrain obligatoires** (issus de la sortie Gryon) :
+     - Rupture immédiate sur tout trou temporel ($\Delta t > 0{,}15\text{ s}$) et plafond $T_{\text{air}} \le 4{,}0\text{ s}$ (empêche qu'un saut d'horloge BLE ne génère un saut fantôme de plusieurs minutes) ;
+     - Filtrage par état `SKIING` (`active_mask`) et vitesse au décollage $v \ge 3{,}0\text{ m/s}$ ($10{,}8\text{ km/h}$) ;
+     - En mode `vib_collapse` pur (sans micro-gravité), exigence d'une rotation intégrée $\ge 120^\circ$ sur au moins un axe : élimine **100 % des pas de marche en chaussures de ski** (balancement de jambe de $55^\circ\text{–}75^\circ$ sans vibration neige) même en l'absence de GPS.
 - **Mesures aériennes :**
   - **Temps de vol** $T_{\text{air}} = t_{\text{landing}} - t_{\text{takeoff}}$ ;
   - **Hauteur balistique indicative :** $h \approx \frac{1}{8} g_0 T_{\text{air}}^2$ *(hypothèse : décollage et réception à la même altitude ; surestime ou sous-estime en cas de dénivelé entre kicker et pente de réception)* ;

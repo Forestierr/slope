@@ -149,6 +149,7 @@ class AnalysisReport {
     this.coachTips = const [],
     this.jumps = const [],
     this.falls = const [],
+    this.walkSteps,
     this.turns = const [],
     this.runs = const [],
     this.stravaSummary,
@@ -176,6 +177,7 @@ class AnalysisReport {
   final List<CoachTip> coachTips;
   final List<JumpEvent> jumps;
   final List<FallEvent> falls;
+  final WalkStepSummary? walkSteps;
   final List<TurnMetrics> turns;
   final List<SkiRunSegment> runs;
   final String? stravaSummary;
@@ -371,7 +373,7 @@ abstract final class AnalysisEngine {
     String title, {
     DualSessionSummary? dual,
   }) {
-    final stream = decodeSlpBytes(rawBytes);
+    final (stream, _) = sanitizeImuStream(decodeSlpBytes(rawBytes));
     final tRel = _monotonicRelativeTime(stream.tS);
     final vibMg = [
       for (final v in stream.vibRmsMps2) v / SlopeProtocol.gravityMps2 * 1000.0,
@@ -428,6 +430,14 @@ abstract final class AnalysisEngine {
             vibRmsMps2: stream.vibRmsMps2,
           )
         : const <FallEvent>[];
+    final walkSteps = stream.length >= 30
+        ? detectWalkingSteps(
+            tRel,
+            accelB,
+            gyroB,
+            vibRmsMps2: stream.vibRmsMps2,
+          )
+        : WalkStepSummary.empty;
     final disciplineInsights = stream.length >= 20
         ? computeDisciplineInsights(
             tRelS: tRel,
@@ -455,6 +465,12 @@ abstract final class AnalysisEngine {
         unit: 'g',
         label: 'Charge max',
       ),
+      if (walkSteps.estimatedStepsCount > 0)
+        KpiGridItem(
+          value: '${walkSteps.estimatedStepsCount}',
+          label: 'Pas (marche)',
+          badgeText: '${walkSteps.meanCadenceSpm.round()} ppm',
+        ),
       if (baro != null) ...[
         KpiGridItem(
           value: baro.meanHpa.toStringAsFixed(1),
@@ -509,6 +525,7 @@ abstract final class AnalysisEngine {
       disciplineInsights: disciplineInsights,
       jumps: jumps,
       falls: falls,
+      walkSteps: walkSteps,
       chart1: ChartSeriesData(
         title: 'Vibration Neige 50–190 Hz (mg)',
         statsLabel: 'Min $vibMin · Max $vibMax',
@@ -724,7 +741,7 @@ abstract final class AnalysisEngine {
     required Uint8List watchBytes,
     required String watchName,
   }) {
-    final imuRaw = decodeSlpBytes(slpBytes);
+    final (imuRaw, _) = sanitizeImuStream(decodeSlpBytes(slpBytes));
     final gps = _parseWatchBytes(watchBytes, watchName);
 
     final (offsetS, corrScore) = alignImuToGpsByActivity(
@@ -804,12 +821,23 @@ abstract final class AnalysisEngine {
     final t0 = imu.tS.isNotEmpty ? imu.tS.first : 0.0;
     final tRel = [for (final t in imu.tS) t - t0];
 
+    final skiMask = out.states.length == imu.length
+        ? [for (final st in out.states) st == ActivityState.skiing]
+        : null;
+    final walkMask = out.states.length == imu.length
+        ? [
+            for (final st in out.states)
+              st == ActivityState.walk || st == ActivityState.idle,
+          ]
+        : null;
+
     final jumps = detectJumpsAndTricks(
       tRel,
       accelB,
       gyroB,
       speedMps: speed104,
       vibRmsMps2: imu.vibRmsMps2,
+      activeMask: skiMask,
     );
     final falls = detectFalls(
       tRel,
@@ -817,6 +845,15 @@ abstract final class AnalysisEngine {
       gyroB,
       vibRmsMps2: imu.vibRmsMps2,
       speedMps: speed104,
+      activeMask: skiMask,
+    );
+    final walkSteps = detectWalkingSteps(
+      tRel,
+      accelB,
+      gyroB,
+      vibRmsMps2: imu.vibRmsMps2,
+      speedMps: speed104,
+      walkMask: walkMask,
     );
     final tips = generateCoachTips(
       out.summary,
@@ -829,6 +866,7 @@ abstract final class AnalysisEngine {
       out.summary,
       jumps: jumps,
       falls: falls,
+      walkSteps: walkSteps,
     );
 
     final s = out.summary;
@@ -914,6 +952,12 @@ abstract final class AnalysisEngine {
         ),
         KpiGridItem(value: '${jumps.length}', label: 'Sauts'),
         KpiGridItem(value: '${falls.length}', label: 'Chutes'),
+        if (walkSteps.estimatedStepsCount > 0)
+          KpiGridItem(
+            value: '${walkSteps.estimatedStepsCount}',
+            label: 'Pas (marche)',
+            badgeText: '${walkSteps.meanCadenceSpm.round()} ppm',
+          ),
       ],
       chart1: ChartSeriesData(
         title: 'Angle de Carre 3D (°)',
@@ -973,6 +1017,7 @@ abstract final class AnalysisEngine {
       coachTips: tips,
       jumps: jumps,
       falls: falls,
+      walkSteps: walkSteps,
       turns: s.turns,
       stravaSummary: stravaTxt,
       sourceTrack: sourceTrack,

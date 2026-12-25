@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from slope import GRAVITY_MPS2
 
-_TRAPEZOID = getattr(np, "trapezoid", np.trapz)
+_TRAPEZOID = getattr(np, "trapezoid", None) or getattr(np, "trapz")
 
 
 @dataclass(frozen=True)
@@ -65,13 +65,22 @@ def detect_jumps_and_tricks(
     vib_air_threshold_g: float = 0.025,
     rotation_air_omega_rads: float = 2.0,
     saturation_threshold_g: float = 15.6,
+    active_mask: NDArray[np.bool_] | None = None,
+    min_takeoff_speed_mps: float = 3.0,
+    max_airtime_s: float = 4.0,
+    max_sample_gap_s: float = 0.15,
+    min_rot_air_angle_deg: float = 120.0,
 ) -> list[JumpEvent]:
     """Détecte les sauts par micro-gravité OU effondrement de `E_vib` en rotation 3D.
 
-    En rotation rapide (flat spin / flip), l'accélération centripète `ω²·r` à la chaussure
-    masque l'apesanteur (`||a||` peut atteindre 1 à 4 g). Lorsque `vib_rms_mps2` est fourni,
-    la perte de contact neige (`E_vib < vib_air_threshold_g` pendant une rotation soutenue)
-    permet de détecter le vol de façon fiable entre le décollage et l'impact d'atterrissage.
+    Garde-fous anti-faux-positifs validés sur données terrain :
+    - Rupture automatique sur trou temporel (`dt > max_sample_gap_s`) et plafond `max_airtime_s`
+      pour ne jamais intégrer une déconnexion BLE comme un vol (ex. bug *Backflip 52380*).
+    - Filtrage par état `SKIING` (`active_mask`) et vitesse minimale (`min_takeoff_speed_mps`),
+      pour exclure la marche en chaussures de ski.
+    - En mode `vib_collapse` (sans micro-gravité), exige une rotation aérienne réelle
+      (>= `min_rot_air_angle_deg` sur au moins un axe) afin d'éliminer les balancements de jambe
+      en marchant (~50–75° de tangage) même sans GPS.
     """
     n = len(t_s)
     if n < 20:
@@ -79,13 +88,14 @@ def detect_jumps_and_tricks(
 
     acc_g = np.linalg.norm(accel_b_mps2, axis=-1) / GRAVITY_MPS2
     acc_axis_max_g = np.max(np.abs(accel_b_mps2), axis=-1) / GRAVITY_MPS2
-    omega_norm = np.linalg.norm(gyro_b_rads, axis=-1)
+    # Les figures aériennes génèrent du tangage/lacet (Y/Z), pas un simple roulis de carving (X)
+    spin_flip_omega = np.hypot(gyro_b_rads[:, 1], gyro_b_rads[:, 2])
 
     in_freefall = acc_g < freefall_threshold_g
     if vib_rms_mps2 is not None and len(vib_rms_mps2) == n:
         vib_g = vib_rms_mps2 / GRAVITY_MPS2
         # Perte de contact neige durant une rotation aérienne (ω²·r masque ||a|| ≈ 0)
-        in_rot_air = (vib_g < vib_air_threshold_g) & (omega_norm >= rotation_air_omega_rads)
+        in_rot_air = (vib_g < vib_air_threshold_g) & (spin_flip_omega >= rotation_air_omega_rads)
         in_air = in_freefall | in_rot_air
     else:
         in_rot_air = np.zeros(n, dtype=np.bool_)
@@ -97,15 +107,27 @@ def detect_jumps_and_tricks(
         if not in_air[i]:
             i += 1
             continue
-        j = i
+        j = i + 1
         while j < n and in_air[j]:
+            dt_step = float(t_s[j] - t_s[j - 1])
+            if dt_step <= 0.0 or dt_step > max_sample_gap_s:
+                break
             j += 1
 
         t0 = float(t_s[i])
         t1 = float(t_s[min(j, n - 1)])
         airtime = t1 - t0
 
-        if airtime >= min_airtime_s:
+        # Vérifier que le décollage a bien lieu en ski (hors marche / télésiège)
+        ski_ok = True
+        if active_mask is not None and len(active_mask) == n:
+            pre_i = max(0, i - 10)
+            ski_ok = bool(active_mask[i] or np.any(active_mask[pre_i : i + 1]))
+        if ski_ok and speed_mps is not None and len(speed_mps) == n:
+            if float(speed_mps[i]) < min_takeoff_speed_mps:
+                ski_ok = False
+
+        if ski_ok and min_airtime_s <= airtime <= max_airtime_s:
             # Vérifier la présence d'un pic d'atterrissage dans les 0.35 s suivant la sortie de vol
             land_mask = (t_s >= t1) & (t_s <= t1 + 0.35)
             landing_g = float(np.max(acc_g[land_mask])) if np.any(land_mask) else 0.0
@@ -115,8 +137,9 @@ def detect_jumps_and_tricks(
             ) if np.any(land_mask) else False
 
             if landing_g >= min_landing_g:
-                seg_t = t_s[i : min(j + 1, n)]
-                seg_g = gyro_b_rads[i : min(j + 1, n)]
+                seg_end = min(j, n - 1)
+                seg_t = t_s[i : seg_end + 1]
+                seg_g = gyro_b_rads[i : seg_end + 1]
                 if len(seg_t) >= 2:
                     d_angles_deg = np.rad2deg(_TRAPEZOID(seg_g, seg_t, axis=0))
                 else:
@@ -126,12 +149,16 @@ def detect_jumps_and_tricks(
                 pitch_deg = float(d_angles_deg[1])
                 yaw_deg = float(d_angles_deg[2])
 
+                det_mode = "vib_collapse" if bool(np.mean(in_rot_air[i:j]) > 0.5) else "freefall"
+                max_rot_deg = max(abs(roll_deg), abs(pitch_deg), abs(yaw_deg))
+                if det_mode == "vib_collapse" and max_rot_deg < min_rot_air_angle_deg:
+                    i = j
+                    continue
+
                 # Hauteur balistique indicative sur plat : h = 1/8 * g * T_air²
                 est_height = 0.125 * GRAVITY_MPS2 * (airtime**2)
                 v_takeoff = float(speed_mps[i]) if (speed_mps is not None and i < len(speed_mps)) else 0.0
                 est_length = max(0.0, v_takeoff * airtime)
-
-                det_mode = "vib_collapse" if bool(np.mean(in_rot_air[i:j]) > 0.5) else "freefall"
 
                 jumps.append(
                     JumpEvent(

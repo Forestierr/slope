@@ -31,11 +31,19 @@ def detect_falls(
     impact_threshold_g: float = 6.0,
     still_window_s: float = 3.0,
     cooldown_s: float = 8.0,
+    *,
+    active_mask: NDArray[np.bool_] | None = None,
+    min_pre_speed_mps: float = 2.5,
+    min_pre_gyro_rads: float = 0.35,
 ) -> list[FallEvent]:
     """Détecte les chutes en combinant pic d'impact et immobilisation prolongée post-choc.
 
-    Critère discriminant face à un saut : après un saut, le skieur continue à glisser et tourner ;
-    après une chute, l'impact (> 6 g) est suivi sous 2 s d'un arrêt quasi-complet (>= 3 s).
+    Critères discriminants :
+    - Face à un saut : après un saut, le skieur continue à glisser et tourner ; après une chute,
+      l'impact (>= 6 g) est suivi sous 1,5 s d'un arrêt quasi-complet (>= 3 s).
+    - Face à la marche / déchaussage : le skieur doit être en phase de glisse active juste avant
+      l'impact (`active_mask` SKIING, ou vitesse >= 2,5 m/s, ou gyro RMS >= 0,35 rad/s en IMU seul),
+      afin d'exclure les chocs de déchaussage / déneigement des chaussures à l'arrêt.
     """
     n = len(t_s)
     if n < 50:
@@ -68,9 +76,28 @@ def detect_falls(
         t_peak = float(t_s[peak_i])
         peak_g = float(acc_g[peak_i])
 
+        # Garde-fou anti-faux-positifs (marche / déchaussage / coup de bâton à l'arrêt) :
+        # vérifier une activité de glisse dans les [1.5 s .. 0.1 s] précédant l'impact.
+        pre_act_mask = (t_s >= t_peak - 1.5) & (t_s <= t_peak - 0.1)
+        if int(np.sum(pre_act_mask)) < 5:
+            continue
+        if active_mask is not None and len(active_mask) == n:
+            if float(np.mean(active_mask[pre_act_mask])) < 0.30:
+                continue
+        elif speed_mps is not None and len(speed_mps) == n:
+            if float(np.mean(speed_mps[pre_act_mask])) < min_pre_speed_mps:
+                continue
+        else:
+            pre_gyro_rms = float(np.sqrt(np.mean(gyro_norm[pre_act_mask] ** 2)))
+            if pre_gyro_rms < min_pre_gyro_rads:
+                continue
+
         # Vérifier la période d'immobilisation post-impact (entre +1.5 s et +1.5 s + still_window_s)
         post_mask = (t_s >= t_peak + 1.5) & (t_s <= t_peak + 1.5 + still_window_s)
         if int(np.sum(post_mask)) < 10:
+            continue
+        post_dts = np.diff(t_s[post_mask])
+        if len(post_dts) > 0 and float(np.max(post_dts)) > 0.5:
             continue
 
         post_gyro_rms = float(np.sqrt(np.mean(gyro_norm[post_mask] ** 2)))

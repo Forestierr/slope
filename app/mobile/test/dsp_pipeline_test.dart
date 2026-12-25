@@ -433,5 +433,96 @@ void main() {
       final cal = calibrateSensorToBoot(sim.imu104.accelMps2, biasedGyro);
       expect((cal.gyroBiasRads - extraBias).norm, lessThan(0.03));
     });
+
+    test(
+      'ClockSync 32-bit wrap & reboot reset, SLP sanitizer, and walking step detection',
+      () {
+        // 1. ClockSynchronizer 32-bit unwrap (> 71 min 35 s) & sensor reboot reset
+        final sync = ClockSynchronizer(maxRttS: 0.050);
+        sync.addExchange(4400.0, 4390.0, 4400.010);
+        sync.addExchange(4410.0, 4400.0, 4410.010);
+        final t32Wrapped = 4405.0 - uint32UsWrapS;
+        expect(sync.unwrapSensorTimestamp32(t32Wrapped), closeTo(4405.0, 1e-4));
+
+        sync.addExchange(5000.0, 5.0, 5000.010);
+        expect(sync.mapSingle(10.0), closeTo(5005.005, 0.02));
+
+        // 2. sanitizeImuStream deduplicates 10-sample BLE packets & repairs 32-bit wrap
+        const fs = 104.0;
+        final tRaw = <double>[];
+        final accRaw = <Vec3>[];
+        final gyrRaw = <Vec3>[];
+        final vibRaw = <double>[];
+        for (var p = 0; p < 6; p++) {
+          final copies = p >= 3 ? 2 : 1;
+          for (var c = 0; c < copies; c++) {
+            for (var k = 0; k < 10; k++) {
+              final idx = p * 10 + k;
+              var tVal = 4294.7 + idx / fs;
+              if (p >= 4) {
+                tVal -= uint32UsWrapS;
+              }
+              tRaw.add(tVal);
+              accRaw.add(Vec3(0.01 * idx, 0.02 * idx, SlopeProtocol.gravityMps2));
+              gyrRaw.add(Vec3(0.001 * idx, 0.0, 0.0));
+              vibRaw.add(0.1);
+            }
+          }
+        }
+        final dirty = ImuStream(
+          tS: tRaw,
+          accelMps2: accRaw,
+          gyroRads: gyrRaw,
+          vibRmsMps2: vibRaw,
+        );
+        final (clean, rep) = sanitizeImuStream(dirty);
+        expect(rep.duplicatePacketsRemoved, 3);
+        expect(clean.length, 60);
+        expect(rep.wrap32Repaired, greaterThanOrEqualTo(1));
+        for (var i = 1; i < clean.length; i++) {
+          expect(clean.tS[i], greaterThan(clean.tS[i - 1]));
+        }
+
+        // 3. Ski-boot walking: detects footsteps, triggers 0 false jumps and 0 false falls
+        final nW = (20.0 * fs).round();
+        final tW = List<double>.generate(nW, (i) => i / fs);
+        final accW =
+            List<Vec3>.filled(nW, const Vec3(0, 0, SlopeProtocol.gravityMps2));
+        final gyrW = List<Vec3>.filled(nW, Vec3.zero);
+        final vibW = List<double>.filled(nW, 0.010 * SlopeProtocol.gravityMps2);
+        final spdW = List<double>.filled(nW, 1.1);
+        for (var s = 0; s < 6; s++) {
+          final t0 = 2.0 + s * 1.4;
+          for (var i = 0; i < nW; i++) {
+            if (tW[i] >= t0 && tW[i] < t0 + 0.30) {
+              gyrW[i] = const Vec3(0.0, -3.8, 0.0);
+            } else if (tW[i] >= t0 + 0.32 && tW[i] < t0 + 0.38) {
+              accW[i] = const Vec3(0.0, 0.0, 3.5 * SlopeProtocol.gravityMps2);
+            }
+          }
+        }
+        // Binding click-out shock (8.5 g) while walking at 1.1 m/s
+        accW[(12.0 * fs).round()] =
+            const Vec3(0.0, 0.0, 8.5 * SlopeProtocol.gravityMps2);
+
+        final walk = detectWalkingSteps(
+          tW,
+          accW,
+          gyrW,
+          vibRmsMps2: vibW,
+          speedMps: spdW,
+        );
+        expect(walk.stridesCount, 6);
+        expect(walk.estimatedStepsCount, 12);
+        expect(walk.meanCadenceSpm, closeTo(85.7, 3.0));
+
+        // 0 false jumps (even without GPS speed!) and 0 false falls
+        expect(detectJumpsAndTricks(tW, accW, gyrW, vibRmsMps2: vibW), isEmpty);
+        expect(
+          detectFalls(tW, accW, gyrW, vibRmsMps2: vibW, speedMps: spdW),
+          isEmpty,
+        );
+      },
+    );
   });
 }

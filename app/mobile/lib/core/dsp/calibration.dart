@@ -69,14 +69,38 @@ List<bool> findStaticMask(
   );
 }
 
+/// 32-bit microsecond rollover period (`2^32 µs = 4294.967296 s ≈ 71 min 35 s`)
+/// of `SlopeLivePacket.t0_us`.
+const double uint32UsWrapS = 4294.967296;
+
+/// Summary of repairs applied by [sanitizeImuStream].
+class SanitizeReport {
+  const SanitizeReport({
+    required this.originalSamples,
+    required this.cleanedSamples,
+    required this.duplicatePacketsRemoved,
+    required this.wrap32Repaired,
+    required this.timestampJumpsRepaired,
+  });
+
+  final int originalSamples;
+  final int cleanedSamples;
+  final int duplicatePacketsRemoved;
+  final int wrap32Repaired;
+  final int timestampJumpsRepaired;
+}
+
 /// Automatically calibrates `R_{B <- S}` without alignment constraints on the boot clip:
-/// 1. Vertical axis `Z_B` and gyro bias from static samples.
-/// 2. Longitudinal axis `+/- X_B` via PCA on angular velocity orthogonal to `Z_B`.
+/// 1. Vertical axis `Z_B` and gyro bias from ground-static samples (excluding lifts if masked).
+/// 2. Longitudinal axis `+/- X_B` via PCA on angular velocity orthogonal to `Z_B`
+///    (restricted to [skiMask] when provided to exclude walking & chairlift swings).
 /// 3. 180° sign disambiguation via the banked-turn kinematic invariant (`omega_Y < 0`).
 BootCalibration calibrateSensorToBoot(
   List<Vec3> accelSMps2,
   List<Vec3> gyroSRads, {
   double minTurnRateRads = 0.35,
+  List<bool>? skiMask,
+  List<bool>? groundStaticMask,
 }) {
   final n = accelSMps2.length;
   if (n == 0) {
@@ -89,10 +113,19 @@ BootCalibration calibrateSensorToBoot(
   }
 
   final staticMask = findStaticMask(accelSMps2, gyroSRads);
-  final staticIndices = <int>[
+  var staticIndices = <int>[
     for (var i = 0; i < n; i++)
       if (staticMask[i]) i,
   ];
+  if (groundStaticMask != null && groundStaticMask.length == n) {
+    final refined = <int>[
+      for (final i in staticIndices)
+        if (groundStaticMask[i]) i,
+    ];
+    if (refined.length >= 10) {
+      staticIndices = refined;
+    }
+  }
 
   final List<int> calIndices;
   if (staticIndices.length >= 10) {
@@ -125,19 +158,38 @@ BootCalibration calibrateSensorToBoot(
   );
   final perpNorm = List<double>.generate(n, (i) => omegaPerp[i].norm);
 
+  final skiIndices = (skiMask != null && skiMask.length == n)
+      ? <int>[
+          for (var i = 0; i < n; i++)
+            if (skiMask[i]) i,
+        ]
+      : const <int>[];
+  final useSki = skiIndices.length >= 20;
+
   var activeIndices = <int>[
-    for (var i = 0; i < n; i++)
-      if (perpNorm[i] >= minTurnRateRads) i,
+    if (useSki)
+      for (final i in skiIndices)
+        if (perpNorm[i] >= minTurnRateRads) i
+    else
+      for (var i = 0; i < n; i++)
+        if (perpNorm[i] >= minTurnRateRads) i,
   ];
   if (activeIndices.length < 20) {
-    final thresh = percentile(perpNorm, 60.0);
+    final pool = useSki
+        ? [for (final i in skiIndices) perpNorm[i]]
+        : perpNorm;
+    final thresh = percentile(pool, 60.0);
     activeIndices = <int>[
-      for (var i = 0; i < n; i++)
-        if (perpNorm[i] >= thresh) i,
+      if (useSki)
+        for (final i in skiIndices)
+          if (perpNorm[i] >= thresh) i
+      else
+        for (var i = 0; i < n; i++)
+          if (perpNorm[i] >= thresh) i,
     ];
   }
   if (activeIndices.isEmpty) {
-    activeIndices = List<int>.generate(n, (i) => i);
+    activeIndices = useSki ? skiIndices : List<int>.generate(n, (i) => i);
   }
 
   var c00 = 0.0;
@@ -183,14 +235,25 @@ BootCalibration calibrateSensorToBoot(
 
   // 3. 180° disambiguation via banked-turn invariant:
   // When +X points forward, mean(omega_Y) < 0 during banked turns.
-  final absOmegaZ = [for (final wz in omegaZ) wz.abs()];
+  final absOmegaZ = useSki
+      ? [for (final i in skiIndices) omegaZ[i].abs()]
+      : [for (final wz in omegaZ) wz.abs()];
   final turnThresh = percentile(absOmegaZ, 65.0);
   var sumOmegaY = 0.0;
   var turnCount = 0;
-  for (var i = 0; i < n; i++) {
-    if (absOmegaZ[i] >= turnThresh) {
-      sumOmegaY += omegaCorr[i].dot(yCand);
-      turnCount++;
+  if (useSki) {
+    for (final i in skiIndices) {
+      if (omegaZ[i].abs() >= turnThresh) {
+        sumOmegaY += omegaCorr[i].dot(yCand);
+        turnCount++;
+      }
+    }
+  } else {
+    for (var i = 0; i < n; i++) {
+      if (omegaZ[i].abs() >= turnThresh) {
+        sumOmegaY += omegaCorr[i].dot(yCand);
+        turnCount++;
+      }
     }
   }
   if (turnCount > 0 && (sumOmegaY / turnCount) > 0.0) {
@@ -235,6 +298,7 @@ class ClockSynchronizer {
   double? _lastRttMs;
 
   int get exchangeCount => _tSensor.length;
+  bool get hasExchange => _tSensor.isNotEmpty;
   double? get lastRttMs => _lastRttMs;
 
   /// Estimated quartz drift in parts-per-million (`(alpha - 1) * 1e6`) once >= 2 exchanges exist.
@@ -270,15 +334,39 @@ class ClockSynchronizer {
   }
 
   /// Records a ping-pong exchange if its RTT is within `[0, maxRttS]`.
+  ///
+  /// Automatically resets the regression window if the sensor clock rebooted
+  /// (woke from deep sleep: `t2SensorS` went backward or offset jumped > 2 s).
   bool addExchange(double t1PhoneS, double t2SensorS, double t3PhoneS) {
     final rtt = t3PhoneS - t1PhoneS;
     if (rtt < 0.0 || rtt > maxRttS) {
       return false;
     }
+    final tMid = 0.5 * (t1PhoneS + t3PhoneS);
+    if (_tSensor.isNotEmpty) {
+      final prevOffset = _tPhoneMid.last - _tSensor.last;
+      final newOffset = tMid - t2SensorS;
+      if (t2SensorS < _tSensor.last - 1.0 ||
+          (newOffset - prevOffset).abs() > 2.0) {
+        _tSensor.clear();
+        _tPhoneMid.clear();
+      }
+    }
     _lastRttMs = rtt * 1000.0;
     _tSensor.add(t2SensorS);
-    _tPhoneMid.add(0.5 * (t1PhoneS + t3PhoneS));
+    _tPhoneMid.add(tMid);
     return true;
+  }
+
+  /// Unwraps a 32-bit `LiveData.t0_us` timestamp (in seconds, modulo 4294.967296 s)
+  /// against the latest 64-bit `Sync` sensor timestamp.
+  double unwrapSensorTimestamp32(double t32SensorS) {
+    if (_tSensor.isEmpty) {
+      return t32SensorS;
+    }
+    final ref = _tSensor.last;
+    final wraps = ((ref - t32SensorS) / uint32UsWrapS).round();
+    return t32SensorS + wraps * uint32UsWrapS;
   }
 
   (double alpha, double beta)? _fitLinear() {
@@ -299,6 +387,9 @@ class ClockSynchronizer {
       return null;
     }
     final alpha = num / denom;
+    if (alpha < 0.99 || alpha > 1.01) {
+      return null;
+    }
     var sumBeta = 0.0;
     for (var i = 0; i < _tSensor.length; i++) {
       sumBeta += (_tPhoneMid[i] - tp0) - alpha * (_tSensor[i] - ts0);
@@ -322,12 +413,8 @@ class ClockSynchronizer {
 
     final fit = _fitLinear();
     if (fit == null) {
-      var sumOff = 0.0;
-      for (var i = 0; i < _tSensor.length; i++) {
-        sumOff += _tPhoneMid[i] - _tSensor[i];
-      }
-      final meanOff = sumOff / _tSensor.length;
-      return [for (final t in tSensorS) t + meanOff];
+      final latestOff = _tPhoneMid.last - _tSensor.last;
+      return [for (final t in tSensorS) t + latestOff];
     }
 
     final (alpha, beta) = fit;
@@ -335,6 +422,137 @@ class ClockSynchronizer {
     final tp0 = _tPhoneMid.first;
     return [for (final t in tSensorS) tp0 + alpha * (t - ts0) + beta];
   }
+}
+
+/// Cleans a decoded [ImuStream] against legacy BLE recording defects:
+/// 1. Deduplicates identical consecutive 10-sample BLE live packets.
+/// 2. Repairs 32-bit `t0_us` wraps (`-4294.97 s`) and non-monotonic timestamp jumps.
+/// Leaves clean monotonic streams untouched.
+(ImuStream stream, SanitizeReport report) sanitizeImuStream(
+  ImuStream stream, {
+  int livePacketSamples = SlopeProtocol.liveBatchSamples,
+  double maxValidDtS = 2.0,
+}) {
+  final nOrig = stream.length;
+  if (nOrig < 2) {
+    return (
+      stream,
+      SanitizeReport(
+        originalSamples: nOrig,
+        cleanedSamples: nOrig,
+        duplicatePacketsRemoved: 0,
+        wrap32Repaired: 0,
+        timestampJumpsRepaired: 0,
+      ),
+    );
+  }
+
+  // 1. Detect consecutive identical 10-sample BLE packets.
+  final keep = List<bool>.filled(nOrig, true);
+  var dupPkts = 0;
+  final nPkts = nOrig ~/ livePacketSamples;
+  for (var p = 1; p < nPkts; p++) {
+    final baseCur = p * livePacketSamples;
+    final basePrev = (p - 1) * livePacketSamples;
+    var identical = true;
+    for (var k = 0; k < livePacketSamples; k++) {
+      final a0 = stream.accelMps2[basePrev + k];
+      final a1 = stream.accelMps2[baseCur + k];
+      final g0 = stream.gyroRads[basePrev + k];
+      final g1 = stream.gyroRads[baseCur + k];
+      if (a0.x != a1.x ||
+          a0.y != a1.y ||
+          a0.z != a1.z ||
+          g0.x != g1.x ||
+          g0.y != g1.y ||
+          g0.z != g1.z ||
+          stream.vibRmsMps2[basePrev + k] != stream.vibRmsMps2[baseCur + k]) {
+        identical = false;
+        break;
+      }
+    }
+    if (identical) {
+      dupPkts++;
+      for (var k = 0; k < livePacketSamples; k++) {
+        keep[baseCur + k] = false;
+      }
+    }
+  }
+
+  final tS = <double>[];
+  final acc = <Vec3>[];
+  final gyr = <Vec3>[];
+  final vib = <double>[];
+  final press = stream.pressurePa != null ? <double>[] : null;
+  for (var i = 0; i < nOrig; i++) {
+    if (!keep[i]) continue;
+    tS.add(stream.tS[i]);
+    acc.add(stream.accelMps2[i]);
+    gyr.add(stream.gyroRads[i]);
+    vib.add(stream.vibRmsMps2[i]);
+    if (press != null) {
+      press.add(stream.pressurePa![i]);
+    }
+  }
+
+  // 2. Repair 32-bit wraps and non-monotonic jumps.
+  var hasDefect = false;
+  final validDts = <double>[];
+  for (var i = 1; i < tS.length; i++) {
+    final d = tS[i] - tS[i - 1];
+    if (d > 1e-4 && d < 0.05) {
+      validDts.add(d);
+    }
+    if (d <= 0.0 || d > maxValidDtS) {
+      hasDefect = true;
+    }
+  }
+
+  var wrapRepaired = 0;
+  var jumpsRepaired = 0;
+  if (hasDefect && tS.length >= 2) {
+    final nomDt = validDts.isNotEmpty
+        ? percentile(validDts, 50.0)
+        : 1.0 / SlopeProtocol.streamOdrHz;
+    final cleanT = List<double>.filled(tS.length, tS.first);
+    for (var i = 1; i < tS.length; i++) {
+      final d = tS[i] - tS[i - 1];
+      if (d > 0.0 && d <= maxValidDtS) {
+        cleanT[i] = cleanT[i - 1] + d;
+      } else if ((d + uint32UsWrapS).abs() <= 2.0) {
+        wrapRepaired++;
+        final dUnwrapped = d + uint32UsWrapS;
+        cleanT[i] = cleanT[i - 1] +
+            (dUnwrapped > 0.0 && dUnwrapped <= maxValidDtS ? dUnwrapped : nomDt);
+      } else {
+        jumpsRepaired++;
+        cleanT[i] = cleanT[i - 1] + nomDt;
+      }
+    }
+    for (var i = 0; i < tS.length; i++) {
+      tS[i] = cleanT[i];
+    }
+  }
+
+  final cleaned = ImuStream(
+    tS: tS,
+    accelMps2: acc,
+    gyroRads: gyr,
+    vibRmsMps2: vib,
+    pressurePa: press,
+    bootSide: stream.bootSide,
+    isSimulated: stream.isSimulated,
+  );
+  return (
+    cleaned,
+    SanitizeReport(
+      originalSamples: nOrig,
+      cleanedSamples: tS.length,
+      duplicatePacketsRemoved: dupPkts,
+      wrap32Repaired: wrapRepaired,
+      timestampJumpsRepaired: jumpsRepaired,
+    ),
+  );
 }
 
 /// Result of the on-snow simultaneous boot-tap check (`docs/validation-protocol.md`).
@@ -469,7 +687,29 @@ List<double> detectSyncImpacts(
     return (0.0, 0.0);
   }
 
-  final tImuRel = [for (final t in tImuS) t - tImuS.first];
+  var nonMono = false;
+  final posDts = <double>[];
+  for (var i = 1; i < tImuS.length; i++) {
+    final d = tImuS[i] - tImuS[i - 1];
+    if (d <= 0.0) {
+      nonMono = true;
+    } else if (d < 1.0) {
+      posDts.add(d);
+    }
+  }
+  final List<double> tImuRel;
+  if (nonMono) {
+    final nomDt = posDts.isNotEmpty
+        ? percentile(posDts, 50.0)
+        : 1.0 / SlopeProtocol.streamOdrHz;
+    tImuRel = List<double>.filled(tImuS.length, 0.0);
+    for (var i = 1; i < tImuS.length; i++) {
+      final d = tImuS[i] - tImuS[i - 1];
+      tImuRel[i] = tImuRel[i - 1] + (d > 0.0 && d < 2.0 ? d : nomDt);
+    }
+  } else {
+    tImuRel = [for (final t in tImuS) t - tImuS.first];
+  }
   final nImu = math.max(2, (tImuRel.last / gridDtS).floor() + 1);
   final tImuGrid = List<double>.generate(nImu, (i) => i * gridDtS);
   final gyroActRaw = [

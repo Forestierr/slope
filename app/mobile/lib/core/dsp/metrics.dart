@@ -155,6 +155,56 @@ class FallEvent {
   final String causeHint;
 }
 
+/// Individual ski-boot walking stride (1 full gait cycle of the instrumented foot = 2 steps).
+class WalkStepEvent {
+  const WalkStepEvent({
+    required this.strideIndex,
+    required this.tSwingS,
+    required this.tHeelStrikeS,
+    required this.swingPitchDps,
+    required this.heelStrikeG,
+    required this.strideDurationS,
+  });
+
+  final int strideIndex;
+  final double tSwingS;
+  final double tHeelStrikeS;
+  final double swingPitchDps;
+  final double heelStrikeG;
+  final double strideDurationS;
+}
+
+/// Aggregated walking-step summary (`docs/model.md` § 6.1).
+class WalkStepSummary {
+  const WalkStepSummary({
+    required this.stridesCount,
+    required this.estimatedStepsCount,
+    required this.walkDurationS,
+    required this.meanCadenceSpm,
+    required this.meanHeelStrikeG,
+    required this.events,
+    required this.walkMask,
+  });
+
+  static const WalkStepSummary empty = WalkStepSummary(
+    stridesCount: 0,
+    estimatedStepsCount: 0,
+    walkDurationS: 0.0,
+    meanCadenceSpm: 0.0,
+    meanHeelStrikeG: 0.0,
+    events: [],
+    walkMask: [],
+  );
+
+  final int stridesCount;
+  final int estimatedStepsCount;
+  final double walkDurationS;
+  final double meanCadenceSpm;
+  final double meanHeelStrikeG;
+  final List<WalkStepEvent> events;
+  final List<bool> walkMask;
+}
+
 /// Actionable technical tip produced by Coach Slope.
 class CoachTip {
   const CoachTip({
@@ -383,17 +433,19 @@ List<ActivityState> classifyActivity(
   });
 }
 
-/// Segments ski turns with hysteresis (+/-5°, >=0.35s, >=12°) and computes Slope Score.
+/// Segments ski turns with hysteresis (+/-5°, >=0.35s, <=8.0s, >=12°) and computes Slope Score.
 SessionSummary segmentTurnsAndScore(
   List<double> tS,
   List<double> edgeAngleRad,
   List<Vec3> accelBMps2,
   List<double> vibRmsMps2, {
   List<bool>? activeMask,
+  List<double>? speedMps,
   double hysteresisDeg = 5.0,
   double minTurnDurationS = 0.35,
+  double maxTurnDurationS = 8.0,
   double minPeakEdgeDeg = 12.0,
-  double carvingGamma = 0.22,
+  double carvingGamma = 1.15,
   int? skierLevel,
   double flatThresholdDeg = 5.0,
 }) {
@@ -480,7 +532,7 @@ SessionSummary segmentTurnsAndScore(
   for (var segK = 0; segK < rawSegments.length; segK++) {
     final (i0, i1, sign) = rawSegments[segK];
     final dur = tS[i1] - tS[i0];
-    if (dur < minTurnDurationS || i1 <= i0 + 3) {
+    if (dur < minTurnDurationS || dur > maxTurnDurationS || i1 <= i0 + 3) {
       continue;
     }
 
@@ -506,23 +558,34 @@ SessionSummary segmentTurnsAndScore(
 
     var sumLoad = 0.0;
     var sumVib = 0.0;
+    var sumSpd = 0.0;
     var apexCount = 0;
     for (var k = i0; k <= i1; k++) {
       if (sign * thetaDeg[k] >= 0.5 * maxEdge) {
         sumLoad += accelG[k];
         sumVib += vibG[k];
+        if (speedMps != null && k < speedMps.length) {
+          sumSpd += speedMps[k];
+        }
         apexCount++;
       }
     }
     if (apexCount == 0) {
       sumLoad = accelG[iApex];
       sumVib = vibG[iApex];
+      if (speedMps != null && iApex < speedMps.length) {
+        sumSpd = speedMps[iApex];
+      }
       apexCount = 1;
     }
     final meanLoad = sumLoad / apexCount;
     final meanVib = sumVib / apexCount;
+    final speedFactor = (speedMps != null && speedMps.length == n)
+        ? ((sumSpd / apexCount) / 10.0).clamp(0.6, 1.8)
+        : 1.0;
 
-    final ratio = meanVib / math.max(1e-3, carvingGamma * meanLoad);
+    final ratio =
+        meanVib / math.max(1e-3, carvingGamma * meanLoad * speedFactor);
     final carveIdx = (1.0 - ratio).clamp(0.0, 1.0);
 
     // Temps à plat continu (|theta| < flatThresholdDeg) à cheval sur la transition d'entrée
@@ -607,7 +670,14 @@ SessionSummary segmentTurnsAndScore(
   }
 
   double rhythm;
-  if (turns.length >= 2) {
+  if (turns.length >= 6) {
+    final durs = [for (final t in turns) t.durationS];
+    final q25 = percentile(durs, 25.0);
+    final q50 = percentile(durs, 50.0);
+    final q75 = percentile(durs, 75.0);
+    final robustStd = 0.7413 * (q75 - q25);
+    rhythm = (1.0 - robustStd / math.max(q50, 1e-3)).clamp(0.0, 1.0);
+  } else if (turns.length >= 2) {
     final meanDur =
         turns.fold<double>(0, (s, t) => s + t.durationS) / turns.length;
     var variance = 0.0;
@@ -669,6 +739,13 @@ String classifyTrick(double yawDeg, double pitchDeg, double rollDeg) {
 /// Detects jumps via micro-gravity (`||a|| < 0.35 g`) OR snow-vibration collapse
 /// during sustained 3D rotation (`vib_collapse`, when `omega^2 * r` masks freefall),
 /// and flags ±16 g accelerometer saturation on hard landings (`docs/model.md` § 9.2).
+///
+/// Field-validated safeguards:
+/// - Breaks airborne segments across timestamp gaps (`> maxSampleGapS`) and caps
+///   airtime at `maxAirtimeS` (prevents BLE disconnect jumps from becoming giant tricks).
+/// - Gates takeoff by [activeMask] (`SKIING`) and [minTakeoffSpeedMps] to reject walking.
+/// - Requires >= [minRotAirAngleDeg] integrated rotation for `vib_collapse`-only jumps
+///   (eliminates ski-boot walking pitch swings of ~55–75° even without GPS).
 List<JumpEvent> detectJumpsAndTricks(
   List<double> tS,
   List<Vec3> accelBMps2,
@@ -681,6 +758,11 @@ List<JumpEvent> detectJumpsAndTricks(
   double vibAirThresholdG = 0.025,
   double rotationAirOmegaRads = 3.0,
   double saturationThresholdG = 15.6,
+  List<bool>? activeMask,
+  double minTakeoffSpeedMps = 3.0,
+  double maxAirtimeS = 4.0,
+  double maxSampleGapS = 0.15,
+  double minRotAirAngleDeg = 120.0,
 }) {
   final n = tS.length;
   if (n < 20) {
@@ -729,8 +811,12 @@ List<JumpEvent> detectJumpsAndTricks(
       i++;
       continue;
     }
-    var j = i;
+    var j = i + 1;
     while (j < n && inAir[j]) {
+      final dtStep = tS[j] - tS[j - 1];
+      if (dtStep <= 0.0 || dtStep > maxSampleGapS) {
+        break;
+      }
       j++;
     }
 
@@ -738,7 +824,24 @@ List<JumpEvent> detectJumpsAndTricks(
     final t1 = tS[math.min(j, n - 1)];
     final airtime = t1 - t0;
 
-    if (airtime >= minAirtimeS) {
+    var skiOk = true;
+    if (activeMask != null && activeMask.length == n) {
+      skiOk = false;
+      final preI = math.max(0, i - 10);
+      for (var k = preI; k <= i; k++) {
+        if (activeMask[k]) {
+          skiOk = true;
+          break;
+        }
+      }
+    }
+    if (skiOk && speedMps != null && i < speedMps.length) {
+      if (speedMps[i] < minTakeoffSpeedMps) {
+        skiOk = false;
+      }
+    }
+
+    if (skiOk && airtime >= minAirtimeS && airtime <= maxAirtimeS) {
       var landingG = 0.0;
       var saturated = false;
       for (var k = j; k < n && tS[k] <= t1 + 0.35; k++) {
@@ -766,11 +869,6 @@ List<JumpEvent> detectJumpsAndTricks(
         final pitchDeg = radToDeg(ry);
         final yawDeg = radToDeg(rz);
 
-        final estHeight = 0.125 * SlopeProtocol.gravityMps2 * airtime * airtime;
-        final vTakeoff =
-            speedMps != null && i < speedMps.length ? speedMps[i] : 0.0;
-        final estLength = math.max(0.0, vTakeoff * airtime);
-
         var rotCount = 0;
         for (var k = i; k < j; k++) {
           if (inRotAir[k]) {
@@ -779,6 +877,19 @@ List<JumpEvent> detectJumpsAndTricks(
         }
         final detMode =
             (j > i && rotCount * 2 > (j - i)) ? 'vib_collapse' : 'freefall';
+        final maxRotDeg = math.max(
+          rollDeg.abs(),
+          math.max(pitchDeg.abs(), yawDeg.abs()),
+        );
+        if (detMode == 'vib_collapse' && maxRotDeg < minRotAirAngleDeg) {
+          i = j;
+          continue;
+        }
+
+        final estHeight = 0.125 * SlopeProtocol.gravityMps2 * airtime * airtime;
+        final vTakeoff =
+            speedMps != null && i < speedMps.length ? speedMps[i] : 0.0;
+        final estLength = math.max(0.0, vTakeoff * airtime);
 
         jumps.add(
           JumpEvent(
@@ -805,16 +916,19 @@ List<JumpEvent> detectJumpsAndTricks(
   return jumps;
 }
 
-/// Detects telemetry fall events (impact >= 6g followed by >= 3s stillness).
+/// Detects telemetry fall events (impact >= 6g while skiing, followed by >= 3s stillness).
 List<FallEvent> detectFalls(
   List<double> tS,
   List<Vec3> accelBMps2,
   List<Vec3> gyroBRads, {
   List<double>? vibRmsMps2,
   List<double>? speedMps,
+  List<bool>? activeMask,
   double impactThresholdG = 6.0,
   double stillWindowS = 3.0,
   double cooldownS = 8.0,
+  double minPreSpeedMps = 2.5,
+  double minPreGyroRads = 0.35,
 }) {
   final n = tS.length;
   if (n < 50) {
@@ -848,11 +962,53 @@ List<FallEvent> detectFalls(
     final tPeak = tS[peakI];
     final peakG = accG[peakI];
 
+    // Pre-impact skiing guard: reject binding click-outs / knocking snow off boots while walking.
+    var preActCount = 0;
+    var preSkiCount = 0;
+    var preSpeedSum = 0.0;
+    var preGyroSqSum = 0.0;
+    for (var k = peakI; k >= 0 && tS[k] >= tPeak - 1.5; k--) {
+      if (tS[k] <= tPeak - 0.1) {
+        preActCount++;
+        if (activeMask != null && activeMask.length == n && activeMask[k]) {
+          preSkiCount++;
+        }
+        if (speedMps != null && k < speedMps.length) {
+          preSpeedSum += speedMps[k];
+        }
+        preGyroSqSum += gyroNorm[k] * gyroNorm[k];
+      }
+    }
+    if (preActCount < 5) {
+      continue;
+    }
+    if (activeMask != null && activeMask.length == n) {
+      if (preSkiCount / preActCount < 0.30) {
+        continue;
+      }
+    } else if (speedMps != null && speedMps.length == n) {
+      if (preSpeedSum / preActCount < minPreSpeedMps) {
+        continue;
+      }
+    } else {
+      final preGyroRms = math.sqrt(preGyroSqSum / preActCount);
+      if (preGyroRms < minPreGyroRads) {
+        continue;
+      }
+    }
+
     var postSumSq = 0.0;
     var postSpeedSum = 0.0;
     var postCount = 0;
+    var postHasGap = false;
+    var prevPostT = -1.0;
     for (var k = peakI; k < n && tS[k] <= tPeak + 1.5 + stillWindowS; k++) {
       if (tS[k] >= tPeak + 1.5) {
+        if (prevPostT >= 0.0 && (tS[k] - prevPostT) > 0.5) {
+          postHasGap = true;
+          break;
+        }
+        prevPostT = tS[k];
         postSumSq += gyroNorm[k] * gyroNorm[k];
         if (speedMps != null && k < speedMps.length) {
           postSpeedSum += speedMps[k];
@@ -860,7 +1016,7 @@ List<FallEvent> detectFalls(
         postCount++;
       }
     }
-    if (postCount < 10) {
+    if (postHasGap || postCount < 10) {
       continue;
     }
 
@@ -907,6 +1063,199 @@ List<FallEvent> detectFalls(
   }
 
   return falls;
+}
+
+/// Detects walking footsteps in ski boots via forward leg-swing pitch (`omega_Y < 0`)
+/// paired with heel-strike impact (`||a|| >= 1.35 g`) grouped into rhythmic bouts.
+WalkStepSummary detectWalkingSteps(
+  List<double> tS,
+  List<Vec3> accelBMps2,
+  List<Vec3> gyroBRads, {
+  List<double>? vibRmsMps2,
+  List<double>? speedMps,
+  List<bool>? walkMask,
+  double maxWalkSpeedMps = 2.5,
+  double minSwingPitchRads = 1.4,
+  double minHeelStrikeG = 1.35,
+  double minStrideS = 0.65,
+  double maxStrideS = 2.8,
+  int minBoutStrides = 2,
+}) {
+  final n = tS.length;
+  if (n < 30) {
+    return WalkStepSummary.empty;
+  }
+
+  final accG = [for (final a in accelBMps2) a.norm / SlopeProtocol.gravityMps2];
+  final hasVib = vibRmsMps2 != null && vibRmsMps2.length == n;
+  final vibG = hasVib
+      ? [for (final v in vibRmsMps2) v / SlopeProtocol.gravityMps2]
+      : null;
+
+  final allowed = List<bool>.filled(n, true);
+  if (walkMask != null && walkMask.length == n) {
+    for (var i = 0; i < n; i++) {
+      if (!walkMask[i]) allowed[i] = false;
+    }
+  }
+  if (speedMps != null && speedMps.length == n) {
+    for (var i = 0; i < n; i++) {
+      if (speedMps[i] > maxWalkSpeedMps) allowed[i] = false;
+    }
+  }
+  if (speedMps == null && walkMask == null && vibG != null) {
+    final dts = <double>[for (var i = 1; i < n; i++) tS[i] - tS[i - 1]];
+    final medDt = dts.isNotEmpty ? percentile(dts, 50.0) : 0.01;
+    final win = math.max(5, (1.5 / math.max(medDt, 1e-4)).round());
+    final csum = List<double>.filled(n + 1, 0.0);
+    for (var i = 0; i < n; i++) {
+      csum[i + 1] = csum[i] + vibG[i];
+    }
+    for (var i = 0; i < n; i++) {
+      final idx1 = i + 1;
+      final i0 = math.max(0, idx1 - win);
+      if ((csum[idx1] - csum[i0]) / (idx1 - i0) >= 0.30) {
+        allowed[i] = false;
+      }
+    }
+  }
+
+  final cands = <(int i0, int pk, int hsIdx, double tSw, double tHs, double swDps, double hsG)>[];
+  var i = 0;
+  while (i < n) {
+    if (!allowed[i] || gyroBRads[i].y > -minSwingPitchRads) {
+      i++;
+      continue;
+    }
+    var j = i;
+    while (j < n &&
+        gyroBRads[j].y <= -0.5 * minSwingPitchRads &&
+        (j == i || (tS[j] - tS[j - 1]) <= 0.15)) {
+      j++;
+    }
+    final endIdx = math.min(j, n - 1);
+    final swingDur = tS[endIdx] - tS[i];
+    if (swingDur >= 0.08 && swingDur <= 0.70) {
+      var pk = i;
+      for (var k = i + 1; k <= endIdx; k++) {
+        if (gyroBRads[k].y < gyroBRads[pk].y) {
+          pk = k;
+        }
+      }
+      final tPk = tS[pk];
+      var swingOk = true;
+      if (vibG != null) {
+        final segV = [for (var k = i; k <= endIdx; k++) vibG[k]];
+        if (percentile(segV, 50.0) > 0.08) {
+          swingOk = false;
+        }
+      }
+      if (swingOk) {
+        var hsIdx = pk;
+        var hsG = accG[pk];
+        for (var k = pk + 1; k < n && tS[k] <= tPk + 0.55; k++) {
+          if (accG[k] > hsG) {
+            hsG = accG[k];
+            hsIdx = k;
+          }
+        }
+        if (hsG >= minHeelStrikeG) {
+          if (cands.isEmpty || (tPk - cands.last.$4) >= minStrideS) {
+            cands.add((
+              i,
+              pk,
+              hsIdx,
+              tPk,
+              tS[hsIdx],
+              radToDeg(gyroBRads[pk].y),
+              hsG,
+            ));
+          }
+        }
+      }
+    }
+    i = math.max(j, i + 1);
+  }
+
+  if (cands.isEmpty) {
+    return WalkStepSummary(
+      stridesCount: 0,
+      estimatedStepsCount: 0,
+      walkDurationS: 0.0,
+      meanCadenceSpm: 0.0,
+      meanHeelStrikeG: 0.0,
+      events: const [],
+      walkMask: List<bool>.filled(n, false),
+    );
+  }
+
+  final events = <WalkStepEvent>[];
+  final detectedMask = List<bool>.filled(n, false);
+  var walkDur = 0.0;
+  final strideIntervals = <double>[];
+
+  var k = 0;
+  while (k < cands.length) {
+    var m = k;
+    while (m + 1 < cands.length && (cands[m + 1].$4 - cands[m].$4) <= maxStrideS) {
+      m++;
+    }
+    final boutLen = m - k + 1;
+    if (boutLen >= minBoutStrides) {
+      walkDur += math.max(0.0, cands[m].$5 - cands[k].$4);
+      final idx0 = cands[k].$1;
+      final idx1 = math.min(n - 1, cands[m].$3);
+      for (var u = idx0; u <= idx1; u++) {
+        detectedMask[u] = true;
+      }
+      for (var p = k; p <= m; p++) {
+        final c = cands[p];
+        final sDur = p > k ? (c.$4 - cands[p - 1].$4) : 0.0;
+        if (sDur > 0.0) {
+          strideIntervals.add(sDur);
+        }
+        events.add(
+          WalkStepEvent(
+            strideIndex: events.length + 1,
+            tSwingS: c.$4,
+            tHeelStrikeS: c.$5,
+            swingPitchDps: c.$6,
+            heelStrikeG: c.$7,
+            strideDurationS: sDur,
+          ),
+        );
+      }
+    }
+    k = m + 1;
+  }
+
+  if (events.isEmpty) {
+    return WalkStepSummary(
+      stridesCount: 0,
+      estimatedStepsCount: 0,
+      walkDurationS: 0.0,
+      meanCadenceSpm: 0.0,
+      meanHeelStrikeG: 0.0,
+      events: const [],
+      walkMask: detectedMask,
+    );
+  }
+
+  final medStride =
+      strideIntervals.isNotEmpty ? percentile(strideIntervals, 50.0) : 1.4;
+  final cadence = medStride > 1e-3 ? (2.0 * 60.0 / medStride) : 0.0;
+  final meanHs =
+      events.fold<double>(0.0, (s, e) => s + e.heelStrikeG) / events.length;
+
+  return WalkStepSummary(
+    stridesCount: events.length,
+    estimatedStepsCount: events.length * 2,
+    walkDurationS: walkDur,
+    meanCadenceSpm: cadence,
+    meanHeelStrikeG: meanHs,
+    events: events,
+    walkMask: detectedMask,
+  );
 }
 
 /// Generates 2 to 4 prioritized actionable coaching tips (Coach Slope).
@@ -1073,6 +1422,7 @@ String formatStravaSummary(
   SessionSummary summary, {
   List<JumpEvent> jumps = const [],
   List<FallEvent> falls = const [],
+  WalkStepSummary? walkSteps,
   double? dropM,
   double? distKm,
 }) {
@@ -1092,6 +1442,9 @@ String formatStravaSummary(
   }
   if (falls.isNotEmpty) {
     extra.add('${falls.length} chute(s)');
+  }
+  if (walkSteps != null && walkSteps.estimatedStepsCount > 0) {
+    extra.add('${walkSteps.estimatedStepsCount} pas');
   }
 
   return '⛷️ Analyse Slope — $title\n'

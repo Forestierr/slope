@@ -15,7 +15,7 @@ from slope.geometry import (
     estimate_slope_normals_from_gps,
     slope_normal_from_angles,
 )
-from slope.io import GpsTrack, ImuStream
+from slope.io import GpsTrack, ImuStream, sanitize_imu_stream
 from slope.metrics import ActivityState, SessionSummary, classify_activity, segment_turns_and_score
 
 
@@ -195,7 +195,9 @@ def simulate_ski_run(
                 is_skid = tau[i] > (0.5 * duration_ski_s)
 
             edge_factor = 0.4 + 0.6 * min(1.0, abs(true_edge[i]) / np.deg2rad(35.0))
-            amp_mps2 = (5.5 if is_skid else 0.35) * edge_factor
+            # Amplitudes 50-190 Hz réalistes (calibrées sur vraie neige hivernale :
+            # carving propre ~0.15 g RMS vs dérapage marqué ~2.1 g RMS)
+            amp_mps2 = (34.0 if is_skid else 2.2) * edge_factor
             chatter_lat = amp_mps2 * (
                 0.7 * np.sin(2.0 * np.pi * 95.0 * t[i])
                 + 0.5 * np.sin(2.0 * np.pi * 142.0 * t[i] + 0.7)
@@ -267,7 +269,23 @@ def run_offline_pipeline(
     skier_level: int | None = None,
 ) -> PipelineOutput:
     """Exécute toute la chaîne algorithmique Phase 2 sur un flux IMU 104 Hz + trace GPS 1 Hz."""
-    cal = calibrate_sensor_to_boot(imu.accel_mps2, imu.gyro_rads)
+    imu, _ = sanitize_imu_stream(imu)
+
+    # Masques GPS grossiers pour isoler la calibration sur la glisse et le statique au sol
+    # (exclut les balancements en télésiège et la marche en chaussures de ski)
+    v_h_gps = np.hypot(gps.vel_enu_mps[:, 0], gps.vel_enu_mps[:, 1])
+    v_u_gps = gps.vel_enu_mps[:, 2]
+    v_h_104 = np.interp(imu.t_s, gps.t_s, v_h_gps)
+    v_u_104 = np.interp(imu.t_s, gps.t_s, v_u_gps)
+    gps_ski_mask = (v_h_104 > 2.5) & (v_u_104 < -0.25)
+    gps_ground_static = (v_h_104 < 0.8) & (np.abs(v_u_104) < 0.25)
+
+    cal = calibrate_sensor_to_boot(
+        imu.accel_mps2,
+        imu.gyro_rads,
+        ski_mask=gps_ski_mask if int(np.sum(gps_ski_mask)) >= 50 else None,
+        ground_static_mask=gps_ground_static if int(np.sum(gps_ground_static)) >= 20 else None,
+    )
     accel_b, gyro_b = apply_boot_calibration(imu.accel_mps2, imu.gyro_rads, cal)
 
     quats = estimate_attitude_mahony(
