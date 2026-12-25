@@ -446,8 +446,8 @@ class FreerideSummaryCard extends StatelessWidget {
             Text(
               'Rythme ${insights.rhythmLabel.toLowerCase()} '
               '(CV ${insights.turnRhythmCv.toStringAsFixed(2)}), '
-              '${insights.dropsCount} drop(s), '
-              '${insights.jumpTurnsCount} saut(s)-virage(s) et '
+              '${insights.dropsCount} ${insights.dropsCount > 1 ? 'drops' : 'drop'}, '
+              '${insights.jumpTurnsCount} ${insights.jumpTurnsCount > 1 ? 'sauts-virages' : 'saut-virage'} et '
               '${insights.straightLinePct.toStringAsFixed(0)} % en ligne droite.',
               style: const TextStyle(
                 fontSize: 12.5,
@@ -488,8 +488,8 @@ class FreestyleSummaryCard extends StatelessWidget {
                   style: CorosText.cardTitle,
                 ),
                 CorosPill(
-                  label: '${insights.jumpsCount} saut(s)',
-                  tone: PillTone.green,
+                  label:
+                      '${insights.jumpsCount} ${insights.jumpsCount > 1 ? 'sauts' : 'saut'}',
                 ),
                 if (insights.saturated16gCount > 0)
                   CorosPill(
@@ -522,8 +522,8 @@ class FreestyleSummaryCard extends StatelessWidget {
                 ),
                 child: Text(
                   '⚠ Impacts répétés à forte charge détectés '
-                  '(${insights.highImpactCount} réception(s) ≥ 6 g'
-                  '${insights.saturated16gCount > 0 ? ', dont ${insights.saturated16gCount} saturée(s) ≥ 16 g' : ''}).',
+                  '(${insights.highImpactCount} ${insights.highImpactCount > 1 ? 'réceptions' : 'réception'} ≥ 6 g'
+                  '${insights.saturated16gCount > 0 ? ', dont ${insights.saturated16gCount} ${insights.saturated16gCount > 1 ? 'saturées' : 'saturée'} ≥ 16 g' : ''}).',
                   style: const TextStyle(
                     fontSize: 12,
                     color: CorosColors.pillRedText,
@@ -578,10 +578,10 @@ class RandoSummaryCard extends StatelessWidget {
             hasElev
                 ? 'VAM moyenne ${insights.meanVamMph.round()} m/h · '
                     'D- ${insights.verticalDropM.round()} m · '
-                    '${insights.kickTurnsCount} conversion(s) · '
+                    '${insights.kickTurnsCount} ${insights.kickTurnsCount > 1 ? 'conversions' : 'conversion'} · '
                     'Arrêts ${formatDurationCompact(insights.stopDurationS)}'
                     '${insights.cadenceSpm != null ? ' · Cadence ${insights.cadenceSpm!.round()} pas/min' : ''}.'
-                : '${insights.kickTurnsCount} conversion(s) · '
+                : '${insights.kickTurnsCount} ${insights.kickTurnsCount > 1 ? 'conversions' : 'conversion'} · '
                     'Arrêts ${formatDurationCompact(insights.stopDurationS)}'
                     '${insights.cadenceSpm != null ? ' · Cadence ${insights.cadenceSpm!.round()} pas/min' : ''}.',
             style: const TextStyle(

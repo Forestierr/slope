@@ -157,6 +157,7 @@ class AnalysisReport {
     this.sourceSlpBytes,
     this.summaryCache,
     this.timeOriginS = 0.0,
+    this.recordingStartLocal,
     this.sessionSummary,
     this.pisteDiagnostic,
     this.disciplineInsights,
@@ -185,6 +186,7 @@ class AnalysisReport {
   final Uint8List? sourceSlpBytes;
   final SessionSummaryCache? summaryCache;
   final double timeOriginS;
+  final DateTime? recordingStartLocal;
   final SessionSummary? sessionSummary;
   final PisteDiagnostic? pisteDiagnostic;
   final DisciplineInsightsBundle? disciplineInsights;
@@ -820,6 +822,13 @@ abstract final class AnalysisEngine {
     ];
     final t0 = imu.tS.isNotEmpty ? imu.tS.first : 0.0;
     final tRel = [for (final t in imu.tS) t - t0];
+    DateTime? recordingStartLocal;
+    if (sourceTrack != null && sourceTrack.startUnixS > 1000000000.0) {
+      recordingStartLocal = DateTime.fromMillisecondsSinceEpoch(
+        ((sourceTrack.startUnixS + t0) * 1000.0).round(),
+        isUtc: true,
+      ).toLocal();
+    }
 
     final skiMask = out.states.length == imu.length
         ? [for (final st in out.states) st == ActivityState.skiing]
@@ -860,6 +869,7 @@ abstract final class AnalysisEngine {
       jumps: jumps,
       falls: falls,
       meanSlopeDeg: meanSlopeDeg,
+      recordingStartLocal: recordingStartLocal,
     );
     final stravaTxt = formatStravaSummary(
       title,
@@ -898,8 +908,10 @@ abstract final class AnalysisEngine {
 
     EnuMapData? enuMap;
     GeoMapData? geoMap;
+    var detectedRuns = const <SkiRunSegment>[];
     if (sourceTrack != null && sourceTrack.length >= 2) {
-      final (detectedRuns, _) = segmentWatchDay(sourceTrack);
+      final (runsSeg, _) = segmentWatchDay(sourceTrack);
+      detectedRuns = runsSeg;
       final (eMap, gMap) = _buildMapsFromTrack(sourceTrack, detectedRuns);
       enuMap = eMap;
       geoMap = gMap;
@@ -1019,10 +1031,12 @@ abstract final class AnalysisEngine {
       falls: falls,
       walkSteps: walkSteps,
       turns: s.turns,
+      runs: detectedRuns,
       stravaSummary: stravaTxt,
       sourceTrack: sourceTrack,
       sourceSlpBytes: sourceSlpBytes,
       timeOriginS: t0,
+      recordingStartLocal: recordingStartLocal,
       summaryCache: SessionSummaryCache(
         kind: 'imu',
         slopeScore: s.slopeScore,

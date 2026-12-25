@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -65,6 +66,7 @@ class SessionDetailScreen extends StatelessWidget {
               ],
             ),
             body: SafeArea(
+              bottom: false,
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 520),
@@ -118,10 +120,34 @@ class SessionDetailScreen extends StatelessWidget {
     final isTouring = discipline == SkiDiscipline.touring;
     final isNordic = discipline == SkiDiscipline.crossCountryClassic ||
         discipline == SkiDiscipline.crossCountrySkate;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final turnSegments = _groupTurnsIntoSegments(
+      turns: report.turns,
+      runs: report.runs,
+      timeOriginS: report.timeOriginS,
+      recordingStartLocal: report.recordingStartLocal,
+    );
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 28),
+    void openTurnZoom(TurnMetrics turn) {
+      final startRel = (turn.tStartS - report.timeOriginS) - 1.0;
+      final endRel = (turn.tEndS - report.timeOriginS) + 1.0;
+      _openFullscreenChart(
+        context,
+        allSeries: allSeries,
+        primaryIndex: 0,
+        overlayIndex: allSeries.length > 1 ? 1 : null,
+        focusStartX: startRel,
+        focusEndX: endRel,
+        subtitle: 'Virage #${turn.turnIndex} ${turn.sideFr} · '
+            '${turn.maxEdgeAngleDeg.toStringAsFixed(1)}°',
+      );
+    }
+
+    return Stack(
       children: [
+        ListView(
+          padding: EdgeInsets.fromLTRB(16, 6, 16, 32 + bottomInset),
+          children: [
         // 0. Sources & 1-Click Fusion Bar (for persisted SkiSessions)
         if (session != null) ...[
           _SourcesFusionBar(
@@ -348,7 +374,9 @@ class SessionDetailScreen extends StatelessWidget {
         if (isAlpine && report.turns.isNotEmpty) ...[
           _TurnChronologyStrip(
             turns: report.turns,
+            segments: turnSegments,
             focusRuleId: report.pisteDiagnostic?.focus?.ruleId,
+            onTapTurn: openTurnZoom,
           ),
           const SizedBox(height: 12),
         ],
@@ -359,41 +387,32 @@ class SessionDetailScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Row(
-                  children: [
-                    Icon(
-                      Icons.track_changes,
-                      size: 17,
-                      color: CorosColors.neonGreen,
-                    ),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Coach Slope · Conseils Techniques',
-                        style: CorosText.cardTitle,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
+                const _CardHeader(
+                  icon: Icons.track_changes,
+                  iconColor: CorosColors.pillGreenText,
+                  title: 'Coach Slope · Conseils Techniques',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 for (var i = 0; i < report.coachTips.length; i++) ...[
-                  if (i > 0) const Divider(height: 16, color: CorosColors.grid),
+                  if (i > 0) const Divider(height: 20, color: CorosColors.grid),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            report.coachTips[i].title,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
+                          Expanded(
+                            child: Text(
+                              report.coachTips[i].title,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: CorosColors.text,
+                                height: 1.3,
+                              ),
                             ),
                           ),
+                          const SizedBox(width: 10),
                           CorosPill(
                             label: report.coachTips[i].metricBadge,
                             tone: switch (report.coachTips[i].severity) {
@@ -404,13 +423,13 @@ class SessionDetailScreen extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       Text(
                         report.coachTips[i].detail,
                         style: const TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: CorosColors.muted,
-                          height: 1.4,
+                          height: 1.42,
                         ),
                       ),
                     ],
@@ -430,90 +449,29 @@ class SessionDetailScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  isFreeride
+                _CardHeader(
+                  icon: Icons.bolt_rounded,
+                  iconColor: CorosColors.sky,
+                  title: isFreeride
                       ? 'Drops, Sauts-virages & Chutes'
                       : 'Sauts, Figures & Chutes',
-                  style: CorosText.cardTitle,
                 ),
-                const SizedBox(height: 10),
-                for (final j in report.jumps)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              'Saut #${j.jumpIndex} · ${j.trickLabel}',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            CorosPill(
-                              label: '${j.airtimeS.toStringAsFixed(2)}s',
-                              tone: PillTone.green,
-                            ),
-                            if (j.detectionMode == 'vib_collapse')
-                              const CorosPill(
-                                label: 'Rotation 3D',
-                                tone: PillTone.amber,
-                              ),
-                            if (j.impactSaturated16g)
-                              const CorosPill(
-                                label: '≥ 16 g',
-                                tone: PillTone.red,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          't=${j.tTakeoffS.toStringAsFixed(1)}s · '
-                          'Hauteur ~${j.estHeightM.toStringAsFixed(2)} m · '
-                          'Longueur ~${j.estLengthM.toStringAsFixed(1)} m · '
-                          'Réception ${j.formattedImpactG}',
-                          style: CorosText.subLabel,
-                        ),
-                      ],
-                    ),
+                const SizedBox(height: 12),
+                for (var i = 0; i < report.jumps.length; i++) ...[
+                  if (i > 0) const Divider(height: 20, color: CorosColors.grid),
+                  _JumpEventTile(
+                    jump: report.jumps[i],
+                    recordingStartLocal: report.recordingStartLocal,
                   ),
-                for (final f in report.falls)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              'Chute #${f.fallIndex}',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            CorosPill(
-                              label: '${f.impactG.toStringAsFixed(1)} g',
-                              tone: PillTone.red,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          't=${f.tImpactS.toStringAsFixed(1)}s · '
-                          'Arrêt ${f.postStillS.toStringAsFixed(1)}s · '
-                          '${f.causeHint}',
-                          style: CorosText.subLabel,
-                        ),
-                      ],
-                    ),
+                ],
+                for (var i = 0; i < report.falls.length; i++) ...[
+                  if (i > 0 || report.jumps.isNotEmpty)
+                    const Divider(height: 20, color: CorosColors.grid),
+                  _FallEventTile(
+                    fall: report.falls[i],
+                    recordingStartLocal: report.recordingStartLocal,
                   ),
+                ],
               ],
             ),
           ),
@@ -579,116 +537,11 @@ class SessionDetailScreen extends StatelessWidget {
         // 6. Interactive Turns or Runs Detail List
         if ((isAlpine || isFreeride) && report.turns.isNotEmpty) ...[
           const SizedBox(height: 12),
-          CorosCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Détail des ${report.turns.length} virages',
-                        style: CorosText.cardTitle,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text('Taper = zoom ⤢', style: CorosText.subLabel),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                for (var i = 0; i < report.turns.length; i++) ...[
-                  if (i > 0) const Divider(height: 12, color: CorosColors.grid),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () {
-                      final turn = report.turns[i];
-                      final startRel =
-                          (turn.tStartS - report.timeOriginS) - 1.0;
-                      final endRel = (turn.tEndS - report.timeOriginS) + 1.0;
-                      _openFullscreenChart(
-                        context,
-                        allSeries: allSeries,
-                        primaryIndex: 0,
-                        overlayIndex: allSeries.length > 1 ? 1 : null,
-                        focusStartX: startRel,
-                        focusEndX: endRel,
-                        subtitle: 'Virage #${turn.turnIndex} ${turn.sideFr} · '
-                            '${turn.maxEdgeAngleDeg.toStringAsFixed(1)}°',
-                      );
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Text(
-                                      '#${report.turns[i].turnIndex} '
-                                      '${report.turns[i].sideFr}',
-                                      style: const TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    if (isAlpine) ...[
-                                      const SizedBox(width: 8),
-                                      CorosPill(
-                                        label:
-                                            '${(report.turns[i].carvingIndex * 100).round()}%',
-                                        tone:
-                                            report.turns[i].carvingIndex >= 0.65
-                                                ? PillTone.green
-                                                : report.turns[i].carvingIndex <
-                                                        0.40
-                                                    ? PillTone.red
-                                                    : PillTone.amber,
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'durée ${report.turns[i].durationS.toStringAsFixed(2)}s · '
-                                  '${report.turns[i].meanLoadG.toStringAsFixed(2)}g · '
-                                  'vib ${(report.turns[i].meanVibRmsG * 1000).round()} mg',
-                                  style: CorosText.subLabel,
-                                ),
-                              ],
-                            ),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '${report.turns[i].maxEdgeAngleDeg.toStringAsFixed(1)}°',
-                                style: const TextStyle(
-                                  fontSize: 21,
-                                  fontWeight: FontWeight.w700,
-                                  color: CorosColors.sky,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              const Icon(
-                                Icons.chevron_right,
-                                size: 16,
-                                color: CorosColors.muted,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+          _TurnsDetailCard(
+            turns: report.turns,
+            segments: turnSegments,
+            isAlpine: isAlpine,
+            onTapTurn: openTurnZoom,
           ),
         ] else if (report.runs.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -696,24 +549,15 @@ class SessionDetailScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Détail des ${report.runs.length} descentes',
-                        style: CorosText.cardTitle,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (report.geoMapData != null) ...[
-                      const SizedBox(width: 8),
-                      const Text('Taper = carte ⤢', style: CorosText.subLabel),
-                    ],
-                  ],
+                _CardHeader(
+                  icon: Icons.terrain_rounded,
+                  iconColor: CorosColors.pillGreenText,
+                  title: 'Détail des ${report.runs.length} '
+                      '${report.runs.length > 1 ? 'descentes' : 'descente'}',
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 for (var i = 0; i < report.runs.length; i++) ...[
-                  if (i > 0) const Divider(height: 12, color: CorosColors.grid),
+                  if (i > 0) const Divider(height: 14, color: CorosColors.grid),
                   InkWell(
                     borderRadius: BorderRadius.circular(8),
                     onTap: report.geoMapData == null
@@ -727,7 +571,6 @@ class SessionDetailScreen extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Expanded(
                             child: Column(
@@ -736,63 +579,74 @@ class SessionDetailScreen extends StatelessWidget {
                                 Row(
                                   children: [
                                     Text(
-                                      'Run #${report.runs[i].runIndex}',
+                                      'Descente #${report.runs[i].runIndex}',
                                       style: const TextStyle(
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w600,
+                                        color: CorosColors.text,
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
                                       ),
                                     ),
                                     const SizedBox(width: 8),
                                     CorosPill(
                                       label:
-                                          '${report.runs[i].meanSlopeDeg.toStringAsFixed(1)}°',
-                                      tone: PillTone.green,
+                                          'Pente ${report.runs[i].meanSlopeDeg.toStringAsFixed(1)}°',
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${(report.runs[i].distanceM / 1000.0).toStringAsFixed(2)} km · '
-                                  'D- ${report.runs[i].verticalDropM.round()} m · '
-                                  '${report.runs[i].durationS.round()} s',
-                                  style: CorosText.subLabel,
+                                const SizedBox(height: 4),
+                                _MetaChipRow(
+                                  items: [
+                                    _MetaStat(
+                                      value:
+                                          '${(report.runs[i].distanceM / 1000.0).toStringAsFixed(2)} km',
+                                    ),
+                                    _MetaStat(
+                                      label: 'D-',
+                                      value:
+                                          '${report.runs[i].verticalDropM.round()} m',
+                                    ),
+                                    _MetaStat(
+                                      value: formatElapsedHuman(
+                                        report.runs[i].durationS,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
                           ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
+                          const SizedBox(width: 8),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(
-                                    '${report.runs[i].maxSpeedKmh.toStringAsFixed(1)} km/h',
-                                    style: const TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                      color: CorosColors.neonGreen,
-                                      fontFeatures: [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    'moy ${report.runs[i].avgSpeedKmh.toStringAsFixed(1)}',
-                                    style: CorosText.subLabel,
-                                  ),
-                                ],
-                              ),
-                              if (report.geoMapData != null) ...[
-                                const SizedBox(width: 4),
-                                const Icon(
-                                  Icons.chevron_right,
-                                  size: 16,
-                                  color: CorosColors.muted,
+                              Text(
+                                '${report.runs[i].maxSpeedKmh.toStringAsFixed(1)} km/h',
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w700,
+                                  color: CorosColors.pillGreenText,
+                                  fontFeatures: [
+                                    FontFeature.tabularFigures(),
+                                  ],
                                 ),
-                              ],
+                              ),
+                              Text(
+                                'moy ${report.runs[i].avgSpeedKmh.toStringAsFixed(1)}',
+                                style: CorosText.subLabel,
+                              ),
                             ],
                           ),
+                          if (report.geoMapData != null) ...[
+                            const SizedBox(width: 4),
+                            const Icon(
+                              Icons.chevron_right,
+                              size: 16,
+                              color: CorosColors.muted,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -802,6 +656,29 @@ class SessionDetailScreen extends StatelessWidget {
             ),
           ),
         ],
+      ],
+    ),
+        if (bottomInset > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: bottomInset + 20,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      CorosColors.bg.withValues(alpha: 0.0),
+                      CorosColors.bg.withValues(alpha: 0.90),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -1320,6 +1197,346 @@ Rect? _rectFromContext(BuildContext context) {
   return box.localToGlobal(Offset.zero) & box.size;
 }
 
+class _CardHeader extends StatelessWidget {
+  const _CardHeader({
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    this.trailing,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Icon(icon, size: 17, color: iconColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              style: CorosText.cardTitle,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
+            trailing!,
+          ],
+        ],
+      );
+}
+
+class _MetaStat {
+  const _MetaStat({
+    required this.value,
+    this.label,
+    this.icon,
+    this.valueColor,
+  });
+
+  final String value;
+  final String? label;
+  final IconData? icon;
+  final Color? valueColor;
+}
+
+/// Indivisible metadata chips arranged in a clean wrap with zero orphan dots.
+class _MetaChipRow extends StatelessWidget {
+  const _MetaChipRow({required this.items, this.spacing = 10});
+
+  final List<_MetaStat> items;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+        spacing: spacing,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final item in items)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (item.icon != null) ...[
+                  Icon(item.icon, size: 12, color: CorosColors.muted),
+                  const SizedBox(width: 3),
+                ],
+                if (item.label != null) ...[
+                  Text(
+                    '${item.label} ',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: CorosColors.muted,
+                    ),
+                  ),
+                ],
+                Text(
+                  item.value,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: item.label != null
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: item.valueColor ?? CorosColors.titleText,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+        ],
+      );
+}
+
+class _JumpEventTile extends StatelessWidget {
+  const _JumpEventTile({
+    required this.jump,
+    this.recordingStartLocal,
+  });
+
+  final JumpEvent jump;
+  final DateTime? recordingStartLocal;
+
+  @override
+  Widget build(BuildContext context) {
+    final when = formatEventTimestamp(
+      jump.tTakeoffS,
+      recordingStartLocal: recordingStartLocal,
+    );
+    final heavyLanding = jump.impactSaturated16g || jump.landingImpactG >= 6.0;
+    final impactColor = jump.impactSaturated16g
+        ? CorosColors.pillRedText
+        : heavyLanding
+            ? CorosColors.pillAmberText
+            : CorosColors.titleText;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                'Saut #${jump.jumpIndex} · ${jump.trickLabel}',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: CorosColors.text,
+                  height: 1.3,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CorosPill(
+                  label: '${jump.airtimeS.toStringAsFixed(2)} s',
+                ),
+                if (jump.impactSaturated16g) ...[
+                  const SizedBox(width: 6),
+                  const CorosPill(label: '≥ 16 g', tone: PillTone.red),
+                ],
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _MetaChipRow(
+          items: [
+            _MetaStat(
+              icon: Icons.schedule_rounded,
+              value: when,
+            ),
+            _MetaStat(
+              label: 'Hauteur',
+              value: '~${jump.estHeightM.toStringAsFixed(2)} m',
+            ),
+            _MetaStat(
+              label: 'Longueur',
+              value: '~${jump.estLengthM.toStringAsFixed(1)} m',
+            ),
+            _MetaStat(
+              label: 'Réception',
+              value: jump.formattedImpactG,
+              valueColor: impactColor,
+            ),
+          ],
+        ),
+        if (jump.detectionMode == 'vib_collapse') ...[
+          const SizedBox(height: 6),
+          const CorosPill(
+            label: 'Rotation 3D',
+            tone: PillTone.info,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _FallEventTile extends StatelessWidget {
+  const _FallEventTile({
+    required this.fall,
+    this.recordingStartLocal,
+  });
+
+  final FallEvent fall;
+  final DateTime? recordingStartLocal;
+
+  @override
+  Widget build(BuildContext context) {
+    final when = formatEventTimestamp(
+      fall.tImpactS,
+      recordingStartLocal: recordingStartLocal,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                'Chute #${fall.fallIndex}',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: CorosColors.text,
+                  height: 1.3,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            CorosPill(
+              label: '${fall.impactG.toStringAsFixed(1)} g',
+              tone: PillTone.red,
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        _MetaChipRow(
+          items: [
+            _MetaStat(icon: Icons.schedule_rounded, value: when),
+            _MetaStat(
+              label: 'Arrêt',
+              value: '${fall.postStillS.toStringAsFixed(1)} s',
+            ),
+            _MetaStat(value: fall.causeHint, valueColor: CorosColors.muted),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _TurnSegment {
+  const _TurnSegment({
+    required this.index,
+    required this.label,
+    required this.turns,
+    this.timeLabel,
+  });
+
+  final int index;
+  final String label;
+  final List<TurnMetrics> turns;
+  final String? timeLabel;
+}
+
+/// Groups a list of turns into logical descents using GPS runs when available,
+/// or natural pauses (> 25 s gap between consecutive turns) otherwise.
+List<_TurnSegment> _groupTurnsIntoSegments({
+  required List<TurnMetrics> turns,
+  required List<SkiRunSegment> runs,
+  required double timeOriginS,
+  DateTime? recordingStartLocal,
+}) {
+  if (turns.isEmpty) {
+    return const [];
+  }
+
+  if (runs.length > 1) {
+    final buckets = <int, List<TurnMetrics>>{};
+    final unassigned = <TurnMetrics>[];
+    for (final t in turns) {
+      int? matchRunIdx;
+      for (final r in runs) {
+        if (t.tApexS >= r.tStartS - 3.0 &&
+            t.tApexS <= r.tStartS + r.durationS + 3.0) {
+          matchRunIdx = r.runIndex;
+          break;
+        }
+      }
+      if (matchRunIdx != null) {
+        buckets.putIfAbsent(matchRunIdx, () => <TurnMetrics>[]).add(t);
+      } else {
+        unassigned.add(t);
+      }
+    }
+
+    final segments = <_TurnSegment>[];
+    for (final r in runs) {
+      final list = buckets[r.runIndex];
+      if (list != null && list.isNotEmpty) {
+        final elapsed = math.max(0.0, list.first.tStartS - timeOriginS);
+        segments.add(
+          _TurnSegment(
+            index: r.runIndex,
+            label: 'Descente #${r.runIndex}',
+            turns: list,
+            timeLabel: formatEventTimestamp(
+              elapsed,
+              recordingStartLocal: recordingStartLocal,
+            ),
+          ),
+        );
+      }
+    }
+    if (segments.length >= 2) {
+      if (unassigned.isNotEmpty) {
+        segments.add(
+          _TurnSegment(
+            index: segments.length + 1,
+            label: 'Hors piste / liaisons',
+            turns: unassigned,
+          ),
+        );
+      }
+      return segments;
+    }
+  }
+
+  // Fallback: split by natural pauses (> 25 s gap between consecutive turns).
+  const pauseThresholdS = 25.0;
+  final chunks = <List<TurnMetrics>>[<TurnMetrics>[turns.first]];
+  for (var i = 1; i < turns.length; i++) {
+    final gap = turns[i].tStartS - turns[i - 1].tEndS;
+    if (gap > pauseThresholdS) {
+      chunks.add(<TurnMetrics>[turns[i]]);
+    } else {
+      chunks.last.add(turns[i]);
+    }
+  }
+
+  return [
+    for (var i = 0; i < chunks.length; i++)
+      _TurnSegment(
+        index: i + 1,
+        label: 'Descente ${i + 1}',
+        turns: chunks[i],
+        timeLabel: formatEventTimestamp(
+          math.max(0.0, chunks[i].first.tStartS - timeOriginS),
+          recordingStartLocal: recordingStartLocal,
+        ),
+      ),
+  ];
+}
+
 class _SubscoresCard extends StatelessWidget {
   const _SubscoresCard({required this.summary});
 
@@ -1334,8 +1551,12 @@ class _SubscoresCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('Sous-scores Slope', style: CorosText.cardTitle),
-          const SizedBox(height: 10),
+          const _CardHeader(
+            icon: Icons.bar_chart_rounded,
+            iconColor: CorosColors.sky,
+            title: 'Sous-scores Slope',
+          ),
+          const SizedBox(height: 12),
           _SubscoreBar(
             label: capLabel,
             value: summary.subscoreAngle,
@@ -1398,6 +1619,7 @@ class _SubscoreBar extends StatelessWidget {
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: CorosColors.text,
+                fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),
           ],
@@ -1434,19 +1656,20 @@ class _PisteDiagnosticCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const Text('Diagnostic Piste', style: CorosText.cardTitle),
-              CorosPill(
-                label: 'Niv. ${diagnostic.estimatedLevel}',
-              ),
-              CorosPill(label: 'Qualité $qPct%', tone: qTone),
-            ],
+          _CardHeader(
+            icon: Icons.analytics_outlined,
+            iconColor: CorosColors.amber,
+            title: 'Diagnostic Piste',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CorosPill(label: 'Niv. ${diagnostic.estimatedLevel}'),
+                const SizedBox(width: 6),
+                CorosPill(label: 'Qualité $qPct%', tone: qTone),
+              ],
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           if (diagnostic.focus != null) ...[
             Container(
               padding: const EdgeInsets.all(12),
@@ -1484,7 +1707,7 @@ class _PisteDiagnosticCard extends StatelessWidget {
                     style: const TextStyle(
                       fontSize: 12.5,
                       color: CorosColors.titleText,
-                      height: 1.35,
+                      height: 1.38,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -1515,7 +1738,7 @@ class _PisteDiagnosticCard extends StatelessWidget {
                 color: CorosColors.pillGreenBg,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
-                  color: CorosColors.neonGreen.withValues(alpha: 0.35),
+                  color: CorosColors.pillGreenBorder,
                 ),
               ),
               child: Column(
@@ -1527,7 +1750,7 @@ class _PisteDiagnosticCard extends StatelessWidget {
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.8,
-                      color: CorosColors.neonGreen,
+                      color: CorosColors.pillGreenText,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -1545,7 +1768,7 @@ class _PisteDiagnosticCard extends StatelessWidget {
                     style: const TextStyle(
                       fontSize: 12,
                       color: CorosColors.titleText,
-                      height: 1.35,
+                      height: 1.38,
                     ),
                   ),
                 ],
@@ -1558,77 +1781,1109 @@ class _PisteDiagnosticCard extends StatelessWidget {
   }
 }
 
-class _TurnChronologyStrip extends StatelessWidget {
+class _TurnChronologyStrip extends StatefulWidget {
   const _TurnChronologyStrip({
     required this.turns,
+    required this.segments,
+    required this.onTapTurn,
     this.focusRuleId,
   });
 
   final List<TurnMetrics> turns;
+  final List<_TurnSegment> segments;
+  final void Function(TurnMetrics turn) onTapTurn;
   final String? focusRuleId;
 
+  @override
+  State<_TurnChronologyStrip> createState() => _TurnChronologyStripState();
+}
+
+class _TurnChronologyStripState extends State<_TurnChronologyStrip> {
+  static const int _pageSize = 18; // 6 crisp rows of 3 equal columns
+
+  int? _selectedSegmentIdx; // null => all turns
+  int _visibleCount = _pageSize;
+
+  @override
+  void didUpdateWidget(covariant _TurnChronologyStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedSegmentIdx != null &&
+        _selectedSegmentIdx! >= widget.segments.length) {
+      _selectedSegmentIdx = null;
+      _visibleCount = _pageSize;
+    }
+  }
+
+  List<TurnMetrics> get _activeTurns {
+    if (_selectedSegmentIdx != null &&
+        _selectedSegmentIdx! < widget.segments.length) {
+      return widget.segments[_selectedSegmentIdx!].turns;
+    }
+    return widget.turns;
+  }
+
   bool _isFlagged(TurnMetrics t) =>
-      (focusRuleId == 'derapage' && t.carvingIndex < 0.55) ||
-      (focusRuleId == 'transition_lente' && t.tFlatS > 0.30) ||
-      (focusRuleId == 'engagement_tardif' &&
+      (widget.focusRuleId == 'derapage' && t.carvingIndex < 0.40) ||
+      (widget.focusRuleId == 'transition_lente' && t.tFlatS > 0.30) ||
+      (widget.focusRuleId == 'engagement_tardif' &&
           t.tEngageRel != null &&
           t.tEngageRel! > 0.05) ||
-      (focusRuleId == 'position_reculee' &&
+      (widget.focusRuleId == 'position_reculee' &&
           t.foreAftPitchDeg != null &&
           t.foreAftPitchDeg! < -4.5);
 
   @override
-  Widget build(BuildContext context) => CorosCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Frise des Virages',
-              style: CorosText.cardTitle,
+  Widget build(BuildContext context) {
+    final active = _activeTurns;
+    final shownCount = math.min(_visibleCount, active.length);
+    final shownTurns = active.sublist(0, shownCount);
+    final hasMore = active.length > shownCount;
+    final canCollapse = shownCount > _pageSize;
+
+    // Build rows of strictly 3 equal-width columns.
+    const cols = 3;
+    final rowCount = (shownTurns.length / cols).ceil();
+
+    return CorosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _CardHeader(
+            icon: Icons.timeline_rounded,
+            iconColor: CorosColors.sky,
+            title: 'Frise des Virages',
+            trailing: CorosPill(
+              label: '${active.length} '
+                  '${active.length > 1 ? 'virages' : 'virage'}',
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
+          ),
+          const SizedBox(height: 8),
+          // Unified semantic color legend (strictly aligned with Détail des virages).
+          const Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _LegendDot(
+                color: CorosColors.pillGreenText,
+                label: 'Pur ≥ 65%',
+              ),
+              _LegendDot(
+                color: CorosColors.pillAmberText,
+                label: 'Mixte 40–64%',
+              ),
+              _LegendDot(
+                color: CorosColors.pillRedText,
+                label: 'Dérapé < 40%',
+              ),
+            ],
+          ),
+          if (widget.segments.length > 1) ...[
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _FilterChipButton(
+                    label: 'Toutes (${widget.turns.length})',
+                    selected: _selectedSegmentIdx == null,
+                    onTap: () => setState(() {
+                      _selectedSegmentIdx = null;
+                      _visibleCount = _pageSize;
+                    }),
+                  ),
+                  for (var i = 0; i < widget.segments.length; i++) ...[
+                    const SizedBox(width: 6),
+                    _FilterChipButton(
+                      label: widget.segments[i].timeLabel != null
+                          ? '${widget.segments[i].label} · '
+                              '${widget.segments[i].timeLabel}'
+                          : widget.segments[i].label,
+                      selected: _selectedSegmentIdx == i,
+                      onTap: () => setState(() {
+                        _selectedSegmentIdx = i;
+                        _visibleCount = _pageSize;
+                      }),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          // Visual Left/Right intensity & carving-quality timeline chart.
+          _TurnTrendChart(turns: active),
+          const SizedBox(height: 12),
+          // Strict fixed 3-column grid with tabular figures.
+          for (var r = 0; r < rowCount; r++) ...[
+            if (r > 0) const SizedBox(height: 6),
+            Row(
               children: [
-                for (final t in turns)
-                  Builder(
-                    builder: (_) {
-                      final flagged = _isFlagged(t);
-                      final bg = flagged
-                          ? CorosColors.pillRedBg
-                          : t.carvingIndex >= 0.70
-                              ? CorosColors.pillGreenBg
-                              : CorosColors.pillAmberBg;
-                      final fg = flagged
-                          ? CorosColors.pillRedText
-                          : t.carvingIndex >= 0.70
-                              ? CorosColors.neonGreen
-                              : CorosColors.pillAmberText;
-                      final arrow = t.direction == 'right' ? '→' : '←';
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 5,
+                for (var c = 0; c < cols; c++) ...[
+                  if (c > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: r * cols + c < shownTurns.length
+                        ? _TurnGridTile(
+                            turn: shownTurns[r * cols + c],
+                            flagged: _isFlagged(shownTurns[r * cols + c]),
+                            onTap: () =>
+                                widget.onTapTurn(shownTurns[r * cols + c]),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          ],
+          if (hasMore || canCollapse) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (hasMore)
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => setState(() {
+                        _visibleCount =
+                            math.min(active.length, _visibleCount + _pageSize);
+                      }),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: CorosColors.titleText,
+                        side: const BorderSide(color: CorosColors.grid),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                        decoration: BoxDecoration(
-                          color: bg,
-                          borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Afficher plus ($shownCount / ${active.length})',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: [FontFeature.tabularFigures()],
                         ),
-                        child: Text(
-                          '#${t.turnIndex} $arrow ${t.maxEdgeAngleDeg.round()}°',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: fg,
-                          ),
-                        ),
-                      );
-                    },
+                      ),
+                    ),
+                  ),
+                if (hasMore && canCollapse) const SizedBox(width: 8),
+                if (canCollapse)
+                  TextButton(
+                    onPressed: () => setState(() => _visibleCount = _pageSize),
+                    child: const Text(
+                      'Réduire',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: CorosColors.muted,
+                      ),
+                    ),
                   ),
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LegendDot extends StatelessWidget {
+  const _LegendDot({required this.color, required this.label});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11,
+              color: CorosColors.muted,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      );
+}
+
+class _TurnGridTile extends StatelessWidget {
+  const _TurnGridTile({
+    required this.turn,
+    required this.flagged,
+    required this.onTap,
+  });
+
+  final TurnMetrics turn;
+  final bool flagged;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = carvingToneForIndex(turn.carvingIndex);
+    final (bg, fg, border) = switch (tone) {
+      PillTone.green => (
+          CorosColors.pillGreenBg,
+          CorosColors.pillGreenText,
+          CorosColors.pillGreenBorder,
+        ),
+      PillTone.red => (
+          CorosColors.pillRedBg,
+          CorosColors.pillRedText,
+          CorosColors.pillRedBorder,
+        ),
+      _ => (
+          CorosColors.pillAmberBg,
+          CorosColors.pillAmberText,
+          CorosColors.pillAmberBorder,
+        ),
+    };
+    final arrow = turn.direction == 'right' ? '→' : '←';
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: flagged ? CorosColors.coral : border,
+            width: flagged ? 1.1 : 0.8,
+          ),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '#${turn.turnIndex}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: fg.withValues(alpha: 0.85),
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '$arrow ${turn.maxEdgeAngleDeg.round()}°',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Visual Left/Right turn intensity & carving-quality bar timeline.
+/// Left turns extend upward (`G ↑`), Right turns extend downward (`D ↓`),
+/// bar height encodes max edge angle (0°..80°), bar color encodes carving quality.
+class _TurnTrendChart extends StatelessWidget {
+  const _TurnTrendChart({required this.turns});
+
+  final List<TurnMetrics> turns;
+
+  @override
+  Widget build(BuildContext context) {
+    if (turns.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+      decoration: BoxDecoration(
+        color: CorosColors.bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: CorosColors.grid, width: 0.8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 82,
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 30,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'G ↑',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: CorosColors.muted,
+                        ),
+                      ),
+                      Text(
+                        '0°',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          color: CorosColors.muted,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        'D ↓',
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: CorosColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: ClipRect(
+                    child: CustomPaint(
+                      size: const Size(double.infinity, 82),
+                      painter: _TurnTrendPainter(turns: turns),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text(
+                '#${turns.first.turnIndex}',
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: CorosColors.muted,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Carre G / D · qualité',
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10.5, color: CorosColors.muted),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '#${turns.last.turnIndex}',
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  color: CorosColors.muted,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TurnTrendPainter extends CustomPainter {
+  const _TurnTrendPainter({required this.turns});
+
+  final List<TurnMetrics> turns;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (turns.isEmpty || size.width <= 0 || size.height <= 0) {
+      return;
+    }
+    final midY = size.height / 2.0;
+    final maxHalfH = midY - 3.0;
+
+    // Subtle 45° reference guidelines & centerline.
+    final guidePaint = Paint()
+      ..color = CorosColors.grid.withValues(alpha: 0.55)
+      ..strokeWidth = 0.8;
+    final refOffset = maxHalfH * (45.0 / 80.0);
+    canvas
+      ..drawLine(
+        Offset(0, midY - refOffset),
+        Offset(size.width, midY - refOffset),
+        guidePaint,
+      )
+      ..drawLine(
+        Offset(0, midY + refOffset),
+        Offset(size.width, midY + refOffset),
+        guidePaint,
+      )
+      ..drawLine(
+        Offset(0, midY),
+        Offset(size.width, midY),
+        Paint()
+          ..color = CorosColors.grid
+          ..strokeWidth = 1.0,
+      );
+
+    // Downsample gracefully when there are hundreds of turns so bars remain legible.
+    final maxBars = math.max(12, (size.width / 3.0).floor());
+    final n = turns.length;
+    final binCount = math.min(n, maxBars);
+    final slotW = size.width / binCount;
+    final gap = slotW > 4.0 ? 1.4 : (slotW > 2.2 ? 0.6 : 0.2);
+    final barW = math.max(1.2, slotW - gap);
+
+    for (var b = 0; b < binCount; b++) {
+      final i0 = (b * n) ~/ binCount;
+      final i1 = math.max(i0 + 1, ((b + 1) * n) ~/ binCount);
+      var peak = turns[i0];
+      var carveSum = 0.0;
+      for (var i = i0; i < i1; i++) {
+        carveSum += turns[i].carvingIndex;
+        if (turns[i].maxEdgeAngleDeg > peak.maxEdgeAngleDeg) {
+          peak = turns[i];
+        }
+      }
+      final meanCarve = carveSum / (i1 - i0);
+      final tone = carvingToneForIndex(meanCarve);
+      final color = switch (tone) {
+        PillTone.green => CorosColors.pillGreenText,
+        PillTone.red => CorosColors.pillRedText,
+        _ => CorosColors.pillAmberText,
+      };
+      final frac = (peak.maxEdgeAngleDeg / 80.0).clamp(0.08, 1.0);
+      final barH = math.max(3.0, frac * maxHalfH);
+      final x = b * slotW + (slotW - barW) / 2.0;
+      final isLeft = peak.direction != 'right';
+      final rect = isLeft
+          ? Rect.fromLTWH(x, midY - barH, barW, barH)
+          : Rect.fromLTWH(x, midY, barW, barH);
+      final radius = Radius.circular(math.min(2.0, barW / 2.0));
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          rect,
+          topLeft: isLeft ? radius : Radius.zero,
+          topRight: isLeft ? radius : Radius.zero,
+          bottomLeft: isLeft ? Radius.zero : radius,
+          bottomRight: isLeft ? Radius.zero : radius,
+        ),
+        Paint()..color = color,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TurnTrendPainter oldDelegate) =>
+      oldDelegate.turns != turns;
+}
+
+enum _TurnFilter { all, carved, skidded, steep, left, right }
+
+enum _TurnSort { chrono, edgeDesc, carvingDesc, carvingAsc }
+
+class _TurnsDetailCard extends StatefulWidget {
+  const _TurnsDetailCard({
+    required this.turns,
+    required this.segments,
+    required this.isAlpine,
+    required this.onTapTurn,
+  });
+
+  final List<TurnMetrics> turns;
+  final List<_TurnSegment> segments;
+  final bool isAlpine;
+  final void Function(TurnMetrics turn) onTapTurn;
+
+  @override
+  State<_TurnsDetailCard> createState() => _TurnsDetailCardState();
+}
+
+class _TurnsDetailCardState extends State<_TurnsDetailCard> {
+  static const int _pageSize = 25;
+
+  _TurnFilter _filter = _TurnFilter.all;
+  _TurnSort _sort = _TurnSort.chrono;
+  int? _selectedSegmentIdx;
+  int _visibleCount = _pageSize;
+
+  @override
+  void didUpdateWidget(covariant _TurnsDetailCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedSegmentIdx != null &&
+        _selectedSegmentIdx! >= widget.segments.length) {
+      _selectedSegmentIdx = null;
+      _visibleCount = _pageSize;
+    }
+    if (!widget.isAlpine &&
+        (_filter == _TurnFilter.carved || _filter == _TurnFilter.skidded)) {
+      _filter = _TurnFilter.all;
+    }
+    if (!widget.isAlpine &&
+        (_sort == _TurnSort.carvingDesc || _sort == _TurnSort.carvingAsc)) {
+      _sort = _TurnSort.chrono;
+    }
+  }
+
+  List<TurnMetrics> _computeFilteredTurns() {
+    final base = (_selectedSegmentIdx != null &&
+            _selectedSegmentIdx! < widget.segments.length)
+        ? widget.segments[_selectedSegmentIdx!].turns
+        : widget.turns;
+
+    final filtered = <TurnMetrics>[
+      for (final t in base)
+        if (switch (_filter) {
+          _TurnFilter.all => true,
+          _TurnFilter.carved => t.carvingIndex >= 0.65,
+          _TurnFilter.skidded => t.carvingIndex < 0.40,
+          _TurnFilter.steep => t.maxEdgeAngleDeg >= 60.0,
+          _TurnFilter.left => t.direction != 'right',
+          _TurnFilter.right => t.direction == 'right',
+        })
+          t,
+    ];
+
+    switch (_sort) {
+      case _TurnSort.chrono:
+        filtered.sort((a, b) => a.turnIndex.compareTo(b.turnIndex));
+      case _TurnSort.edgeDesc:
+        filtered.sort(
+          (a, b) => b.maxEdgeAngleDeg.compareTo(a.maxEdgeAngleDeg),
+        );
+      case _TurnSort.carvingDesc:
+        filtered.sort((a, b) => b.carvingIndex.compareTo(a.carvingIndex));
+      case _TurnSort.carvingAsc:
+        filtered.sort((a, b) => a.carvingIndex.compareTo(b.carvingIndex));
+    }
+    return filtered;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = _computeFilteredTurns();
+    final shownCount = math.min(_visibleCount, filtered.length);
+    final hasMore = filtered.length > shownCount;
+    final canCollapse = shownCount > _pageSize;
+    final isFiltered =
+        _filter != _TurnFilter.all || _selectedSegmentIdx != null;
+
+    return CorosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _CardHeader(
+            icon: Icons.swap_calls_rounded,
+            iconColor: CorosColors.sky,
+            title: 'Détail des ${widget.turns.length} '
+                '${widget.turns.length > 1 ? 'virages' : 'virage'}',
+            trailing: isFiltered
+                ? CorosPill(
+                    label: '${filtered.length} / ${widget.turns.length}',
+                    tone: PillTone.info,
+                  )
+                : null,
+          ),
+          const SizedBox(height: 10),
+          // Filter bar
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _FilterChipButton(
+                  label: 'Tous',
+                  selected: _filter == _TurnFilter.all,
+                  onTap: () => setState(() {
+                    _filter = _TurnFilter.all;
+                    _visibleCount = _pageSize;
+                  }),
+                ),
+                if (widget.isAlpine) ...[
+                  const SizedBox(width: 6),
+                  _FilterChipButton(
+                    label: 'Carving ≥ 65%',
+                    selected: _filter == _TurnFilter.carved,
+                    accentColor: CorosColors.pillGreenText,
+                    onTap: () => setState(() {
+                      _filter = _TurnFilter.carved;
+                      _visibleCount = _pageSize;
+                    }),
+                  ),
+                  const SizedBox(width: 6),
+                  _FilterChipButton(
+                    label: 'Dérapés < 40%',
+                    selected: _filter == _TurnFilter.skidded,
+                    accentColor: CorosColors.pillRedText,
+                    onTap: () => setState(() {
+                      _filter = _TurnFilter.skidded;
+                      _visibleCount = _pageSize;
+                    }),
+                  ),
+                ],
+                const SizedBox(width: 6),
+                _FilterChipButton(
+                  label: 'Carre ≥ 60°',
+                  selected: _filter == _TurnFilter.steep,
+                  onTap: () => setState(() {
+                    _filter = _TurnFilter.steep;
+                    _visibleCount = _pageSize;
+                  }),
+                ),
+                const SizedBox(width: 6),
+                _FilterChipButton(
+                  label: '← Gauche',
+                  selected: _filter == _TurnFilter.left,
+                  onTap: () => setState(() {
+                    _filter = _TurnFilter.left;
+                    _visibleCount = _pageSize;
+                  }),
+                ),
+                const SizedBox(width: 6),
+                _FilterChipButton(
+                  label: '→ Droite',
+                  selected: _filter == _TurnFilter.right,
+                  onTap: () => setState(() {
+                    _filter = _TurnFilter.right;
+                    _visibleCount = _pageSize;
+                  }),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          // Sort bar + optional descent selector
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                const Text(
+                  'Tri :',
+                  style: TextStyle(fontSize: 11.5, color: CorosColors.muted),
+                ),
+                const SizedBox(width: 6),
+                _SortPill(
+                  label: 'Chrono',
+                  selected: _sort == _TurnSort.chrono,
+                  onTap: () => setState(() => _sort = _TurnSort.chrono),
+                ),
+                const SizedBox(width: 6),
+                _SortPill(
+                  label: 'Carre max',
+                  selected: _sort == _TurnSort.edgeDesc,
+                  onTap: () => setState(() => _sort = _TurnSort.edgeDesc),
+                ),
+                if (widget.isAlpine) ...[
+                  const SizedBox(width: 6),
+                  _SortPill(
+                    label: 'Meilleurs',
+                    selected: _sort == _TurnSort.carvingDesc,
+                    onTap: () => setState(() => _sort = _TurnSort.carvingDesc),
+                  ),
+                  const SizedBox(width: 6),
+                  _SortPill(
+                    label: 'Fautes',
+                    selected: _sort == _TurnSort.carvingAsc,
+                    onTap: () => setState(() => _sort = _TurnSort.carvingAsc),
+                  ),
+                ],
+                if (widget.segments.length > 1) ...[
+                  const SizedBox(width: 10),
+                  const Text(
+                    'Descente :',
+                    style: TextStyle(fontSize: 11.5, color: CorosColors.muted),
+                  ),
+                  const SizedBox(width: 6),
+                  _SortPill(
+                    label: 'Toutes',
+                    selected: _selectedSegmentIdx == null,
+                    onTap: () => setState(() {
+                      _selectedSegmentIdx = null;
+                      _visibleCount = _pageSize;
+                    }),
+                  ),
+                  for (var i = 0; i < widget.segments.length; i++) ...[
+                    const SizedBox(width: 6),
+                    _SortPill(
+                      label: '#${widget.segments[i].index}',
+                      selected: _selectedSegmentIdx == i,
+                      onTap: () => setState(() {
+                        _selectedSegmentIdx = i;
+                        _visibleCount = _pageSize;
+                      }),
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Explicit column legend header (strictly aligned with row columns).
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'VIRAGE',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.7,
+                      color: CorosColors.muted,
+                    ),
+                  ),
+                ),
+                if (widget.isAlpine) ...[
+                  const SizedBox(
+                    width: 58,
+                    child: Text(
+                      'CARVING',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: CorosColors.muted,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                const SizedBox(
+                  width: 64,
+                  child: Text(
+                    'CARRE',
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.7,
+                      color: CorosColors.muted,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 20),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: CorosColors.grid),
+          if (filtered.isEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: Column(
+                children: [
+                  const Text(
+                    'Aucun virage ne correspond à ce filtre.',
+                    style: CorosText.subLabel,
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _filter = _TurnFilter.all;
+                      _selectedSegmentIdx = null;
+                      _visibleCount = _pageSize;
+                    }),
+                    child: const Text(
+                      'Réinitialiser les filtres',
+                      style: TextStyle(
+                        color: CorosColors.sky,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            for (var i = 0; i < shownCount; i++) ...[
+              if (i > 0) const Divider(height: 1, color: CorosColors.grid),
+              _TurnDetailRow(
+                turn: filtered[i],
+                isAlpine: widget.isAlpine,
+                onTap: () => widget.onTapTurn(filtered[i]),
+              ),
+            ],
+            if (hasMore || canCollapse) ...[
+              const Divider(height: 1, color: CorosColors.grid),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (hasMore)
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => setState(() {
+                          _visibleCount = math.min(
+                            filtered.length,
+                            _visibleCount + _pageSize,
+                          );
+                        }),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: CorosColors.titleText,
+                          side: const BorderSide(color: CorosColors.grid),
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: Text(
+                          'Afficher ${math.min(_pageSize, filtered.length - shownCount)} suivants '
+                          '($shownCount / ${filtered.length})',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (hasMore && canCollapse) const SizedBox(width: 8),
+                  if (canCollapse)
+                    TextButton(
+                      onPressed: () =>
+                          setState(() => _visibleCount = _pageSize),
+                      child: const Text(
+                        'Réduire',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: CorosColors.muted,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _TurnDetailRow extends StatelessWidget {
+  const _TurnDetailRow({
+    required this.turn,
+    required this.isAlpine,
+    required this.onTap,
+  });
+
+  final TurnMetrics turn;
+  final bool isAlpine;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final carvePct = (turn.carvingIndex * 100).round();
+    final tone = carvingToneForIndex(turn.carvingIndex);
+    final arrow = turn.direction == 'right' ? '→' : '←';
+
+    // Align visual emphasis with carving quality: bright sky cyan only rewards
+    // well-carved turns (or Freeride); skidded turns keep a subdued angle so
+    // the red carving pill stays the clear visual signal.
+    final angleColor = !isAlpine || tone == PillTone.green
+        ? CorosColors.sky
+        : tone == PillTone.amber
+            ? CorosColors.titleText
+            : CorosColors.muted;
+    final angleWeight =
+        !isAlpine || tone != PillTone.red ? FontWeight.w700 : FontWeight.w600;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '#${turn.turnIndex}',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: CorosColors.text,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          '$arrow ${turn.sideFr}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: CorosColors.titleText,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  _MetaChipRow(
+                    spacing: 8,
+                    items: [
+                      _MetaStat(
+                        value: '${turn.durationS.toStringAsFixed(2)} s',
+                        valueColor: CorosColors.muted,
+                      ),
+                      _MetaStat(
+                        value: '${turn.meanLoadG.toStringAsFixed(2)} g',
+                        valueColor: CorosColors.muted,
+                      ),
+                      _MetaStat(
+                        value: '${(turn.meanVibRmsG * 1000).round()} mg',
+                        valueColor: CorosColors.muted,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            if (isAlpine) ...[
+              SizedBox(
+                width: 58,
+                child: Center(
+                  child: CorosPill(
+                    label: '$carvePct%',
+                    tone: tone,
+                    minWidth: 50,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            SizedBox(
+              width: 64,
+              child: Text(
+                '${turn.maxEdgeAngleDeg.toStringAsFixed(1)}°',
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: angleWeight,
+                  color: angleColor,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            const SizedBox(
+              width: 18,
+              child: Icon(
+                Icons.chevron_right,
+                size: 16,
+                color: CorosColors.muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterChipButton extends StatelessWidget {
+  const _FilterChipButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.accentColor = CorosColors.sky,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color accentColor;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected
+                ? accentColor.withValues(alpha: 0.16)
+                : CorosColors.buttonBg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected
+                  ? accentColor.withValues(alpha: 0.75)
+                  : CorosColors.grid,
+              width: 0.9,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? accentColor : CorosColors.titleText,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      );
+}
+
+class _SortPill extends StatelessWidget {
+  const _SortPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: selected ? CorosColors.pillInfoBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? CorosColors.pillInfoBorder : CorosColors.grid,
+              width: 0.8,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? CorosColors.pillInfoText : CorosColors.muted,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
         ),
       );
 }

@@ -441,7 +441,7 @@ void main() {
         final sync = ClockSynchronizer(maxRttS: 0.050);
         sync.addExchange(4400.0, 4390.0, 4400.010);
         sync.addExchange(4410.0, 4400.0, 4410.010);
-        final t32Wrapped = 4405.0 - uint32UsWrapS;
+        const t32Wrapped = 4405.0 - uint32UsWrapS;
         expect(sync.unwrapSensorTimestamp32(t32Wrapped), closeTo(4405.0, 1e-4));
 
         sync.addExchange(5000.0, 5.0, 5000.010);

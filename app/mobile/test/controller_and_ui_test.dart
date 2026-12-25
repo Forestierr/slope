@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slope_mobile/core/dsp/analysis_engine.dart';
+import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
 import 'package:slope_mobile/core/formats/gps_formats.dart';
 import 'package:slope_mobile/core/math/vec3.dart';
@@ -21,6 +22,7 @@ import 'package:slope_mobile/services/firmware_release_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/services/session_storage.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
+import 'package:slope_mobile/ui/widgets/coros_charts.dart';
 import 'package:slope_mobile/ui/widgets/discipline_detail_cards.dart';
 
 class _FakeDeviceHandle implements SlopeBleDeviceHandle {
@@ -1609,6 +1611,146 @@ void main() {
       expect(controller.sessions.first.sources.hasGps, isFalse);
       expect(controller.sessions.first.sources.hasAnySlp, isTrue);
       expect(controller.currentReport?.kind, AnalysisKind.slp);
+      controller.dispose();
+    },
+  );
+
+  test(
+    'Humanized event timestamps, French pluralization, gear spelling, and unified carving tones',
+    () {
+      // 1. Elapsed & wall-clock formatting replaces raw t=5748.3 s.
+      expect(formatElapsedHuman(5748.3), '1h 35m');
+      expect(formatElapsedHuman(1257.7), '20m 58s');
+      expect(formatElapsedHuman(354.7), '5m 55s');
+      expect(formatElapsedHuman(42.2), '42s');
+      expect(
+        formatEventTimestamp(
+          5748.3,
+          recordingStartLocal: DateTime(2026, 12, 25, 11, 37),
+        ),
+        '13:12',
+      );
+
+      // 2. Unified carving color thresholds across Frise & Détail.
+      expect(carvingToneForIndex(0.95), PillTone.green);
+      expect(carvingToneForIndex(0.65), PillTone.green);
+      expect(carvingToneForIndex(0.52), PillTone.amber);
+      expect(carvingToneForIndex(0.40), PillTone.amber);
+      expect(carvingToneForIndex(0.16), PillTone.red);
+      expect(carvingToneForIndex(0.0), PillTone.red);
+
+      // 3. Default ski gear spelling & migration of persisted typo.
+      expect(const UserProfile().gear.first.name, 'Skis Alpins Principaux');
+      expect(
+        SkiGear.fromJson({'name': 'Skis Alpin Principaux'}).name,
+        'Skis Alpins Principaux',
+      );
+
+      // 4. Dynamic pluralization in Coach Slope tips (1 vs 2 falls) & no raw t=.
+      const fall1 = FallEvent(
+        fallIndex: 1,
+        tImpactS: 5748.3,
+        impactG: 8.0,
+        postStillS: 4.0,
+        preVibMg: 120.0,
+        causeHint: 'Impact brutal',
+      );
+      const fall2 = FallEvent(
+        fallIndex: 2,
+        tImpactS: 6100.0,
+        impactG: 7.2,
+        postStillS: 3.0,
+        preVibMg: 90.0,
+        causeHint: 'Faute de carre',
+      );
+      final tipsOne = generateCoachTips(
+        SessionSummary.empty,
+        falls: const [fall1],
+        recordingStartLocal: DateTime(2026, 12, 25, 11, 37),
+      );
+      expect(tipsOne.single.title, '1 chute détectée');
+      expect(tipsOne.single.detail, contains('13:12'));
+      expect(tipsOne.single.detail, isNot(contains('t=')));
+
+      final tipsTwo = generateCoachTips(
+        SessionSummary.empty,
+        falls: const [fall1, fall2],
+      );
+      expect(tipsTwo.single.title, '2 chutes détectées');
+      expect(tipsTwo.single.detail, contains('1h 35m'));
+      expect(tipsTwo.single.detail, isNot(contains('chute(s)')));
+    },
+  );
+
+  testWidgets(
+    'SessionDetailScreen renders aligned Frise, Coach Slope, Jumps/Falls, and filterable Turns without overflow',
+    (tester) async {
+      // Narrow iPhone SE width + Face-ID bottom inset to verify edge-to-edge scrolling & grid fit.
+      tester.view.physicalSize = const Size(375 * 2, 812 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      tester.view.viewPadding = const FakeViewPadding(
+        top: 47 * 2,
+        bottom: 34 * 2,
+      );
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewPadding);
+
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:55', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+
+      await tester.pumpWidget(SlopeApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      // Run mixed simulation so turns include both carved and skidded turns.
+      await tester.runAsync(() => controller.runSimulation('mixed'));
+      await tester.pumpAndSettle();
+
+      final scrollable = find.descendant(
+        of: find.byType(ListView).last,
+        matching: find.byType(Scrollable),
+      ).first;
+
+      // 1. Frise des Virages shows unified legend & visual chart header.
+      final friseTitle = find.text('Frise des Virages');
+      await tester.scrollUntilVisible(friseTitle, 300, scrollable: scrollable);
+      await tester.pumpAndSettle();
+      expect(friseTitle, findsOneWidget);
+      expect(find.text('Pur ≥ 65%'), findsOneWidget);
+      expect(find.text('Mixte 40–64%'), findsOneWidget);
+      expect(find.text('Dérapé < 40%'), findsOneWidget);
+
+      // 2. Détail des virages has explicit column headers, filters, and no "Taper = zoom".
+      final detailHeader = find.text('CARVING');
+      await tester.scrollUntilVisible(
+        detailHeader,
+        200,
+        scrollable: scrollable,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('VIRAGE'), findsOneWidget);
+      expect(find.text('CARVING'), findsOneWidget);
+      expect(find.text('CARRE'), findsOneWidget);
+      expect(find.textContaining('Taper = zoom'), findsNothing);
+
+      // 3. Interactive filter chip narrows the turn list cleanly.
+      final carveFilter = find.text('Carving ≥ 65%');
+      await tester.drag(find.byType(ListView).last, const Offset(0, 180));
+      await tester.pumpAndSettle();
+      await tester.tap(carveFilter);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(' / '), findsOneWidget);
+
+      // Reset to all turns cleanly.
+      await tester.tap(find.text('Tous'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(' / '), findsNothing);
+
       controller.dispose();
     },
   );

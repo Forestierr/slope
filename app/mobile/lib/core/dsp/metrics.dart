@@ -1258,12 +1258,46 @@ WalkStepSummary detectWalkingSteps(
   );
 }
 
+/// Formats an elapsed timestamp in seconds into human-readable French duration
+/// (e.g. `42s`, `5m 55s`, `1h 35m`) instead of raw `t=5748.3 s`.
+String formatElapsedHuman(double seconds) {
+  final totalS = math.max(0, seconds.round());
+  final h = totalS ~/ 3600;
+  final m = (totalS % 3600) ~/ 60;
+  final s = totalS % 60;
+  if (h > 0) {
+    return m > 0 ? '${h}h ${m.toString().padLeft(2, '0')}m' : '${h}h';
+  }
+  if (m > 0) {
+    return s > 0 ? '${m}m ${s.toString().padLeft(2, '0')}s' : '${m}m';
+  }
+  return '${s}s';
+}
+
+/// Formats an event time as real local clock time (`HH:mm`, e.g. `13:12`) when
+/// [recordingStartLocal] is known, or as humanized elapsed time (`1h 35m`).
+String formatEventTimestamp(
+  double elapsedS, {
+  DateTime? recordingStartLocal,
+}) {
+  if (recordingStartLocal != null) {
+    final dt = recordingStartLocal.add(
+      Duration(milliseconds: (math.max(0.0, elapsedS) * 1000.0).round()),
+    );
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+  return formatElapsedHuman(elapsedS);
+}
+
 /// Generates 2 to 4 prioritized actionable coaching tips (Coach Slope).
 List<CoachTip> generateCoachTips(
   SessionSummary summary, {
   List<JumpEvent> jumps = const [],
   List<FallEvent> falls = const [],
   double? meanSlopeDeg,
+  DateTime? recordingStartLocal,
 }) {
   final tips = <CoachTip>[];
   final turns = summary.turns;
@@ -1383,11 +1417,14 @@ List<CoachTip> generateCoachTips(
         ),
       );
     } else {
+      final nJumps = jumps.length;
       tips.add(
         CoachTip(
           category: 'jumps',
           severity: 'positive',
-          title: '${jumps.length} saut(s) posé(s) proprement',
+          title: nJumps == 1
+              ? '1 saut posé proprement'
+              : '$nJumps sauts posés proprement',
           detail: 'Meilleur saut : ${bestJump.trickLabel} — airtime '
               '${bestJump.airtimeS.toStringAsFixed(2)} s (hauteur '
               '~${bestJump.estHeightM.toStringAsFixed(2)} m, longueur '
@@ -1400,13 +1437,20 @@ List<CoachTip> generateCoachTips(
 
   if (falls.isNotEmpty) {
     final f0 = falls.first;
+    final nFalls = falls.length;
+    final when = formatEventTimestamp(
+      f0.tImpactS,
+      recordingStartLocal: recordingStartLocal,
+    );
     tips.add(
       CoachTip(
         category: 'falls',
         severity: 'high',
-        title: '${falls.length} chute(s) détectée(s)',
+        title: nFalls == 1
+            ? '1 chute détectée'
+            : '$nFalls chutes détectées',
         detail: 'Impact max ${f0.impactG.toStringAsFixed(1)} g à '
-            't=${f0.tImpactS.toStringAsFixed(1)} s (${f0.causeHint}). '
+            '$when (${f0.causeHint}). '
             'Vérifie l\'accroche des carres sur ce passage.',
         metricBadge: '${f0.impactG.toStringAsFixed(1)} g',
       ),
@@ -1435,13 +1479,15 @@ String formatStravaSummary(
   }
   if (jumps.isNotEmpty) {
     final best = jumps.reduce((a, b) => a.airtimeS >= b.airtimeS ? a : b);
+    final nJumps = jumps.length;
     extra.add(
-      '${jumps.length} saut(s) (max ${best.airtimeS.toStringAsFixed(2)}s · '
-      '${best.trickLabel})',
+      '$nJumps ${nJumps > 1 ? 'sauts' : 'saut'} '
+      '(max ${best.airtimeS.toStringAsFixed(2)}s · ${best.trickLabel})',
     );
   }
   if (falls.isNotEmpty) {
-    extra.add('${falls.length} chute(s)');
+    final nFalls = falls.length;
+    extra.add('$nFalls ${nFalls > 1 ? 'chutes' : 'chute'}');
   }
   if (walkSteps != null && walkSteps.estimatedStepsCount > 0) {
     extra.add('${walkSteps.estimatedStepsCount} pas');

@@ -81,14 +81,20 @@ class SkiGear {
     this.bootModel = '',
   });
 
-  factory SkiGear.fromJson(Map<String, Object?> json) => SkiGear(
-        id: (json['id'] as String?) ?? 'gear_default',
-        name: (json['name'] as String?) ?? 'Skis Piste',
-        category: (json['category'] as String?) ?? 'Piste / Carving',
-        lengthCm: (json['lengthCm'] as num?)?.toInt() ?? 175,
-        radiusM: (json['radiusM'] as num?)?.toDouble() ?? 15.0,
-        bootModel: (json['bootModel'] as String?) ?? '',
-      );
+  factory SkiGear.fromJson(Map<String, Object?> json) {
+    final rawName = (json['name'] as String?) ?? 'Skis Piste';
+    final normalizedName = rawName == 'Skis Alpin Principaux'
+        ? 'Skis Alpins Principaux'
+        : rawName;
+    return SkiGear(
+      id: (json['id'] as String?) ?? 'gear_default',
+      name: normalizedName,
+      category: (json['category'] as String?) ?? 'Piste / Carving',
+      lengthCm: (json['lengthCm'] as num?)?.toInt() ?? 175,
+      radiusM: (json['radiusM'] as num?)?.toDouble() ?? 15.0,
+      bootModel: (json['bootModel'] as String?) ?? '',
+    );
+  }
 
   final String id;
   final String name;
@@ -117,7 +123,7 @@ class UserProfile {
     this.gear = const [
       SkiGear(
         id: 'gear_default',
-        name: 'Skis Alpin Principaux',
+        name: 'Skis Alpins Principaux',
         category: 'Piste / Carving',
         radiusM: 15.5,
       ),

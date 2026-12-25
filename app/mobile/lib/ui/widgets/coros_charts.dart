@@ -5,40 +5,86 @@ import 'package:slope_mobile/core/dsp/analysis_engine.dart';
 import 'package:slope_mobile/theme/coros_theme.dart';
 
 /// Semantic pill tone matching `.pill-*` classes in the PWA.
-enum PillTone { green, red, amber, muted }
+///
+/// - [green], [amber], [red] are strictly reserved for performance & alerts.
+/// - [muted] and [info] are neutral tones for factual metadata (duration, tags).
+enum PillTone { green, red, amber, muted, info }
 
-/// Translucent status pill badge.
+/// Unified carving quality thresholds shared across all Slope screens:
+/// - `>= 0.65` → pure carving ([PillTone.green])
+/// - `0.40 .. 0.64` → mixed carving/skid ([PillTone.amber])
+/// - `< 0.40` → skidding / edge fault ([PillTone.red])
+PillTone carvingToneForIndex(double carvingIndex) {
+  if (carvingIndex >= 0.65) {
+    return PillTone.green;
+  }
+  if (carvingIndex < 0.40) {
+    return PillTone.red;
+  }
+  return PillTone.amber;
+}
+
+/// High-contrast status / metadata pill badge with tabular figures.
 class CorosPill extends StatelessWidget {
   const CorosPill({
     required this.label,
     this.tone = PillTone.muted,
+    this.minWidth,
     super.key,
   });
 
   final String label;
   final PillTone tone;
+  final double? minWidth;
 
   @override
   Widget build(BuildContext context) {
-    final (bg, fg) = switch (tone) {
-      PillTone.green => (CorosColors.pillGreenBg, CorosColors.mint),
-      PillTone.red => (CorosColors.pillRedBg, CorosColors.pillRedText),
-      PillTone.amber => (CorosColors.pillAmberBg, CorosColors.pillAmberText),
-      PillTone.muted => (CorosColors.pillMutedBg, CorosColors.muted),
+    final (bg, fg, border) = switch (tone) {
+      PillTone.green => (
+          CorosColors.pillGreenBg,
+          CorosColors.pillGreenText,
+          CorosColors.pillGreenBorder,
+        ),
+      PillTone.red => (
+          CorosColors.pillRedBg,
+          CorosColors.pillRedText,
+          CorosColors.pillRedBorder,
+        ),
+      PillTone.amber => (
+          CorosColors.pillAmberBg,
+          CorosColors.pillAmberText,
+          CorosColors.pillAmberBorder,
+        ),
+      PillTone.info => (
+          CorosColors.pillInfoBg,
+          CorosColors.pillInfoText,
+          CorosColors.pillInfoBorder,
+        ),
+      PillTone.muted => (
+          CorosColors.pillMutedBg,
+          CorosColors.pillMutedText,
+          CorosColors.pillMutedBorder,
+        ),
     };
 
     return Container(
+      constraints: minWidth != null ? BoxConstraints(minWidth: minWidth!) : null,
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: border, width: 0.8),
       ),
       child: Text(
         label,
+        textAlign: minWidth != null ? TextAlign.center : null,
+        maxLines: 1,
+        softWrap: false,
         style: TextStyle(
-          fontSize: 11,
+          fontSize: 11.5,
           fontWeight: FontWeight.w600,
           color: fg,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
