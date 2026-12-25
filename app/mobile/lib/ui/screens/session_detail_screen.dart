@@ -87,13 +87,48 @@ class SessionDetailScreen extends StatelessWidget {
                           ),
                         )
                       : report == null
-                          ? const Center(
+                          ? Center(
                               child: Padding(
-                                padding: EdgeInsets.all(24),
-                                child: Text(
-                                  'Aucun rapport chargé pour cette sortie.',
-                                  style: CorosText.subLabel,
-                                  textAlign: TextAlign.center,
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (controller.errorBanner != null) ...[
+                                      const Icon(
+                                        Icons.error_outline_rounded,
+                                        size: 32,
+                                        color: CorosColors.pillRedText,
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        controller.errorBanner!,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          color: CorosColors.pillRedText,
+                                          height: 1.4,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      if (session != null) ...[
+                                        const SizedBox(height: 14),
+                                        OutlinedButton.icon(
+                                          onPressed: () => unawaited(
+                                            controller.openSession(session),
+                                          ),
+                                          icon: const Icon(
+                                            Icons.refresh_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Réessayer'),
+                                        ),
+                                      ],
+                                    ] else
+                                      const Text(
+                                        'Aucun rapport chargé pour cette sortie.',
+                                        style: CorosText.subLabel,
+                                        textAlign: TextAlign.center,
+                                      ),
+                                  ],
                                 ),
                               ),
                             )

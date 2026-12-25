@@ -1756,6 +1756,42 @@ void main() {
       controller.dispose();
     },
   );
+
+  test(
+    'Failed openSession clears stale previous report instead of displaying old .fit data',
+    () async {
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:66', name: 'SLOPE-R');
+      final storage = SessionStorageService(overrideDirectory: tempDir);
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: storage,
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+      await controller.initialize();
+
+      // 1. Load a valid report first.
+      await controller.runSimulation('carving');
+      expect(controller.currentReport, isNotNull);
+
+      // 2. Open a broken session whose .slp file is missing/corrupt.
+      final broken = SkiSession(
+        id: 'sess_broken_oom',
+        title: 'Session Corrompue',
+        createdAtUtc: DateTime.utc(2026, 12, 25, 12),
+        sources: const SessionSources(
+          slpRightFile: 'missing.slp',
+          gpsFile: 'missing.fit',
+        ),
+      );
+      final res = await controller.openSession(broken);
+      expect(res, isNull);
+      expect(controller.currentReport, isNull);
+      expect(controller.errorBanner, contains('Analyse :'));
+
+      controller.dispose();
+    },
+  );
 }
 
 Uint8List _encodeTestLivePacket({

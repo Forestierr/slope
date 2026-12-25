@@ -753,18 +753,20 @@ abstract final class AnalysisEngine {
       gps.velEnuMps,
     );
     final imuAligned = imuRaw.withTimeOffset(offsetS);
-    final out = runOfflinePipeline(imuAligned, gps);
+    final out = runOfflinePipeline(
+      imuAligned,
+      gps,
+      alreadySanitized: true,
+      retainDenseArrays: false,
+    );
 
     final vGps = [
       for (final v in gps.velEnuMps) math.sqrt(v.x * v.x + v.y * v.y),
     ];
-    final speed104 = linearInterp(imuAligned.tS, gps.tS, vGps);
-    final slopesDeg = [
-      for (final n in out.slopeNormals104Enu)
-        radToDeg(math.acos(n.z.clamp(-1.0, 1.0))),
-    ];
-    final meanSlope =
-        slopesDeg.reduce((a, b) => a + b) / math.max(1, slopesDeg.length);
+    final speed104 = Float64List.fromList(
+      linearInterp(imuAligned.tS, gps.tS, vGps),
+    );
+    final meanSlope = out.meanSlopeDeg;
 
     final sign = offsetS >= 0 ? '+' : '';
     return _buildImuReport(
@@ -811,17 +813,30 @@ abstract final class AnalysisEngine {
     GpsTrack? sourceTrack,
     Uint8List? sourceSlpBytes,
   }) {
-    final (accelB, gyroB) = applyBootCalibration(
-      imu.accelMps2,
-      imu.gyroRads,
-      out.calibration,
-    );
-    final edgeDeg = [for (final r in out.edgeAngleRad) radToDeg(r)];
-    final vibMg = [
-      for (final v in imu.vibRmsMps2) v / SlopeProtocol.gravityMps2 * 1000.0,
-    ];
+    final List<Vec3> accelB;
+    final List<Vec3> gyroB;
+    if (out.accelB != null && out.gyroB != null) {
+      accelB = out.accelB!;
+      gyroB = out.gyroB!;
+    } else {
+      final calibrated = applyBootCalibration(
+        imu.accelMps2,
+        imu.gyroRads,
+        out.calibration,
+      );
+      accelB = calibrated.$1;
+      gyroB = calibrated.$2;
+    }
+    final n = imu.length;
+    final edgeDeg = Float64List(out.edgeAngleRad.length);
+    for (var i = 0; i < out.edgeAngleRad.length; i++) {
+      edgeDeg[i] = radToDeg(out.edgeAngleRad[i]);
+    }
     final t0 = imu.tS.isNotEmpty ? imu.tS.first : 0.0;
-    final tRel = [for (final t in imu.tS) t - t0];
+    final tRel = Float64List(n);
+    for (var i = 0; i < n; i++) {
+      tRel[i] = imu.tS[i] - t0;
+    }
     DateTime? recordingStartLocal;
     if (sourceTrack != null && sourceTrack.startUnixS > 1000000000.0) {
       recordingStartLocal = DateTime.fromMillisecondsSinceEpoch(
@@ -856,13 +871,23 @@ abstract final class AnalysisEngine {
       speedMps: speed104,
       activeMask: skiMask,
     );
-    final walkSteps = detectWalkingSteps(
+    final walkStepsRaw = detectWalkingSteps(
       tRel,
       accelB,
       gyroB,
       vibRmsMps2: imu.vibRmsMps2,
       speedMps: speed104,
       walkMask: walkMask,
+    );
+    // Strip the dense O(N) sample mask before retaining in AnalysisReport.
+    final walkSteps = WalkStepSummary(
+      stridesCount: walkStepsRaw.stridesCount,
+      estimatedStepsCount: walkStepsRaw.estimatedStepsCount,
+      walkDurationS: walkStepsRaw.walkDurationS,
+      meanCadenceSpm: walkStepsRaw.meanCadenceSpm,
+      meanHeelStrikeG: walkStepsRaw.meanHeelStrikeG,
+      events: walkStepsRaw.events,
+      walkMask: const [],
     );
     final tips = generateCoachTips(
       out.summary,
@@ -896,15 +921,40 @@ abstract final class AnalysisEngine {
             : ('Mixte', 'amber');
 
     final baro = _extractBaroSeries(imu.pressurePa);
-    final loadG = [
-      for (final a in accelB) a.norm / SlopeProtocol.gravityMps2,
+    var maxLoadG = 0.0;
+    for (var i = 0; i < accelB.length; i++) {
+      final lg = accelB[i].norm / SlopeProtocol.gravityMps2;
+      if (lg > maxLoadG) {
+        maxLoadG = lg;
+      }
+    }
+    var maxSpdKmh = 0.0;
+    if (speed104 != null) {
+      for (var i = 0; i < speed104.length; i++) {
+        final vKmh = speed104[i] * 3.6;
+        if (vKmh.isFinite && vKmh > maxSpdKmh) {
+          maxSpdKmh = vKmh;
+        }
+      }
+    }
+    final tRelDs = _downsample(tRel);
+    final chartStep = math.max(1, n ~/ 320);
+    final vibMgDs = <double>[
+      for (var i = 0; i < imu.vibRmsMps2.length; i += chartStep)
+        imu.vibRmsMps2[i].isFinite
+            ? imu.vibRmsMps2[i] / SlopeProtocol.gravityMps2 * 1000.0
+            : 0.0,
     ];
-    final maxLoadG = loadG.isEmpty ? 0.0 : loadG.reduce(math.max);
-    final speedKmh =
-        speed104 != null ? [for (final v in speed104) v * 3.6] : null;
-    final maxSpdKmh = (speedKmh != null && speedKmh.isNotEmpty)
-        ? speedKmh.reduce(math.max)
-        : 0.0;
+    final loadGDs = <double>[
+      for (var i = 0; i < accelB.length; i += chartStep)
+        accelB[i].norm / SlopeProtocol.gravityMps2,
+    ];
+    final speedKmhDs = speed104 != null
+        ? <double>[
+            for (var i = 0; i < speed104.length; i += chartStep)
+              speed104[i].isFinite ? speed104[i] * 3.6 : 0.0,
+          ]
+        : null;
 
     EnuMapData? enuMap;
     GeoMapData? geoMap;
@@ -974,7 +1024,7 @@ abstract final class AnalysisEngine {
       chart1: ChartSeriesData(
         title: 'Angle de Carre 3D (°)',
         statsLabel: 'Moy max ${s.meanMaxEdgeDeg.toStringAsFixed(1)}°',
-        xs: _downsample(tRel),
+        xs: tRelDs,
         ys: _downsample(edgeDeg),
         xUnit: 's',
         yUnit: '°',
@@ -985,8 +1035,8 @@ abstract final class AnalysisEngine {
       chart2: ChartSeriesData(
         title: 'Vibration Neige 50–190 Hz (mg)',
         statsLabel: 'Carving $carvePct%',
-        xs: _downsample(tRel),
-        ys: _downsample(vibMg),
+        xs: tRelDs,
+        ys: vibMgDs,
         xUnit: 's',
         yUnit: 'mg',
         colorHex: 0xFFFF9500,
@@ -996,19 +1046,19 @@ abstract final class AnalysisEngine {
         ChartSeriesData(
           title: 'Charge centrifuge (g)',
           statsLabel: 'Max ${maxLoadG.toStringAsFixed(2)} g',
-          xs: _downsample(tRel),
-          ys: _downsample(loadG),
+          xs: tRelDs,
+          ys: loadGDs,
           xUnit: 's',
           yUnit: 'g',
           colorHex: 0xFFE93B77,
           yMin: 0,
         ),
-        if (speedKmh != null)
+        if (speedKmhDs != null)
           ChartSeriesData(
             title: 'Vitesse (km/h)',
             statsLabel: 'Max ${maxSpdKmh.toStringAsFixed(1)} km/h',
-            xs: _downsample(tRel),
-            ys: _downsample(speedKmh),
+            xs: tRelDs,
+            ys: speedKmhDs,
             xUnit: 's',
             yUnit: 'km/h',
             colorHex: 0xFF4CE14C,
@@ -1019,7 +1069,7 @@ abstract final class AnalysisEngine {
             title: 'Altitude barométrique capteur (m)',
             statsLabel: '${baro.minAltM.round()} m → ${baro.maxAltM.round()} m '
                 '· ${baro.meanHpa.toStringAsFixed(1)} hPa',
-            xs: _downsample(tRel),
+            xs: tRelDs,
             ys: _downsample(baro.altM),
             xUnit: 's',
             yUnit: 'm',

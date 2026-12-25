@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:slope_mobile/core/math/vec3.dart';
 import 'package:slope_mobile/core/protocol/slope_protocol.dart';
@@ -40,7 +41,8 @@ List<bool> findStaticMask(
     final sx = <double>[];
     final sy = <double>[];
     final sz = <double>[];
-    for (var i = 0; i < n; i++) {
+    final step = math.max(1, n ~/ 20000);
+    for (var i = 0; i < n; i += step) {
       if (!accelOk[i] || gyroRads[i].norm >= maxStaticBiasRads) {
         continue;
       }
@@ -149,48 +151,15 @@ BootCalibration calibrateSensorToBoot(
   // 1. Vertical unit vector Z_B expressed in sensor frame R_S.
   final zBInS = meanAcc.norm > 1e-6 ? meanAcc.normalized() : Vec3.unitZ;
 
-  // 2. Angular velocity projected orthogonally to Z_B.
-  final omegaCorr = List<Vec3>.generate(n, (i) => gyroSRads[i] - gyroBias);
-  final omegaZ = List<double>.generate(n, (i) => omegaCorr[i].dot(zBInS));
-  final omegaPerp = List<Vec3>.generate(
-    n,
-    (i) => omegaCorr[i] - zBInS * omegaZ[i],
-  );
-  final perpNorm = List<double>.generate(n, (i) => omegaPerp[i].norm);
-
-  final skiIndices = (skiMask != null && skiMask.length == n)
-      ? <int>[
-          for (var i = 0; i < n; i++)
-            if (skiMask[i]) i,
-        ]
-      : const <int>[];
-  final useSki = skiIndices.length >= 20;
-
-  var activeIndices = <int>[
-    if (useSki)
-      for (final i in skiIndices)
-        if (perpNorm[i] >= minTurnRateRads)
-          i
-        else
-          for (var i = 0; i < n; i++)
-            if (perpNorm[i] >= minTurnRateRads) i,
-  ];
-  if (activeIndices.length < 20) {
-    final pool = useSki ? [for (final i in skiIndices) perpNorm[i]] : perpNorm;
-    final thresh = percentile(pool, 60.0);
-    activeIndices = <int>[
-      if (useSki)
-        for (final i in skiIndices)
-          if (perpNorm[i] >= thresh)
-            i
-          else
-            for (var i = 0; i < n; i++)
-              if (perpNorm[i] >= thresh) i,
-    ];
+  // 2. Streaming PCA on angular velocity orthogonal to Z_B (O(1) extra memory).
+  final hasSkiMask = skiMask != null && skiMask.length == n;
+  var skiCount = 0;
+  if (hasSkiMask) {
+    for (var i = 0; i < n; i++) {
+      if (skiMask[i]) skiCount++;
+    }
   }
-  if (activeIndices.isEmpty) {
-    activeIndices = useSki ? skiIndices : List<int>.generate(n, (i) => i);
-  }
+  final useSki = skiCount >= 20;
 
   var c00 = 0.0;
   var c01 = 0.0;
@@ -198,16 +167,65 @@ BootCalibration calibrateSensorToBoot(
   var c11 = 0.0;
   var c12 = 0.0;
   var c22 = 0.0;
-  for (final idx in activeIndices) {
-    final w = omegaPerp[idx];
-    c00 += w.x * w.x;
-    c01 += w.x * w.y;
-    c02 += w.x * w.z;
-    c11 += w.y * w.y;
-    c12 += w.y * w.z;
-    c22 += w.z * w.z;
+  var activeCount = 0;
+  final minRateSq = minTurnRateRads * minTurnRateRads;
+
+  void accumCov(double thresholdSq) {
+    c00 = 0.0;
+    c01 = 0.0;
+    c02 = 0.0;
+    c11 = 0.0;
+    c12 = 0.0;
+    c22 = 0.0;
+    activeCount = 0;
+    for (var i = 0; i < n; i++) {
+      if (useSki && !skiMask![i]) {
+        continue;
+      }
+      final wx = gyroSRads[i].x - gyroBias.x;
+      final wy = gyroSRads[i].y - gyroBias.y;
+      final wz = gyroSRads[i].z - gyroBias.z;
+      final dotZ = wx * zBInS.x + wy * zBInS.y + wz * zBInS.z;
+      final px = wx - zBInS.x * dotZ;
+      final py = wy - zBInS.y * dotZ;
+      final pz = wz - zBInS.z * dotZ;
+      final pSq = px * px + py * py + pz * pz;
+      if (pSq >= thresholdSq) {
+        c00 += px * px;
+        c01 += px * py;
+        c02 += px * pz;
+        c11 += py * py;
+        c12 += py * pz;
+        c22 += pz * pz;
+        activeCount++;
+      }
+    }
   }
-  final invCount = 1.0 / math.max(1, activeIndices.length);
+
+  accumCov(minRateSq);
+  if (activeCount < 20) {
+    final pool = <double>[];
+    final step = math.max(1, n ~/ 20000);
+    for (var i = 0; i < n; i += step) {
+      if (useSki && !skiMask![i]) {
+        continue;
+      }
+      final wx = gyroSRads[i].x - gyroBias.x;
+      final wy = gyroSRads[i].y - gyroBias.y;
+      final wz = gyroSRads[i].z - gyroBias.z;
+      final dotZ = wx * zBInS.x + wy * zBInS.y + wz * zBInS.z;
+      final px = wx - zBInS.x * dotZ;
+      final py = wy - zBInS.y * dotZ;
+      final pz = wz - zBInS.z * dotZ;
+      pool.add(math.sqrt(px * px + py * py + pz * pz));
+    }
+    final thresh = pool.isNotEmpty ? percentile(pool, 60.0) : 0.0;
+    accumCov(thresh * thresh);
+  }
+  if (activeCount == 0) {
+    accumCov(0.0);
+  }
+  final invCount = 1.0 / math.max(1, activeCount);
   final cov = Mat3(
     c00 * invCount,
     c01 * invCount,
@@ -235,25 +253,32 @@ BootCalibration calibrateSensorToBoot(
 
   // 3. 180° disambiguation via banked-turn invariant:
   // When +X points forward, mean(omega_Y) < 0 during banked turns.
-  final absOmegaZ = useSki
-      ? [for (final i in skiIndices) omegaZ[i].abs()]
-      : [for (final wz in omegaZ) wz.abs()];
-  final turnThresh = percentile(absOmegaZ, 65.0);
+  final absOmegaZSample = <double>[];
+  final sampleStep = math.max(1, n ~/ 20000);
+  for (var i = 0; i < n; i += sampleStep) {
+    if (useSki && !skiMask![i]) {
+      continue;
+    }
+    final wx = gyroSRads[i].x - gyroBias.x;
+    final wy = gyroSRads[i].y - gyroBias.y;
+    final wz = gyroSRads[i].z - gyroBias.z;
+    absOmegaZSample.add((wx * zBInS.x + wy * zBInS.y + wz * zBInS.z).abs());
+  }
+  final turnThresh =
+      absOmegaZSample.isNotEmpty ? percentile(absOmegaZSample, 65.0) : 0.0;
   var sumOmegaY = 0.0;
   var turnCount = 0;
-  if (useSki) {
-    for (final i in skiIndices) {
-      if (omegaZ[i].abs() >= turnThresh) {
-        sumOmegaY += omegaCorr[i].dot(yCand);
-        turnCount++;
-      }
+  for (var i = 0; i < n; i++) {
+    if (useSki && !skiMask![i]) {
+      continue;
     }
-  } else {
-    for (var i = 0; i < n; i++) {
-      if (omegaZ[i].abs() >= turnThresh) {
-        sumOmegaY += omegaCorr[i].dot(yCand);
-        turnCount++;
-      }
+    final wx = gyroSRads[i].x - gyroBias.x;
+    final wy = gyroSRads[i].y - gyroBias.y;
+    final wz = gyroSRads[i].z - gyroBias.z;
+    final oz = (wx * zBInS.x + wy * zBInS.y + wz * zBInS.z).abs();
+    if (oz >= turnThresh) {
+      sumOmegaY += wx * yCand.x + wy * yCand.y + wz * yCand.z;
+      turnCount++;
     }
   }
   if (turnCount > 0 && (sumOmegaY / turnCount) > 0.0) {
@@ -448,7 +473,7 @@ class ClockSynchronizer {
   }
 
   // 1. Detect consecutive identical 10-sample BLE packets.
-  final keep = List<bool>.filled(nOrig, true);
+  Uint8List? keepMask;
   var dupPkts = 0;
   final nPkts = nOrig ~/ livePacketSamples;
   for (var p = 1; p < nPkts; p++) {
@@ -472,35 +497,60 @@ class ClockSynchronizer {
       }
     }
     if (identical) {
+      keepMask ??= Uint8List(nOrig)..fillRange(0, nOrig, 1);
       dupPkts++;
       for (var k = 0; k < livePacketSamples; k++) {
-        keep[baseCur + k] = false;
+        keepMask[baseCur + k] = 0;
       }
     }
   }
 
-  final tS = <double>[];
-  final acc = <Vec3>[];
-  final gyr = <Vec3>[];
-  final vib = <double>[];
-  final press = stream.pressurePa != null ? <double>[] : null;
-  for (var i = 0; i < nOrig; i++) {
-    if (!keep[i]) continue;
-    tS.add(stream.tS[i]);
-    acc.add(stream.accelMps2[i]);
-    gyr.add(stream.gyroRads[i]);
-    vib.add(stream.vibRmsMps2[i]);
-    if (press != null) {
-      press.add(stream.pressurePa![i]);
+  List<double> tS;
+  List<Vec3> acc;
+  List<Vec3> gyr;
+  List<double> vib;
+  List<double>? press;
+
+  if (keepMask == null) {
+    // Zero-copy fast path when no duplicate BLE packets exist.
+    tS = stream.tS;
+    acc = stream.accelMps2;
+    gyr = stream.gyroRads;
+    vib = stream.vibRmsMps2;
+    press = stream.pressurePa;
+  } else {
+    final keptLen = nOrig - dupPkts * livePacketSamples;
+    final newT = Float64List(keptLen);
+    final newAcc = List<Vec3>.filled(keptLen, Vec3.zero);
+    final newGyr = List<Vec3>.filled(keptLen, Vec3.zero);
+    final newVib = Float64List(keptLen);
+    final newPress = stream.pressurePa != null ? Float64List(keptLen) : null;
+    var out = 0;
+    for (var i = 0; i < nOrig; i++) {
+      if (keepMask[i] == 0) continue;
+      newT[out] = stream.tS[i];
+      newAcc[out] = stream.accelMps2[i];
+      newGyr[out] = stream.gyroRads[i];
+      newVib[out] = stream.vibRmsMps2[i];
+      if (newPress != null) {
+        newPress[out] = stream.pressurePa![i];
+      }
+      out++;
     }
+    tS = newT;
+    acc = newAcc;
+    gyr = newGyr;
+    vib = newVib;
+    press = newPress;
   }
 
   // 2. Repair 32-bit wraps and non-monotonic jumps.
   var hasDefect = false;
   final validDts = <double>[];
+  final dtSampleStep = math.max(1, tS.length ~/ 20000);
   for (var i = 1; i < tS.length; i++) {
     final d = tS[i] - tS[i - 1];
-    if (d > 1e-4 && d < 0.05) {
+    if (i % dtSampleStep == 0 && d > 1e-4 && d < 0.05) {
       validDts.add(d);
     }
     if (d <= 0.0 || d > maxValidDtS) {
@@ -514,7 +564,8 @@ class ClockSynchronizer {
     final nomDt = validDts.isNotEmpty
         ? percentile(validDts, 50.0)
         : 1.0 / SlopeProtocol.streamOdrHz;
-    final cleanT = List<double>.filled(tS.length, tS.first);
+    final cleanT = Float64List(tS.length);
+    cleanT[0] = tS.first;
     for (var i = 1; i < tS.length; i++) {
       final d = tS[i] - tS[i - 1];
       if (d > 0.0 && d <= maxValidDtS) {
@@ -531,9 +582,18 @@ class ClockSynchronizer {
         cleanT[i] = cleanT[i - 1] + nomDt;
       }
     }
-    for (var i = 0; i < tS.length; i++) {
-      tS[i] = cleanT[i];
-    }
+    tS = cleanT;
+  } else if (keepMask == null) {
+    return (
+      stream,
+      SanitizeReport(
+        originalSamples: nOrig,
+        cleanedSamples: nOrig,
+        duplicatePacketsRemoved: 0,
+        wrap32Repaired: 0,
+        timestampJumpsRepaired: 0,
+      ),
+    );
   }
 
   final cleaned = ImuStream(

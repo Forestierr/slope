@@ -125,14 +125,9 @@ List<Quat> estimateAttitudeMahony(
 
   var initHx = 0.0;
   var initHy = 1.0;
-  List<Vec3>? velInterp;
+  final hasGps = tGpsS != null && velGpsEnuMps != null && tGpsS.length >= 2;
 
-  if (tGpsS != null && velGpsEnuMps != null && tGpsS.length >= 2) {
-    final ve = linearInterp(tS, tGpsS, [for (final v in velGpsEnuMps) v.x]);
-    final vn = linearInterp(tS, tGpsS, [for (final v in velGpsEnuMps) v.y]);
-    final vu = linearInterp(tS, tGpsS, [for (final v in velGpsEnuMps) v.z]);
-    velInterp = List<Vec3>.generate(n, (i) => Vec3(ve[i], vn[i], vu[i]));
-
+  if (hasGps) {
     for (final v in velGpsEnuMps) {
       if (math.sqrt(v.x * v.x + v.y * v.y) > 2.0) {
         initHx = v.x;
@@ -155,6 +150,7 @@ List<Quat> estimateAttitudeMahony(
 
   var biasDyn = Vec3.zero;
   const kiZupt = 0.02;
+  var gpsIdx = 0;
 
   for (var i = 1; i < n; i++) {
     var dt = tS[i] - tS[i - 1];
@@ -193,10 +189,31 @@ List<Quat> estimateAttitudeMahony(
       }
     }
 
-    // 2. Gentle horizontal yaw alignment on GPS velocity vector (no magnetometer).
-    if (velInterp != null) {
-      final vEnu = velInterp[i];
-      final vXyNorm = math.sqrt(vEnu.x * vEnu.x + vEnu.y * vEnu.y);
+    // 2. Gentle horizontal yaw alignment on GPS velocity vector (streaming O(1) RAM).
+    if (hasGps) {
+      final ti = tS[i];
+      while (gpsIdx + 2 < tGpsS.length && tGpsS[gpsIdx + 1] <= ti) {
+        gpsIdx++;
+      }
+      final double vx;
+      final double vy;
+      if (ti <= tGpsS.first) {
+        vx = velGpsEnuMps.first.x;
+        vy = velGpsEnuMps.first.y;
+      } else if (ti >= tGpsS.last) {
+        vx = velGpsEnuMps.last.x;
+        vy = velGpsEnuMps.last.y;
+      } else {
+        final t0 = tGpsS[gpsIdx];
+        final t1 = tGpsS[gpsIdx + 1];
+        final span = t1 - t0;
+        final f = span > 1e-9 ? ((ti - t0) / span).clamp(0.0, 1.0) : 0.0;
+        final v0 = velGpsEnuMps[gpsIdx];
+        final v1 = velGpsEnuMps[gpsIdx + 1];
+        vx = v0.x + f * (v1.x - v0.x);
+        vy = v0.y + f * (v1.y - v0.y);
+      }
+      final vXyNorm = math.sqrt(vx * vx + vy * vy);
       if (vXyNorm > 2.0) {
         final xbEnu = Vec3(
           1.0 - 2.0 * (q.y * q.y + q.z * q.z),
@@ -206,7 +223,7 @@ List<Quat> estimateAttitudeMahony(
         final xbXyNorm = math.sqrt(xbEnu.x * xbEnu.x + xbEnu.y * xbEnu.y);
         if (xbXyNorm > 0.2) {
           final sinYawErr =
-              (xbEnu.x * vEnu.y - xbEnu.y * vEnu.x) / (xbXyNorm * vXyNorm);
+              (xbEnu.x * vy - xbEnu.y * vx) / (xbXyNorm * vXyNorm);
           omegaCorr = omegaCorr + uEstB * (kpYawGps * sinYawErr);
         }
       }

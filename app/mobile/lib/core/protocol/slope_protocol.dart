@@ -590,15 +590,8 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
   }
 
   final numBlocks = raw.length ~/ SlopeProtocol.flashBlockSize;
-  final tList = <double>[];
-  final accList = <Vec3>[];
-  final gyrList = <Vec3>[];
-  final vibList = <double>[];
-  final pressureList = <double>[];
+  var totalSamples = 0;
   var hasBaro = false;
-  var bootSide = BootSide.left;
-  var isSimulated = false;
-
   for (var b = 0; b < numBlocks; b++) {
     final pageOff = b * SlopeProtocol.flashBlockSize;
     final bd = ByteData.sublistView(
@@ -612,7 +605,6 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
         'Magic invalide au bloc $b: 0x${magic.toRadixString(16).toUpperCase()}',
       );
     }
-
     if (verifyCrc) {
       final stored = bd.getUint16(254, Endian.little);
       final computed = crc16CcittFalse(
@@ -627,16 +619,34 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
         );
       }
     }
+    totalSamples += math.min(bd.getUint8(21), SlopeProtocol.flashBlockSamples);
+    if (!hasBaro && bd.getUint32(250, Endian.little) > 0) {
+      hasBaro = true;
+    }
+  }
 
+  final tList = Float64List(totalSamples);
+  final accList = List<Vec3>.filled(totalSamples, Vec3.zero);
+  final gyrList = List<Vec3>.filled(totalSamples, Vec3.zero);
+  final vibList = Float64List(totalSamples);
+  final pressureList = hasBaro ? Float64List(totalSamples) : null;
+  var bootSide = BootSide.left;
+  var isSimulated = false;
+  var outIdx = 0;
+
+  for (var b = 0; b < numBlocks; b++) {
+    final pageOff = b * SlopeProtocol.flashBlockSize;
+    final bd = ByteData.sublistView(
+      raw,
+      pageOff,
+      pageOff + SlopeProtocol.flashBlockSize,
+    );
     final t0Us = bd.getUint64(10, Endian.little);
     final dtUs = bd.getUint16(18, Endian.little);
     final flags = bd.getUint8(20);
     final count = math.min(bd.getUint8(21), SlopeProtocol.flashBlockSamples);
     final pressureDpa = bd.getUint32(250, Endian.little);
     final pressurePa = pressureDpa > 0 ? pressureDpa * 0.1 : double.nan;
-    if (pressureDpa > 0) {
-      hasBaro = true;
-    }
 
     bootSide = (flags & SlopeProtocol.flagBootRight) != 0
         ? BootSide.right
@@ -646,11 +656,14 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
     for (var k = 0; k < count; k++) {
       final sOff = SlopeProtocol.flashHeaderSize + k * SlopeProtocol.sampleSize;
       final sample = _readSample(bd, sOff);
-      tList.add((t0Us + k * dtUs) * 1e-6);
-      accList.add(sample.accelMps2);
-      gyrList.add(sample.gyroRads);
-      vibList.add(sample.vibRmsMps2);
-      pressureList.add(pressurePa);
+      tList[outIdx] = (t0Us + k * dtUs) * 1e-6;
+      accList[outIdx] = sample.accelMps2;
+      gyrList[outIdx] = sample.gyroRads;
+      vibList[outIdx] = sample.vibRmsMps2;
+      if (pressureList != null) {
+        pressureList[outIdx] = pressurePa;
+      }
+      outIdx++;
     }
   }
 
@@ -659,7 +672,7 @@ ImuStream decodeSlpBytes(Uint8List raw, {bool verifyCrc = true}) {
     accelMps2: accList,
     gyroRads: gyrList,
     vibRmsMps2: vibList,
-    pressurePa: hasBaro ? pressureList : null,
+    pressurePa: pressureList,
     bootSide: bootSide,
     isSimulated: isSimulated,
   );

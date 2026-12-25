@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:slope_mobile/core/dsp/calibration.dart';
 import 'package:slope_mobile/core/dsp/geometry.dart';
@@ -386,51 +387,69 @@ List<ActivityState> classifyActivity(
     return const [];
   }
 
-  final dts = <double>[for (var i = 1; i < n; i++) tS[i] - tS[i - 1]];
+  final dts = <double>[];
+  final dtStep = math.max(1, n ~/ 20000);
+  for (var i = 1; i < n; i += dtStep) {
+    dts.add(tS[i] - tS[i - 1]);
+  }
   final medDt = dts.isNotEmpty ? percentile(dts, 50.0) : 0.01;
   final win = math.max(1, (windowS / math.max(medDt, 1e-4)).round());
 
-  final csum = List<double>.filled(n + 1, 0.0);
+  final csum = Float64List(n + 1);
   for (var i = 0; i < n; i++) {
     csum[i + 1] = csum[i] + gyroBRads[i].normSquared;
   }
 
-  final omegaRms = List<double>.generate(n, (i) {
+  final hasGps = tGpsS != null && velGpsEnuMps != null && tGpsS.length >= 2;
+  final states = List<ActivityState>.filled(n, ActivityState.skiing);
+  var gIdx = 0;
+
+  for (var i = 0; i < n; i++) {
     final idx1 = i + 1;
     final i0 = math.max(0, idx1 - win);
-    return math.sqrt((csum[idx1] - csum[i0]) / (idx1 - i0));
-  });
+    final wRms = math.sqrt((csum[idx1] - csum[i0]) / (idx1 - i0));
+    final double vh;
+    final double vuVal;
+    if (hasGps) {
+      final ti = tS[i];
+      while (gIdx + 2 < tGpsS.length && tGpsS[gIdx + 1] <= ti) {
+        gIdx++;
+      }
+      final double vx;
+      final double vy;
+      if (ti <= tGpsS.first) {
+        vx = velGpsEnuMps.first.x;
+        vy = velGpsEnuMps.first.y;
+        vuVal = velGpsEnuMps.first.z;
+      } else if (ti >= tGpsS.last) {
+        vx = velGpsEnuMps.last.x;
+        vy = velGpsEnuMps.last.y;
+        vuVal = velGpsEnuMps.last.z;
+      } else {
+        final span = tGpsS[gIdx + 1] - tGpsS[gIdx];
+        final f =
+            span > 1e-9 ? ((ti - tGpsS[gIdx]) / span).clamp(0.0, 1.0) : 0.0;
+        final v0 = velGpsEnuMps[gIdx];
+        final v1 = velGpsEnuMps[gIdx + 1];
+        vx = v0.x + f * (v1.x - v0.x);
+        vy = v0.y + f * (v1.y - v0.y);
+        vuVal = v0.z + f * (v1.z - v0.z);
+      }
+      vh = math.sqrt(vx * vx + vy * vy);
+    } else {
+      vh = wRms > 0.15 ? 8.0 : 0.0;
+      vuVal = wRms > 0.15 ? -2.0 : 0.0;
+    }
 
-  List<double> vHoriz;
-  List<double> vu;
-  if (tGpsS != null && velGpsEnuMps != null && tGpsS.length >= 2) {
-    final ve = linearInterp(tS, tGpsS, [for (final v in velGpsEnuMps) v.x]);
-    final vn = linearInterp(tS, tGpsS, [for (final v in velGpsEnuMps) v.y]);
-    vu = linearInterp(tS, tGpsS, [for (final v in velGpsEnuMps) v.z]);
-    vHoriz = List<double>.generate(
-      n,
-      (i) => math.sqrt(ve[i] * ve[i] + vn[i] * vn[i]),
-    );
-  } else {
-    vHoriz = [for (final w in omegaRms) w > 0.15 ? 8.0 : 0.0];
-    vu = [for (final w in omegaRms) w > 0.15 ? -2.0 : 0.0];
+    if (wRms < 0.08 && vh < 0.8) {
+      states[i] = ActivityState.idle;
+    } else if (vuVal > 0.4 && vh >= 1.5 && vh <= 7.5 && wRms < 0.25) {
+      states[i] = ActivityState.lift;
+    } else if (vh < 2.2 && vuVal.abs() < 0.4) {
+      states[i] = ActivityState.walk;
+    }
   }
-
-  return List<ActivityState>.generate(n, (i) {
-    if (omegaRms[i] < 0.08 && vHoriz[i] < 0.8) {
-      return ActivityState.idle;
-    }
-    if (vu[i] > 0.4 &&
-        vHoriz[i] >= 1.5 &&
-        vHoriz[i] <= 7.5 &&
-        omegaRms[i] < 0.25) {
-      return ActivityState.lift;
-    }
-    if (vHoriz[i] < 2.2 && vu[i].abs() < 0.4) {
-      return ActivityState.walk;
-    }
-    return ActivityState.skiing;
-  });
+  return states;
 }
 
 /// Segments ski turns with hysteresis (+/-5°, >=0.35s, <=8.0s, >=12°) and computes Slope Score.

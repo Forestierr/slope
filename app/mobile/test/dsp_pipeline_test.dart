@@ -435,6 +435,36 @@ void main() {
     });
 
     test(
+      'calibrateSensorToBoot with large skiMask stays O(N) without OOM',
+      () {
+        // Regression test for dangling-else O(N^2) bug when skiMask is active
+        // on long multi-hour fused sessions with many low-turn-rate samples.
+        const n = 25000;
+        final acc = List<Vec3>.filled(
+          n,
+          const Vec3(0, 0, SlopeProtocol.gravityMps2),
+        );
+        final gyr = List<Vec3>.generate(
+          n,
+          (i) => i.isEven
+              ? const Vec3(0.05, 0.0, 0.0) // straight-line (< minTurnRateRads)
+              : const Vec3(0.9, -0.2, 0.4), // active banked turn
+        );
+        final skiMask = List<bool>.generate(n, (i) => i >= 500);
+        final groundStatic = List<bool>.generate(n, (i) => i < 500);
+
+        final cal = calibrateSensorToBoot(
+          acc,
+          gyr,
+          skiMask: skiMask,
+          groundStaticMask: groundStatic,
+        );
+        expect(cal.staticSamples, greaterThanOrEqualTo(100));
+        expect(cal.pcaExplainedRatio, greaterThan(0.5));
+      },
+    );
+
+    test(
       'ClockSync 32-bit wrap & reboot reset, SLP sanitizer, and walking step detection',
       () {
         // 1. ClockSynchronizer 32-bit unwrap (> 71 min 35 s) & sensor reboot reset

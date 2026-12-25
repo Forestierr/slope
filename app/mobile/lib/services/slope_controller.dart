@@ -2184,6 +2184,7 @@ class SlopeController extends ChangeNotifier {
     Future<AnalysisReport> Function() task,
   ) async {
     _isAnalyzing = true;
+    _currentReport = null;
     _errorBanner = null;
     notifyListeners();
     try {

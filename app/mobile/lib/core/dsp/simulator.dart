@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:slope_mobile/core/dsp/calibration.dart';
 import 'package:slope_mobile/core/dsp/geometry.dart';
@@ -36,6 +37,9 @@ class PipelineOutput {
     required this.edgeAngleRad,
     required this.summary,
     this.states = const [],
+    this.meanSlopeDeg = 0.0,
+    this.accelB,
+    this.gyroB,
   });
 
   final BootCalibration calibration;
@@ -44,6 +48,9 @@ class PipelineOutput {
   final List<double> edgeAngleRad;
   final SessionSummary summary;
   final List<ActivityState> states;
+  final double meanSlopeDeg;
+  final List<Vec3>? accelB;
+  final List<Vec3>? gyroB;
 }
 
 class _GaussianRng {
@@ -318,27 +325,61 @@ SimulatedRun simulateSkiRun({
 }
 
 /// Runs the full offline Slope algorithmic pipeline on a 104 Hz IMU stream + GPS track.
-PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
-  final (cleanImu, _) = sanitizeImuStream(imu);
-  final vHGps = [
-    for (final v in gps.velEnuMps) math.sqrt(v.x * v.x + v.y * v.y),
-  ];
-  final vUGps = [for (final v in gps.velEnuMps) v.z];
-  final vH104 = linearInterp(cleanImu.tS, gps.tS, vHGps);
-  final vU104 = linearInterp(cleanImu.tS, gps.tS, vUGps);
+PipelineOutput runOfflinePipeline(
+  ImuStream imu,
+  GpsTrack gps, {
+  bool alreadySanitized = false,
+  bool retainDenseArrays = true,
+}) {
+  final cleanImu = alreadySanitized ? imu : sanitizeImuStream(imu).$1;
+  final n = cleanImu.length;
+  final hasGps = gps.length >= 2;
 
+  // Stream GPS horizontal/vertical velocity into ski/static masks (O(1) temp RAM).
   var skiCount = 0;
   var groundStaticCount = 0;
-  final gpsSkiMask = List<bool>.generate(cleanImu.length, (i) {
-    final ok = vH104[i] > 2.5 && vU104[i] < -0.25;
-    if (ok) skiCount++;
-    return ok;
-  });
-  final gpsGroundStatic = List<bool>.generate(cleanImu.length, (i) {
-    final ok = vH104[i] < 0.8 && vU104[i].abs() < 0.25;
-    if (ok) groundStaticCount++;
-    return ok;
-  });
+  final gpsSkiMask = List<bool>.filled(n, false);
+  final gpsGroundStatic = List<bool>.filled(n, false);
+  if (hasGps) {
+    final tGps = gps.tS;
+    final vGps = gps.velEnuMps;
+    var gIdx = 0;
+    for (var i = 0; i < n; i++) {
+      final ti = cleanImu.tS[i];
+      while (gIdx + 2 < tGps.length && tGps[gIdx + 1] <= ti) {
+        gIdx++;
+      }
+      final double vx;
+      final double vy;
+      final double vz;
+      if (ti <= tGps.first) {
+        vx = vGps.first.x;
+        vy = vGps.first.y;
+        vz = vGps.first.z;
+      } else if (ti >= tGps.last) {
+        vx = vGps.last.x;
+        vy = vGps.last.y;
+        vz = vGps.last.z;
+      } else {
+        final span = tGps[gIdx + 1] - tGps[gIdx];
+        final f =
+            span > 1e-9 ? ((ti - tGps[gIdx]) / span).clamp(0.0, 1.0) : 0.0;
+        final v0 = vGps[gIdx];
+        final v1 = vGps[gIdx + 1];
+        vx = v0.x + f * (v1.x - v0.x);
+        vy = v0.y + f * (v1.y - v0.y);
+        vz = v0.z + f * (v1.z - v0.z);
+      }
+      final vh = math.sqrt(vx * vx + vy * vy);
+      if (vh > 2.5 && vz < -0.25) {
+        gpsSkiMask[i] = true;
+        skiCount++;
+      } else if (vh < 0.8 && vz.abs() < 0.25) {
+        gpsGroundStatic[i] = true;
+        groundStaticCount++;
+      }
+    }
+  }
 
   final cal = calibrateSensorToBoot(
     cleanImu.accelMps2,
@@ -358,21 +399,47 @@ PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
   );
 
   final normalsGps = estimateSlopeNormalsFromGps(gps.tS, gps.posEnuM);
-  final nx =
-      linearInterp(cleanImu.tS, gps.tS, [for (final v in normalsGps) v.x]);
-  final ny =
-      linearInterp(cleanImu.tS, gps.tS, [for (final v in normalsGps) v.y]);
-  final nz =
-      linearInterp(cleanImu.tS, gps.tS, [for (final v in normalsGps) v.z]);
-  final normals104 = List<Vec3>.generate(
-    cleanImu.length,
-    (i) => Vec3(nx[i], ny[i], nz[i]).normalized(),
-  );
-
-  final edgeRad = List<double>.generate(cleanImu.length, (i) {
+  final edgeRad = Float64List(n);
+  final normals104 =
+      retainDenseArrays ? List<Vec3>.filled(n, Vec3.unitZ) : const <Vec3>[];
+  var slopeDegSum = 0.0;
+  var nIdx = 0;
+  for (var i = 0; i < n; i++) {
+    final Vec3 normal;
+    if (normalsGps.length >= 2 && gps.tS.length == normalsGps.length) {
+      final ti = cleanImu.tS[i];
+      while (nIdx + 2 < gps.tS.length && gps.tS[nIdx + 1] <= ti) {
+        nIdx++;
+      }
+      if (ti <= gps.tS.first) {
+        normal = normalsGps.first;
+      } else if (ti >= gps.tS.last) {
+        normal = normalsGps.last;
+      } else {
+        final span = gps.tS[nIdx + 1] - gps.tS[nIdx];
+        final f =
+            span > 1e-9 ? ((ti - gps.tS[nIdx]) / span).clamp(0.0, 1.0) : 0.0;
+        final n0 = normalsGps[nIdx];
+        final n1 = normalsGps[nIdx + 1];
+        normal = Vec3(
+          n0.x + f * (n1.x - n0.x),
+          n0.y + f * (n1.y - n0.y),
+          n0.z + f * (n1.z - n0.z),
+        ).normalized();
+      }
+    } else if (normalsGps.isNotEmpty) {
+      normal = normalsGps.first;
+    } else {
+      normal = Vec3.unitZ;
+    }
+    if (retainDenseArrays) {
+      normals104[i] = normal;
+    }
+    slopeDegSum += radToDeg(math.acos(normal.z.clamp(-1.0, 1.0)));
     final rot = quats[i].toRotMat();
-    return computeEdgeAngle(rot.col0, rot.col2, normals104[i]);
-  });
+    edgeRad[i] = computeEdgeAngle(rot.col0, rot.col2, normal);
+  }
+  final meanSlopeDeg = n > 0 ? slopeDegSum / n : 0.0;
 
   final states = classifyActivity(
     cleanImu.tS,
@@ -382,7 +449,9 @@ PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
   );
   final activeMask = [for (final s in states) s == ActivityState.skiing];
   final speed3dGps = [for (final v in gps.velEnuMps) v.norm];
-  final speed104 = linearInterp(cleanImu.tS, gps.tS, speed3dGps);
+  final speed104 = Float64List.fromList(
+    linearInterp(cleanImu.tS, gps.tS, speed3dGps),
+  );
   final summary = segmentTurnsAndScore(
     cleanImu.tS,
     edgeRad,
@@ -394,10 +463,13 @@ PipelineOutput runOfflinePipeline(ImuStream imu, GpsTrack gps) {
 
   return PipelineOutput(
     calibration: cal,
-    quatsWb: quats,
+    quatsWb: retainDenseArrays ? quats : const <Quat>[],
     slopeNormals104Enu: normals104,
     edgeAngleRad: edgeRad,
     summary: summary,
     states: states,
+    meanSlopeDeg: meanSlopeDeg,
+    accelB: accelB,
+    gyroB: gyroB,
   );
 }
