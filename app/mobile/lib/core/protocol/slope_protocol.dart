@@ -99,7 +99,8 @@ enum ConfigOpcode {
   setBootLeft(0x10, 'Set Boot Left'),
   setBootRight(0x11, 'Set Boot Right'),
   setAutoPauseOff(0x20, 'Auto-pause OFF'),
-  setAutoPauseOn(0x21, 'Auto-pause ON');
+  setAutoPauseOn(0x21, 'Auto-pause ON'),
+  enterSleep(0x30, 'Enter Sleep');
 
   const ConfigOpcode(this.byte, this.label);
 

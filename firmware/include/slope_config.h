@@ -43,11 +43,19 @@ constexpr float    kBigMotionAccelDeltaG    = 0.25f;  // Gros mouvement (maintie
 constexpr float    kBigMotionGyroMinDps     = 25.0f;  // Gros mouvement (maintien éveillé) : ‖ω - b_g‖ > 25 deg/s
 constexpr uint8_t  kBigMotionMinSamples104  = 5u;     // Maintenu >= ~48 ms @ 104 Hz (filtre micro-chocs)
 
-// Paramètres matériels Wake-on-Motion LSM6DS3 / LSM6DS3TR-C (FS = +/-4g, ODR = 26 Hz, filtre slope)
-// Filtre slope ST AN4650 : slope[n] = (a[n] - a[n-1]) / 2 ; 1 LSB = 4g / 64 = 62.5 mg
-// -> 3 LSB = 187.5 mg de slope (|Δa| > 0.375 g sur 38.5 ms) ; WAKE_DUR = 0 (1 cycle @ 26 Hz = 38.5 ms)
+// Paramètres matériels Wake-on-Motion LSM6DS3 / LSM6DS3TR-C (mode ENREGISTREMENT actif)
+// Filtre passe-haut (SLOPE_FDS=1, fc ≈ 0.26 Hz @ 26 Hz) + FS = +/-2g (1 LSB = 2g/64 = 31.25 mg)
+// -> 3 LSB = 93.75 mg maintenu sur 2 cycles (WAKE_DUR=1 -> 77 ms) + LIR=1 (INT1 latché HAUT) :
+// réveille au moindre mouvement naturel de la chaussure (soulever, incliner ~10°, faire un pas).
 constexpr uint8_t  kWomThresholdLsb         = 3u;
-constexpr uint8_t  kWomDurationCycles       = 0u;
+constexpr uint8_t  kWomDurationCycles       = 1u;
+
+// Paramètres matériels Double-Tap LSM6DS3 / LSM6DS3TR-C (mode HORS ENREGISTREMENT / transport)
+// ODR = 416 Hz, FS = +/-2g (1 LSB = 2g/32 = 62.5 mg), axes X/Y/Z activés, LIR=1 :
+// -> 10 LSB = 625 mg ; INT_DUR2 = 0x7F (DUR ≈ 538 ms, QUIET ≈ 29 ms, SHOCK ≈ 58 ms, ST AN4650).
+// Empêche tout réveil parasite dans un sac/voiture ; 2 taps francs sur le capteur réveillent le MCU.
+constexpr uint8_t  kDoubleTapThresholdLsb   = 10u;
+constexpr uint8_t  kDoubleTapIntDur2        = 0x7Fu;
 
 // Baromètre BMP390 : polling 10 Hz + auto-pause télésiège (uniquement si auto_pause_en == true,
 // désactivable pour ski de rando / ski de fond afin d'enregistrer les montées)
@@ -109,6 +117,7 @@ enum class ConfigOpcode : uint8_t {
     SetBootRight    = 0x11,
     SetAutoPauseOff = 0x20, // Désactive auto-pause arrêt + télésiège (ski de rando / ski de fond)
     SetAutoPauseOn  = 0x21, // Active auto-pause arrêt + télésiège (ski alpin de piste, défaut)
+    EnterSleep      = 0x30, // Force l'entrée en veille profonde (Double-Tap hors REC / Mouvement si REC)
 };
 
 // Opcodes de contrôle pour `OtaControl` (`534c0007-...`)

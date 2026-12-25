@@ -70,9 +70,10 @@ public:
     }
 
     /**
-     * Bascule le LSM6DS3 / LSM6DS3TR-C en mode Wake-on-Motion basse consommation
-     * (~30-40 uA : gyro OFF, FIFO OFF, accel Low-Power 26 Hz +/-4g) avec interruption
-     * active-HAUT sur INT1 uniquement lors d'un mouvement franc (seuil + durée).
+     * Bascule le LSM6DS3 / LSM6DS3TR-C en mode Wake-on-Motion sensible basse consommation
+     * (~30-40 uA : gyro OFF, FIFO OFF, accel Low-Power 26 Hz +/-2g, filtre passe-haut SLOPE_FDS=1,
+     * interruption latchée LIR=1 sur INT1/INT2). Utilisé pendant un enregistrement (pause > 3 min)
+     * afin qu'un simple mouvement naturel de la chaussure réveille le capteur et reprenne la session.
      */
     bool enter_wake_on_motion(uint8_t ths_lsb = kWomThresholdLsb,
                               uint8_t dur_cycles = kWomDurationCycles) {
@@ -89,41 +90,104 @@ public:
         if (!write_reg(kRegCtrl2G, 0x00u)) return false;    // Gyro Power-Down
         fifo_enabled_ = false;
 
-        // 2. INT1 actif-HAUT en push-pull (BDU=1, IF_INC=1, H_LACTIVE=0, PP_OD=0)
+        // 2. INT1/INT2 actif-HAUT en push-pull (BDU=1, IF_INC=1, H_LACTIVE=0, PP_OD=0)
         if (!write_reg(kRegCtrl3C, 0x44u)) return false;
         if (who_am_i_ == 0x69u) {
             if (!write_reg(kRegCtrl4C, 0x00u)) return false;
         }
 
-        // 3. Accéléromètre en mode Low-Power (XL_HM_MODE=1) @ 26 Hz, +/-4g
-        //    ODR_XL = 0010b (26 Hz), FS_XL = 10b (+/-4g) -> CTRL1_XL = 0x28
+        // 3. Accéléromètre en mode Low-Power (XL_HM_MODE=1) @ 26 Hz, +/-2g
+        //    ODR_XL = 0010b (26 Hz), FS_XL = 00b (+/-2g) -> CTRL1_XL = 0x20
         if (!write_reg(kRegCtrl6C, 0x10u)) return false;
-        if (!write_reg(kRegCtrl1Xl, 0x28u)) return false;
+        if (!write_reg(kRegCtrl1Xl, 0x20u)) return false;
 
-        // 4. Seuil et durée Wake-Up (filtre slope : (a[n]-a[n-1])/2 ; 1 LSB = 4g/64 = 62.5 mg ;
-        //    WAKE_DUR = 0 -> 1 cycle @ 26 Hz = 38.5 ms, WAKE_DUR = N -> N+1 cycles consécutifs)
+        // 4. Seuil et durée Wake-Up (filtre passe-haut : 1 LSB = 2g/64 = 31.25 mg ;
+        //    WAKE_DUR = 1 -> 2 cycles consécutifs @ 26 Hz = 77 ms)
         const uint8_t clamped_ths = (ths_lsb > 0x3Fu) ? 0x3Fu : ((ths_lsb == 0u) ? 1u : ths_lsb);
         const uint8_t clamped_dur = (dur_cycles > 3u) ? 3u : dur_cycles;
+        if (!write_reg(kRegTapThs6d, 0x00u)) return false;
+        if (!write_reg(kRegIntDur2, 0x00u)) return false;
         if (!write_reg(kRegWakeUpDur, static_cast<uint8_t>(clamped_dur << 5))) return false;
         if (!write_reg(kRegWakeUpThs, clamped_ths)) return false;
 
-        // 5. Activation du moteur Wake-Up (SLOPE_FDS=0 -> slope filter, LIR=0 -> impulsion 38 ms)
-        //    - LSM6DS3 (0x69) : TAP_CFG = 0x00
-        //    - LSM6DS3TR-C (0x6A) & LSM6DSO (0x6C) : TAP_CFG bit 7 = INTERRUPTS_ENABLE (0x80)
-        const uint8_t tap_cfg = (who_am_i_ == 0x69u) ? 0x00u : 0x80u;
+        // 5. Activation du moteur Wake-Up en filtre passe-haut (SLOPE_FDS=1, bit 4 = 0x10)
+        //    + interruption latchée (LIR=1, bit 0 = 0x01) pour ne jamais rater un front :
+        //    - LSM6DS3 (0x69) : TAP_CFG = 0x11
+        //    - LSM6DS3TR-C (0x6A) & LSM6DSO (0x6C) : + bit 7 INTERRUPTS_ENABLE -> 0x91
+        const uint8_t tap_cfg = (who_am_i_ == 0x69u) ? 0x11u : 0x91u;
         if (!write_reg(kRegTapCfg, tap_cfg)) return false;
 
-        // 6. Stabilisation du filtre slope (3 périodes @ 26 Hz ≈ 120 ms) avant routage INT1
-        delay(120);
+        // 6. Stabilisation du filtre passe-haut (~5 périodes @ 26 Hz ≈ 200 ms) avant routage INT1/INT2
+        delay(200);
         uint8_t src = 0u;
         (void)read_regs(kRegWakeUpSrc, &src, 1u);
+        (void)read_regs(kRegTapSrc, &src, 1u);
 
         // 7. Router l'événement Wake-Up sur INT1 ET INT2 (MD1_CFG & MD2_CFG bit 5 = 0x20)
-        //    afin que le réveil fonctionne que D1/GPIO3 soit soudé sur INT1 ou sur INT2.
         if (!write_reg(kRegMd1Cfg, 0x20u)) return false;
         if (!write_reg(kRegMd2Cfg, 0x20u)) return false;
-        delay(10);
+        delay(15);
         (void)read_regs(kRegWakeUpSrc, &src, 1u);
+        return true;
+    }
+
+    /**
+     * Bascule le LSM6DS3 / LSM6DS3TR-C en mode réveil par DOUBLE-TAP matériel uniquement
+     * (gyro OFF, FIFO OFF, accel 416 Hz +/-2g, axes X/Y/Z activés, interruption latchée LIR=1
+     * sur INT1/INT2). Utilisé hors enregistrement (veille normale / transport sac / voiture)
+     * afin d'éviter tout réveil parasite tout en permettant un allumage franc par 2 taps.
+     */
+    bool enter_double_tap_wakeup(uint8_t ths_lsb = kDoubleTapThresholdLsb,
+                                 uint8_t int_dur2 = kDoubleTapIntDur2) {
+        if (simulated_ || !int1_wired_) {
+            return false;
+        }
+
+        // 1. Couper FIFO, gyroscope et interruptions actives (INT1 et INT2)
+        if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegInt2Ctrl, 0x00u)) return false;
+        if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
+        if (!write_reg(kRegMd2Cfg, 0x00u)) return false;
+        if (!write_reg(kRegFifoCtrl5, 0x00u)) return false; // FIFO Bypass (OFF)
+        if (!write_reg(kRegCtrl2G, 0x00u)) return false;    // Gyro Power-Down
+        fifo_enabled_ = false;
+
+        // 2. INT1/INT2 actif-HAUT en push-pull (BDU=1, IF_INC=1, H_LACTIVE=0, PP_OD=0)
+        if (!write_reg(kRegCtrl3C, 0x44u)) return false;
+        if (who_am_i_ == 0x69u) {
+            if (!write_reg(kRegCtrl4C, 0x00u)) return false;
+        }
+
+        // 3. Accéléromètre @ 416 Hz, +/-2g (recommandé par ST AN4650 § 5.4 / AN5130 § 5.5)
+        //    XL_HM_MODE = 0 (High-Performance requis pour le détecteur de tap @ 416 Hz)
+        if (!write_reg(kRegCtrl6C, 0x00u)) return false;
+        if (!write_reg(kRegCtrl1Xl, 0x60u)) return false;
+
+        // 4. Activation du moteur Double-Tap sur les 3 axes X/Y/Z + LIR=1 (INT1 latché HAUT) :
+        //    - LSM6DS3 (0x69) : TAP_X|Y|Z_EN (0x0E) | LIR (0x01) = 0x0F
+        //    - LSM6DS3TR-C (0x6A) & LSM6DSO (0x6C) : + INTERRUPTS_ENABLE (0x80) = 0x8F
+        const uint8_t tap_cfg = (who_am_i_ == 0x69u) ? 0x0Fu : 0x8Fu;
+        if (!write_reg(kRegTapCfg, tap_cfg)) return false;
+
+        // 5. Seuil tap (1 LSB = 2g/32 = 62.5 mg) et fenêtres temporelles (SHOCK / QUIET / DUR)
+        const uint8_t clamped_ths = (ths_lsb > 0x1Fu) ? 0x1Fu : ((ths_lsb == 0u) ? 1u : ths_lsb);
+        if (!write_reg(kRegTapThs6d, clamped_ths)) return false;
+        if (!write_reg(kRegIntDur2, int_dur2)) return false;
+        if (!write_reg(kRegWakeUpDur, 0x00u)) return false;
+        // Bit 7 (0x80) = SINGLE_DOUBLE_TAP=1 (active la reconnaissance Double-Tap)
+        if (!write_reg(kRegWakeUpThs, 0x80u)) return false;
+
+        // 6. Stabilisation courte avant routage de INT1_DOUBLE_TAP (bit 3 = 0x08)
+        delay(40);
+        uint8_t src = 0u;
+        (void)read_regs(kRegTapSrc, &src, 1u);
+        (void)read_regs(kRegWakeUpSrc, &src, 1u);
+
+        // 7. Router UNIQUEMENT le Double-Tap sur INT1 ET INT2 (MD1_CFG & MD2_CFG bit 3 = 0x08)
+        if (!write_reg(kRegMd1Cfg, 0x08u)) return false;
+        if (!write_reg(kRegMd2Cfg, 0x08u)) return false;
+        delay(10);
+        (void)read_regs(kRegTapSrc, &src, 1u);
         return true;
     }
 
@@ -268,10 +332,13 @@ private:
     static constexpr uint8_t kRegCtrl4C       = 0x13u;
     static constexpr uint8_t kRegCtrl6C       = 0x15u;
     static constexpr uint8_t kRegWakeUpSrc    = 0x1Bu;
+    static constexpr uint8_t kRegTapSrc       = 0x1Cu;
     static constexpr uint8_t kRegOutTempL     = 0x20u;
     static constexpr uint8_t kRegFifoStatus1  = 0x3Au;
     static constexpr uint8_t kRegFifoDataOutL = 0x3Eu;
     static constexpr uint8_t kRegTapCfg       = 0x58u;
+    static constexpr uint8_t kRegTapThs6d     = 0x59u;
+    static constexpr uint8_t kRegIntDur2      = 0x5Au;
     static constexpr uint8_t kRegWakeUpThs    = 0x5Bu;
     static constexpr uint8_t kRegWakeUpDur    = 0x5Cu;
     static constexpr uint8_t kRegMd1Cfg       = 0x5Eu;
@@ -368,10 +435,12 @@ private:
     }
 
     bool configure_lsm6ds3() {
-        // Nettoyage complet d'un éventuel état Wake-on-Motion précédent (INT1 et INT2)
+        // Nettoyage complet d'un éventuel état Wake-on-Motion ou Double-Tap précédent (INT1/INT2)
         if (!write_reg(kRegMd1Cfg, 0x00u)) return false;
         if (!write_reg(kRegMd2Cfg, 0x00u)) return false;
         if (!write_reg(kRegTapCfg, 0x00u)) return false;
+        if (!write_reg(kRegTapThs6d, 0x00u)) return false;
+        if (!write_reg(kRegIntDur2, 0x00u)) return false;
         if (!write_reg(kRegWakeUpThs, 0x00u)) return false;
         if (!write_reg(kRegWakeUpDur, 0x00u)) return false;
         if (!write_reg(kRegInt1Ctrl, 0x00u)) return false;
@@ -380,6 +449,7 @@ private:
         if (!write_reg(kRegCtrl6C, 0x00u)) return false;
         uint8_t dummy_src = 0u;
         (void)read_regs(kRegWakeUpSrc, &dummy_src, 1u);
+        (void)read_regs(kRegTapSrc, &dummy_src, 1u);
 
         // Détection matérielle du câblage de INT1 avant d'activer les interruptions FIFO
         int1_wired_ = probe_int1_pin();

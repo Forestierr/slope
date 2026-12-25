@@ -26,6 +26,7 @@ enum class WakeupReason : uint8_t {
 struct PersistedConfig {
     BootSide boot_side     = BootSide::Right;
     bool     auto_pause_en = true;
+    bool     rec_resume    = false; // True si mise en veille pendant un enregistrement actif
 };
 
 /**
@@ -119,6 +120,7 @@ public:
                 cfg.boot_side = static_cast<BootSide>(side);
             }
             cfg.auto_pause_en = prefs_.getBool("autopause", true);
+            cfg.rec_resume    = prefs_.getBool("recresume", false);
             prefs_.end();
         }
 #elif defined(SLOPE_TARGET_NRF52840)
@@ -135,6 +137,7 @@ public:
                         cfg.boot_side = static_cast<BootSide>(rec.boot_side);
                     }
                     cfg.auto_pause_en = (rec.auto_pause != 0u);
+                    cfg.rec_resume    = (rec.rec_resume != 0u);
                 }
                 f.close();
             }
@@ -150,6 +153,7 @@ public:
         }
         prefs_.putUChar("side", static_cast<uint8_t>(cfg.boot_side));
         prefs_.putBool("autopause", cfg.auto_pause_en);
+        prefs_.putBool("recresume", cfg.rec_resume);
         prefs_.end();
         return true;
 #elif defined(SLOPE_TARGET_NRF52840)
@@ -169,6 +173,7 @@ public:
         rec.version    = kNrfCfgVersion;
         rec.boot_side  = static_cast<uint8_t>(cfg.boot_side);
         rec.auto_pause = cfg.auto_pause_en ? 1u : 0u;
+        rec.rec_resume = cfg.rec_resume ? 1u : 0u;
         rec.checksum   = compute_checksum(rec);
         const size_t n = f.write(reinterpret_cast<const uint8_t*>(&rec), sizeof(rec));
         f.close();
@@ -240,7 +245,7 @@ private:
 #elif defined(SLOPE_TARGET_NRF52840)
     static constexpr const char* kNrfCfgPath    = "/slope_cfg.bin";
     static constexpr uint32_t    kNrfCfgMagic   = 0x534C4346u; // "SLCF"
-    static constexpr uint8_t     kNrfCfgVersion = 1u;
+    static constexpr uint8_t     kNrfCfgVersion = 2u;
 
     #pragma pack(push, 1)
     struct NrfConfigRecord {
@@ -248,6 +253,7 @@ private:
         uint8_t  version;
         uint8_t  boot_side;
         uint8_t  auto_pause;
+        uint8_t  rec_resume;
         uint8_t  checksum;
     };
     #pragma pack(pop)

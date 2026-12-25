@@ -153,10 +153,11 @@ uint16_t read_battery_mv() {
 #endif
 }
 
-void save_persisted_config() {
+void save_persisted_config(bool rec_resume = false) {
     slope::PersistedConfig cfg{};
     cfg.boot_side     = g_boot_side;
     cfg.auto_pause_en = g_auto_pause_en;
+    cfg.rec_resume    = rec_resume;
     (void)g_power.save_config(cfg);
 }
 
@@ -424,38 +425,50 @@ void enter_deep_sleep(const char* reason) {
         return;
     }
 
-    const int int1_pin = g_imu.int1_pin();
-    Serial.printf("[PWR] Preparation deep sleep (%s) | BLE=%s | Rec=%s | INT1=GPIO%d\n",
+    const int  int1_pin  = g_imu.int1_pin();
+    const bool rec_mode  = g_storage.is_recording();
+    const char* wake_str = rec_mode ? "MOTION_HPF (reprise REC auto)" : "DOUBLE_TAP (veille/transport)";
+
+    Serial.printf("[PWR] Preparation deep sleep (%s) | Wake=%s | BLE=%s | Rec=%s | INT1=GPIO%d\n",
                   reason,
+                  wake_str,
                   g_ble.is_connected() ? "CONNECTED" : "ADV",
-                  g_storage.is_recording() ? "ON" : "OFF",
+                  rec_mode ? "ON" : "OFF",
                   int1_pin);
 
-    // 1. Flush préventif avant d'armer le Wake-on-Motion (permet d'annuler sans rien casser)
+    // 1. Flush préventif et choix du moteur de réveil matériel sur INT1 :
+    //    - En mode enregistrement actif : réveil au moindre mouvement (HPF +/-2g) + reprise auto REC.
+    //    - Hors enregistrement (sac/voiture/étagère) : réveil UNIQUEMENT sur Double-Tap matériel.
     g_storage.flush();
-    if (!g_imu.enter_wake_on_motion()) {
-        Serial.println("[PWR] Echec config Wake-on-Motion -> veille annulee");
+    const bool armed_ok = rec_mode ? g_imu.enter_wake_on_motion()
+                                   : g_imu.enter_double_tap_wakeup();
+    if (!armed_ok) {
+        Serial.println("[PWR] Echec config reveil IMU -> veille annulee");
         (void)g_imu.reconfigure_active();
         g_last_big_motion_ms = millis();
         return;
     }
 
-    // 2. Si un gros mouvement survient pendant la stabilisation WoM (INT1 == HIGH), on annule
+    // 2. Si un événement survient déjà pendant la stabilisation (INT1 == HIGH), on annule
     if (digitalRead(int1_pin) == HIGH) {
-        Serial.println("[PWR] Mouvement detecte pendant preparation -> veille annulee");
+        Serial.println("[PWR] Evenement detecte pendant preparation -> veille annulee");
         (void)g_imu.reconfigure_active();
         g_last_big_motion_ms = millis();
         return;
     }
 
-    // 3. Extinction propre : BMP390 Sleep (<2 uA), Flash DPD, arrêt BLE, LED OFF, puis Deep Sleep
+    // 3. Persister l'état de reprise auto uniquement si un enregistrement était en cours
+    save_persisted_config(rec_mode);
+
+    // 4. Extinction propre : BMP390 Sleep (<2 uA), Flash DPD, arrêt BLE, LED OFF, puis Deep Sleep
     (void)g_baro.enter_sleep();
     g_storage.enter_low_power();
     g_ble.stop();
     g_led.enter_sleep();
-    Serial.println("[PWR] Entree en Deep Sleep (Wake-on-Motion actif)...");
+    Serial.printf("[PWR] Entree en Deep Sleep (%s)...\n", wake_str);
     if (!g_power.enter_deep_sleep(int1_pin)) {
         Serial.println("[PWR] Echec entree deep sleep MCU -> reprise active");
+        save_persisted_config(false);
         (void)g_baro.wake_normal();
         (void)g_imu.reconfigure_active();
         g_led.begin();
@@ -567,6 +580,7 @@ void on_config_command(slope::ConfigOpcode opcode) {
         case slope::ConfigOpcode::StopRecording:
             g_storage.stop_recording();
             reset_auto_pause_state();
+            save_persisted_config(false);
             Serial.println("[CMD] Recording STOPPED");
             break;
         case slope::ConfigOpcode::EraseFlash:
@@ -603,6 +617,10 @@ void on_config_command(slope::ConfigOpcode opcode) {
             }
             Serial.println("[CMD] Auto-pause ON — mode piste (arret + telesiege, saved)");
             break;
+        case slope::ConfigOpcode::EnterSleep:
+            Serial.println("[CMD] Deep sleep demande via BLE");
+            enter_deep_sleep("commande BLE");
+            return;
     }
     publish_ble_status();
 }
@@ -849,6 +867,18 @@ void setup() {
     const bool baro_ok  = g_baro.begin(&Wire);
     const bool flash_ok = g_storage.begin();
     g_session_id        = g_storage.last_session_id();
+    bool resumed_rec    = false;
+    if (cfg.rec_resume) {
+        save_persisted_config(false);
+        if (g_wakeup_reason == slope::WakeupReason::Motion && flash_ok) {
+            if (g_session_id == 0u) {
+                g_session_id = 1u;
+            }
+            g_block_builder.reset(g_session_id);
+            reset_auto_pause_state();
+            resumed_rec = g_storage.start_recording();
+        }
+    }
     g_last_batt_mv      = read_battery_mv();
     if (!baro_ok || !g_baro.read_sample(&g_last_press_dpa, &g_last_alt_m, &g_last_temp_c)) {
         (void)g_imu.read_temperature(&g_last_temp_c);
@@ -893,11 +923,12 @@ void setup() {
                   static_cast<float>(g_last_press_dpa) / 1000.0f);
     Serial.printf(" LED    : RGB pin=%d (Vert=pret, Bleu=BLE, Rouge=REC, Ambre=pause, Orange=batt, Violet=OTA)\n",
                   slope::HalLed::rgb_pin());
-    Serial.printf(" Power  : DeepSleep=%s (idle=%lus, BLE/REC=%lus, auto-pause=%s)\n",
-                  g_can_deep_sleep ? "ARMED (Wake-on-Motion)" : "DISABLED (no IMU/INT1)",
+    Serial.printf(" Power  : DeepSleep=%s (idle=%lus->DoubleTap, REC=%lus->MotionHPF, auto-pause=%s%s)\n",
+                  g_can_deep_sleep ? "ARMED" : "DISABLED (no IMU/INT1)",
                   static_cast<unsigned long>(slope::kSleepTimeoutIdleMs / 1000u),
-                  static_cast<unsigned long>(slope::kSleepTimeoutConnectedMs / 1000u),
-                  g_auto_pause_en ? "ON (piste: arret+telesiege)" : "OFF (rando/fond)");
+                  static_cast<unsigned long>(slope::kSleepTimeoutRecordingMs / 1000u),
+                  g_auto_pause_en ? "ON (piste: arret+telesiege)" : "OFF (rando/fond)",
+                  resumed_rec ? ", REC RESUMED" : "");
     Serial.printf(" Flash  : %s (%lu/%lu blocks, last_session=%u)\n",
                   flash_ok ? "OK" : "ERR",
                   static_cast<unsigned long>(g_storage.blocks_used()),

@@ -71,6 +71,11 @@ Pour minimiser l'overhead radio et la consommation BLE, les notifications `LiveD
 - `0x00` : Stop Flash · `0x01` : Start Flash · `0x02` : Erase Flash
 - `0x10` : Set Boot Left (`SLOPE-L`) · `0x11` : Set Boot Right (`SLOPE-R`)
 - `0x20` : Auto-pause OFF *(ski de rando / ski de fond : enregistre aussi les montées)* · `0x21` : Auto-pause ON *(ski alpin de piste : arrêt 30 s + télésiège baro, défaut)*
+- `0x30` : Enter Deep Sleep *(veille profonde immédiate : réveil par **Double-Tap matériel** hors enregistrement, ou **mouvement passe-haut `±2g` + reprise auto REC** si un enregistrement est actif)*
+
+> **Stratégie de réveil Deep Sleep sur `INT1` (LSM6DS3 / LSM6DS3TR-C) :**
+> - **Hors enregistrement (veille / transport)** : `enter_double_tap_wakeup()` (`416 Hz`, `±2g`, `TAP_X|Y|Z_EN`, `LIR=1`, `TAP_THS = 10 LSB = 625 mg`, `INT_DUR2 = 0x7F`, routage `MD1/2_CFG = 0x08` Double-Tap uniquement) → empêche tout réveil parasite en sac/voiture ; 2 taps francs sur le capteur/chaussure l'allument.
+> - **En mode enregistrement actif (pause > 3 min)** : `enter_wake_on_motion()` (`26 Hz` Low-Power `~35 µA`, `±2g`, filtre passe-haut `SLOPE_FDS=1`, `LIR=1`, `WAKE_UP_THS = 3 LSB = 93,75 mg`, `WAKE_DUR = 1` = `77 ms`, routage `MD1/2_CFG = 0x20`) + drapeau `rec_resume` persisté en NVS/InternalFS → le moindre mouvement naturel réveille le capteur et reprend l'enregistrement Flash automatiquement.
 
 **Payload `Status` (`534C0006-...`, $20\text{ octets}$, rétrocompatible $\ge 16\text{ o}$)** :
 - `0..15` : `fw_major (u8)`, `fw_minor (u8)`, `boot_side (u8)`, `state_flags (u8)`, `batt_mv (u16)`, `temp_c_x100 (i16)`, `flash_blocks_used (u32)`, `sample_counter (u32)`
@@ -86,6 +91,13 @@ Pour corriger la dérive différentielle des quartz de `SLOPE-L` et `SLOPE-R` à
    - Temps d'aller-retour : $\text{RTT} = t_3 - t_1$. On rejette les échanges où $\text{RTT} > 60\text{ ms}$ (retransmission BLE).
    - Offset estimé : $\Delta t = t_2 - \frac{t_1 + t_3}{2}$.
    - Une régression linéaire glissante $t_{\text{phone}} = \alpha \, t_{\text{sensor}} + \beta$ maintient l'alignement gauche/droite sous **$5\text{ ms}$**.
+
+> **Invariants d'implémentation client BLE (correctifs post-test terrain Gryon, déc. 2026) :**
+> 1. **Débordement 32 bits de `LiveData.t0_us`** : `t0_us` étant sur `uint32_t`, il reboucle à $0$ toutes les **$2^{32}\ \mu\text{s} = 4294{,}967296\text{ s}$ (71 min 35 s)** alors que `Sync.t2_sensor_us` est sur `uint64_t`. Le client **doit** dérouler `t0_us` modulo $4294{,}967296\text{ s}$ par rapport au dernier `t2_sensor_us` 64 bits (`unwrapSensorTimestamp32`) avant d'appliquer `ClockSynchronizer`.
+> 2. **Réinitialisation sur redémarrage / réveil Deep Sleep** : si `t2_sensor_us` recule ($t_2 < t_{2,\text{prev}} - 1\text{ s}$) ou si l'offset saute de $> 2\text{ s}$, le `ClockSynchronizer` doit purger son historique pour ne jamais mélanger deux époques dans la régression linéaire (et borner la pente $\alpha \in [0{,}99,\; 1{,}01]$).
+> 3. **Protection contre la double souscription / reconnexion BLE** : avant d'attacher un handle reconnecté, annuler strictement les abonnements précédents, ignorer tout callback issu d'une instance obsolète, dédupliquer les paquets `(seq, t0_us)` identiques, et ancrer les échantillons reçus avant le 1ᵉʳ `Sync` sur l'horloge monotone du téléphone (jamais sur l'uptime brut du capteur).
+> 4. **Assainissement hors-ligne (`sanitizeImuStream` / `sanitize_imu_stream`)** : à l'ouverture d'un fichier `.slp`, supprimer automatiquement d'éventuels paquets de 10 échantillons dupliqués consécutivement et réparer les sauts/wraps non monotones afin de garantir la compatibilité avec les captures antérieures.
+> 5. **Tolérance d'horloge RC LSM6DS3** : l'ODR effectif mesuré sur le terrain est d'environ **$101{,}43\text{ Hz}$** ($-2{,}5\,\%$ vs $104\text{ Hz}$ nominal, conforme à la tolérance interne RC du LSM6DS3). Toujours utiliser les timestamps `t0_us` des blocs/paquets plutôt qu'un pas nominal figé sur plusieurs heures.
 
 ### 3.4 Téléchargement Flash (`FlashDump` — fragments de $134\text{ octets}$)
 
