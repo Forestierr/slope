@@ -3,8 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:slope_mobile/core/dsp/analysis_engine.dart';
 import 'package:slope_mobile/core/dsp/metrics.dart';
 import 'package:slope_mobile/core/dsp/simulator.dart';
@@ -22,6 +22,9 @@ import 'package:slope_mobile/services/firmware_release_service.dart';
 import 'package:slope_mobile/services/location_service.dart';
 import 'package:slope_mobile/services/session_storage.dart';
 import 'package:slope_mobile/services/slope_controller.dart';
+import 'package:slope_mobile/theme/coros_theme.dart';
+import 'package:slope_mobile/ui/screens/run_detail_screen.dart';
+import 'package:slope_mobile/ui/screens/session_detail_screen.dart';
 import 'package:slope_mobile/ui/widgets/coros_charts.dart';
 import 'package:slope_mobile/ui/widgets/discipline_detail_cards.dart';
 
@@ -579,12 +582,20 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
 
-      // Scroll down to first interactive chart card and tap to open FullscreenChartScreen.
+      // Switch to Technique tab, scroll to first interactive chart card and tap to open FullscreenChartScreen.
+      await tester.tap(find.text('Technique'));
+      await tester.pumpAndSettle();
+      final techScrollable = find
+          .descendant(
+            of: find.byType(ListView).last,
+            matching: find.byType(Scrollable),
+          )
+          .first;
       final chartFinder = find.text('Angle de Carre 3D (°)');
       await tester.scrollUntilVisible(
         chartFinder,
         250,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: techScrollable,
       );
       await tester.pumpAndSettle();
       await tester.tap(chartFinder);
@@ -1711,6 +1722,10 @@ void main() {
       await tester.runAsync(() => controller.runSimulation('mixed'));
       await tester.pumpAndSettle();
 
+      // Switch to Technique tab to inspect Frise des Virages + Filterable Turn Table.
+      await tester.tap(find.text('Technique'));
+      await tester.pumpAndSettle();
+
       final scrollable = find
           .descendant(
             of: find.byType(ListView).last,
@@ -1720,14 +1735,12 @@ void main() {
 
       // 1. Frise des Virages shows unified legend & visual chart header.
       final friseTitle = find.text('Frise des Virages');
-      await tester.scrollUntilVisible(friseTitle, 300, scrollable: scrollable);
-      await tester.pumpAndSettle();
       expect(friseTitle, findsOneWidget);
       expect(find.text('Pur ≥ 65%'), findsOneWidget);
       expect(find.text('Mixte 40–64%'), findsOneWidget);
       expect(find.text('Dérapé < 40%'), findsOneWidget);
 
-      // 2. Détail des virages has explicit column headers, filters, and no "Taper = zoom".
+      // 2. Unified turns table has explicit non-wrapping column headers and no "Taper = zoom".
       final detailHeader = find.text('CARVING');
       await tester.scrollUntilVisible(
         detailHeader,
@@ -1741,17 +1754,118 @@ void main() {
       expect(find.textContaining('Taper = zoom'), findsNothing);
 
       // 3. Interactive filter chip narrows the turn list cleanly.
+      final totalTurns = controller.currentReport!.turns.length;
       final carveFilter = find.text('Carving ≥ 65%');
-      await tester.drag(find.byType(ListView).last, const Offset(0, 180));
+      await tester.ensureVisible(carveFilter);
       await tester.pumpAndSettle();
       await tester.tap(carveFilter);
       await tester.pumpAndSettle();
-      expect(find.textContaining(' / '), findsOneWidget);
+      expect(find.textContaining(' / $totalTurns'), findsOneWidget);
 
       // Reset to all turns cleanly.
-      await tester.tap(find.text('Tous'));
+      final allFilter = find.text('Tous');
+      await tester.ensureVisible(allFilter);
       await tester.pumpAndSettle();
-      expect(find.textContaining(' / '), findsNothing);
+      await tester.tap(allFilter);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(' / $totalTurns'), findsNothing);
+
+      controller.dispose();
+    },
+  );
+
+  test(
+    'Lot 1: AnalysisEngine builds carving-colored geo/ENU tracks and projected turn pins',
+    () {
+      final report = AnalysisEngine.buildSimulationReport('mixed');
+      final geo = report.geoMapData;
+      final enu = report.mapData;
+      expect(geo, isNotNull);
+      expect(enu, isNotNull);
+      expect(geo!.hasTechniqueOverlay, isTrue);
+      expect(enu!.hasTechniqueOverlay, isTrue);
+      expect(geo.runs, isNotEmpty);
+      expect(geo.turnPins.length, report.turns.length);
+
+      final firstRun = geo.runs.first;
+      expect(firstRun.hasImuData, isTrue);
+      expect(firstRun.carvingIndices.length, firstRun.points.length);
+      expect(firstRun.edgeAnglesDeg.length, firstRun.points.length);
+      expect(firstRun.speedsKmh.length, firstRun.points.length);
+      expect(firstRun.turnsCount, greaterThan(0));
+      expect(firstRun.slopeScore, isNotNull);
+      expect(
+        firstRun.carvedFrac + firstRun.mixedFrac + firstRun.skiddedFrac,
+        closeTo(1.0, 1e-6),
+      );
+    },
+  );
+
+  testWidgets(
+    'Lot 1: SessionDetailScreen 3-tab workflow, map color toggles, and beginner guides render cleanly',
+    (tester) async {
+      tester.view.physicalSize = const Size(375 * 2, 812 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:77', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+
+      await tester.pumpWidget(SlopeApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() => controller.runSimulation('mixed'));
+      await tester.pumpAndSettle();
+
+      // 1. Synthèse tab: Segmented control + Carving map legend + embedded Sub-scores + Diagnostic Piste.
+      expect(find.text('Synthèse'), findsOneWidget);
+      expect(find.text('Technique'), findsOneWidget);
+      expect(find.text('Carving'), findsWidgets);
+      expect(find.text('Dérapé'), findsOneWidget);
+      expect(find.text('Sous-scores Slope'), findsOneWidget);
+
+      // Cycle map color mode from Carving -> Carre on embedded preview.
+      await tester.tap(find.text('Carving').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Carre'), findsOneWidget);
+
+      // Open FullscreenMapScreen and verify color mode selector pills work.
+      await tester.tap(find.text('Carte'));
+      await tester.pumpAndSettle();
+      expect(find.text('Carving'), findsWidgets);
+      expect(find.text('Vitesse'), findsOneWidget);
+      await tester.tap(find.text('Vitesse'));
+      await tester.pumpAndSettle();
+      expect(find.text('Vitesse :'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // 2. Switch to Technique tab and verify beginner reading guides under charts.
+      await tester.tap(find.text('Technique'));
+      await tester.pumpAndSettle();
+      final techScrollable = find
+          .descendant(
+            of: find.byType(ListView).last,
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final chartFinder = find.text('Angle de Carre 3D (°)');
+      await tester.scrollUntilVisible(
+        chartFinder,
+        250,
+        scrollable: techScrollable,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('plus le pic est haut'),
+        findsOneWidget,
+      );
 
       controller.dispose();
     },
@@ -1831,6 +1945,310 @@ void main() {
         ),
         '10:38',
       );
+    },
+  );
+
+  test(
+    'Lot 2: AnalysisEngine generates carving-colored Edge Angle, L/R means, Vibration bands, and HD series',
+    () {
+      final report = AnalysisEngine.buildSimulationReport('mixed');
+      final edge = report.chart1;
+      final vib = report.chart2;
+
+      // Short simulated run preserves HD resolution (> 400 points instead of 320).
+      expect(edge.xs.length, greaterThan(400));
+      expect(edge.pointCarvingIndices, isNotNull);
+      expect(edge.pointCarvingIndices!.length, edge.xs.length);
+      expect(edge.refPositiveMean, isNotNull);
+      expect(edge.refPositiveMean!, greaterThan(10.0));
+      expect(edge.refNegativeMean, isNotNull);
+      expect(edge.refNegativeMean!, lessThan(-10.0));
+      expect(edge.refPositiveLabel, contains('D +'));
+      expect(edge.refNegativeLabel, contains('G -'));
+
+      // Vibration chart exposes 3 Carving/Mixte/Dérapage threshold bands & robust P95 cap.
+      expect(vib.thresholdBands.length, 3);
+      expect(vib.thresholdBands[0].label, 'Carving');
+      expect(vib.thresholdBands[0].maxY, 100.0);
+      expect(vib.thresholdBands[1].label, 'Mixte');
+      expect(vib.thresholdBands[1].maxY, 250.0);
+      expect(vib.thresholdBands[2].label, 'Dérapage');
+      expect(vib.yMax, isNotNull);
+      expect(vib.yMax!, greaterThanOrEqualTo(400.0));
+    },
+  );
+
+  testWidgets(
+    'Lot 2: RunDetailScreen renders dedicated HD descent view & opens HD turn zoom without overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(375 * 2, 812 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final report = AnalysisEngine.buildSimulationReport('mixed');
+      final fakeRun = report.runs.isNotEmpty
+          ? report.runs.first
+          : SkiRunSegment(
+              runIndex: 1,
+              iStart: 0,
+              iEnd: 10,
+              tStartS: report.timeOriginS,
+              durationS: 30.0,
+              altStartM: 2100.0,
+              altEndM: 1950.0,
+              verticalDropM: 150.0,
+              distanceM: 520.0,
+              avgSpeedKmh: 42.0,
+              maxSpeedKmh: 58.0,
+              meanSlopeDeg: 22.0,
+              p90SlopeDeg: 25.0,
+              avgHrBpm: 0.0,
+              maxHrBpm: 0.0,
+            );
+      final geoRun = report.geoMapData?.runs.firstOrNull;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCorosTheme(),
+          home: RunDetailScreen(
+            run: fakeRun,
+            report: report,
+            sessionTitle: 'Test Descente HD',
+            useOpenSkiMap: false,
+            geoRun: geoRun,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Descente #${fakeRun.runIndex}'), findsWidgets);
+      expect(find.text('Distance'), findsOneWidget);
+      expect(find.text('Dénivelé D-'), findsOneWidget);
+
+      // Scroll to turns list and tap first turn -> opens FullscreenChartScreen cleanly.
+      final listScroll = find.byType(Scrollable).first;
+      final turnTitle = find.textContaining('Virages de la descente');
+      await tester.scrollUntilVisible(turnTitle, 250, scrollable: listScroll);
+      await tester.pumpAndSettle();
+      expect(turnTitle, findsOneWidget);
+
+      final firstTurn = find.text('#1');
+      await tester.scrollUntilVisible(firstTurn, 150, scrollable: listScroll);
+      await tester.pumpAndSettle();
+      await tester.tap(firstTurn);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Superposer une 2ᵉ donnée pour comparer :'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  test(
+    'Lot 3: AverageTurnProfile computes normalized 25-bin L/R curves & track positionAtTime interpolates smoothly',
+    () {
+      final report = AnalysisEngine.buildSimulationReport('mixed');
+      final profile = report.averageTurnProfile;
+      expect(profile, isNotNull);
+      expect(profile!.hasData, isTrue);
+      expect(profile.leftEdgeDeg.length, 25);
+      expect(profile.rightEdgeDeg.length, 25);
+      expect(profile.leftCount, greaterThan(0));
+      expect(profile.rightCount, greaterThan(0));
+      expect(profile.leftPeakDeg, greaterThan(15.0));
+      expect(profile.rightPeakDeg, greaterThan(15.0));
+      expect(profile.entryCarving, inInclusiveRange(0.0, 1.0));
+      expect(profile.apexCarving, inInclusiveRange(0.0, 1.0));
+      expect(profile.exitCarving, inInclusiveRange(0.0, 1.0));
+      expect(profile.insightSummary, isNotEmpty);
+      expect(report.turnProfileForRun(null), same(profile));
+
+      // Verify exact midpoint & clamped endpoint interpolation on both tracks.
+      const geoTrack = GeoRunTrack(
+        index: 1,
+        startLat: 45.0,
+        startLon: 6.0,
+        points: [(45.0, 6.0), (45.01, 6.02)],
+        speedsKmh: [30.0, 50.0],
+        timesS: [10.0, 20.0],
+      );
+      final geoMid = geoTrack.positionAtTime(15.0);
+      expect(geoMid, isNotNull);
+      expect(geoMid!.lat, closeTo(45.005, 1e-6));
+      expect(geoMid.lon, closeTo(6.01, 1e-6));
+      expect(geoMid.speedKmh, closeTo(40.0, 1e-6));
+      expect(geoTrack.positionAtTime(0.0)!.lat, closeTo(45.0, 1e-6));
+      expect(geoTrack.positionAtTime(99.0)!.lat, closeTo(45.01, 1e-6));
+
+      const enuTrack = MapRunTrack(
+        index: 1,
+        start: (0.0, 0.0),
+        points: [(0.0, 0.0), (100.0, -200.0)],
+        timesS: [10.0, 20.0],
+      );
+      final enuMid = enuTrack.positionAtTime(12.5);
+      expect(enuMid, isNotNull);
+      expect(enuMid!.$1, closeTo(25.0, 1e-6));
+      expect(enuMid.$2, closeTo(-50.0, 1e-6));
+    },
+  );
+
+  testWidgets(
+    'Lot 3: RunDetailScreen renders Replay controls, live telemetry HUD, and AverageTurnProfileCard without overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(375 * 2, 812 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sim = AnalysisEngine.buildSimulationReport('mixed');
+      const fakeRun = SkiRunSegment(
+        runIndex: 1,
+        iStart: 0,
+        iEnd: 10,
+        tStartS: 0.0,
+        durationS: 30.0,
+        altStartM: 2100.0,
+        altEndM: 1950.0,
+        verticalDropM: 150.0,
+        distanceM: 520.0,
+        avgSpeedKmh: 42.0,
+        maxSpeedKmh: 58.0,
+        meanSlopeDeg: 22.0,
+        p90SlopeDeg: 25.0,
+        avgHrBpm: 0.0,
+        maxHrBpm: 0.0,
+      );
+      final enuMap = EnuMapData(
+        titlePill: 'Test ENU',
+        altPill: '2100 m',
+        background: const [(0.0, 0.0), (60.0, -140.0)],
+        runs: [
+          MapRunTrack(
+            index: 1,
+            start: (0.0, 0.0),
+            points: const [(0.0, 0.0), (30.0, -70.0), (60.0, -140.0)],
+            carvingIndices: const [0.8, 0.55, 0.3],
+            timesS: [0.0, sim.chart1.xs.last * 0.5, sim.chart1.xs.last],
+          ),
+        ],
+      );
+      final geoRun = GeoRunTrack(
+        index: 1,
+        startLat: 45.29,
+        startLon: 6.58,
+        points: const [(45.29, 6.58), (45.285, 6.582)],
+        speedsKmh: const [38.0, 52.0],
+        timesS: [0.0, sim.chart1.xs.last],
+        turnsCount: sim.turns.length,
+        slopeScore: 76.5,
+        meanCarvingPct: 68.0,
+        meanEdgeDeg: 41.2,
+        carvedFrac: 0.60,
+        mixedFrac: 0.25,
+        skiddedFrac: 0.15,
+      );
+      final report = AnalysisReport(
+        kind: sim.kind,
+        title: sim.title,
+        subtitle: sim.subtitle,
+        heroValue: sim.heroValue,
+        heroUnit: sim.heroUnit,
+        heroLabel: sim.heroLabel,
+        gridItems: sim.gridItems,
+        chart1: sim.chart1,
+        chart2: sim.chart2,
+        extraSeries: sim.extraSeries,
+        runSeriesByRunIndex: {1: sim.allSeries},
+        averageTurnProfile: sim.averageTurnProfile,
+        turns: sim.turns,
+        runs: const [fakeRun],
+        mapData: enuMap,
+        pisteDiagnostic: sim.pisteDiagnostic,
+        disciplineInsights: sim.disciplineInsights,
+        timeOriginS: sim.timeOriginS,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCorosTheme(),
+          home: RunDetailScreen(
+            run: fakeRun,
+            report: report,
+            sessionTitle: 'Test Replay HD',
+            useOpenSkiMap: false,
+            geoRun: geoRun,
+            initialReplayFrac: 0.5,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Replay bar + live telemetry HUD visible at 0.50.
+      expect(find.byType(Slider), findsOneWidget);
+      expect(find.text('1x'), findsOneWidget);
+      expect(find.text('Carre '), findsOneWidget);
+      expect(find.text('Vitesse '), findsOneWidget);
+
+      // Toggle playback speed 1x -> 2x.
+      await tester.tap(find.text('1x'));
+      await tester.pumpAndSettle();
+      expect(find.text('2x'), findsOneWidget);
+
+      // Scroll to AverageTurnProfileCard and verify phases.
+      final listScroll = find.byType(Scrollable).first;
+      final profileTitle = find.text('Profil du Virage Moyen');
+      await tester.scrollUntilVisible(
+        profileTitle,
+        280,
+        scrollable: listScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(profileTitle, findsOneWidget);
+      expect(find.text('Entrée'), findsOneWidget);
+      expect(find.text('Apex'), findsOneWidget);
+      expect(find.text('Sortie'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Lot 3: SessionDetailScreen Technique tab renders AverageTurnProfileCard cleanly on narrow screen',
+    (tester) async {
+      tester.view.physicalSize = const Size(375 * 2, 812 * 2);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeDev = _FakeDeviceHandle(id: 'AA:BB:CC:09', name: 'SLOPE-R');
+      final controller = SlopeController(
+        bleTransport: _FakeBleTransport(fakeDev),
+        storage: SessionStorageService(overrideDirectory: tempDir),
+        locationService: _FakeLocationService(),
+        fileShareService: FileShareService(),
+      );
+      await tester.runAsync(() async {
+        await controller.initialize();
+        await controller.runSimulation('mixed');
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCorosTheme(),
+          home: SessionDetailScreen(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Technique'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Profil du Virage Moyen'), findsOneWidget);
+      expect(find.text('Entrée'), findsOneWidget);
+      expect(find.text('Apex'), findsOneWidget);
+      expect(find.text('Sortie'), findsOneWidget);
+
+      controller.dispose();
     },
   );
 }

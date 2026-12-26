@@ -64,9 +64,10 @@ class _FullscreenChartScreenState extends State<FullscreenChartScreen> {
       final fullMin = _primary.xs.reduce(math.min);
       final fullMax = _primary.xs.reduce(math.max);
       final span = math.max(fullMax - fullMin, 1e-6);
-      final s = ((widget.initialFocusStartX! - fullMin) / span).clamp(0.0, 0.9);
+      final s =
+          ((widget.initialFocusStartX! - fullMin) / span).clamp(0.0, 0.98);
       final e = ((widget.initialFocusEndX! - fullMin) / span).clamp(
-        s + 0.05,
+        s + 0.015,
         1.0,
       );
       _viewStart = s;
@@ -88,7 +89,7 @@ class _FullscreenChartScreenState extends State<FullscreenChartScreen> {
   void _zoomBy(double factor) {
     final center = 0.5 * (_viewStart + _viewEnd);
     final currentSpan = _viewEnd - _viewStart;
-    final nextSpan = (currentSpan / factor).clamp(0.04, 1.0);
+    final nextSpan = (currentSpan / factor).clamp(0.015, 1.0);
     var s = center - 0.5 * nextSpan;
     var e = center + 0.5 * nextSpan;
     if (s < 0.0) {
@@ -100,8 +101,8 @@ class _FullscreenChartScreenState extends State<FullscreenChartScreen> {
       e = 1.0;
     }
     setState(() {
-      _viewStart = s.clamp(0.0, 0.96);
-      _viewEnd = e.clamp(_viewStart + 0.04, 1.0);
+      _viewStart = s.clamp(0.0, 0.985);
+      _viewEnd = e.clamp(_viewStart + 0.015, 1.0);
     });
   }
 
@@ -277,7 +278,7 @@ class _FullscreenChartScreenState extends State<FullscreenChartScreen> {
                             final baseSpan = _baseEnd - _baseStart;
                             final center = 0.5 * (_baseStart + _baseEnd);
                             final nextSpan = (baseSpan / d.scale).clamp(
-                              0.04,
+                              0.015,
                               1.0,
                             );
                             final s = (center - 0.5 * nextSpan).clamp(
@@ -388,6 +389,28 @@ class _FullscreenChartScreenState extends State<FullscreenChartScreen> {
   }
 
   String _shortLabel(String raw) {
+    final lower = raw.toLowerCase();
+    if (lower.contains('carre')) {
+      return 'Carre 3D';
+    }
+    if (lower.contains('vibration')) {
+      return 'Vibration';
+    }
+    if (lower.contains('charge')) {
+      return 'Charge G';
+    }
+    if (lower.contains('vitesse de roulis') || lower.contains('gyro')) {
+      return 'Gyro X';
+    }
+    if (lower.contains('vitesse')) {
+      return 'Vitesse';
+    }
+    if (lower.contains('altitude')) {
+      return 'Altitude';
+    }
+    if (lower.contains('cardiaque')) {
+      return 'FC (bpm)';
+    }
     final idx = raw.indexOf('(');
     return idx > 0 ? raw.substring(0, idx).trim() : raw;
   }

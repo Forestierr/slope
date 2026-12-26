@@ -783,35 +783,152 @@ class _CorosLineChartPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Rect.fromLTWH(padL, padT, pw, ph));
 
-    // Horizontal dashed red mean line (COROS signature, visible window average).
-    var sumY = 0.0;
-    var visCount = 0;
-    for (var i = 0; i < len; i++) {
-      if (xs[i] >= xMin && xs[i] <= xMax) {
-        sumY += ys[i];
-        visCount++;
+    // 1. Optional shaded threshold bands (e.g. Carving < 100 mg, Mixte, Dérapage).
+    for (final band in series.thresholdBands) {
+      final bLo = math.max(yMin, band.minY);
+      final bHi = math.min(yMax, band.maxY);
+      if (bHi <= bLo) {
+        continue;
       }
-    }
-    if (visCount == 0) {
-      for (var i = 0; i < len; i++) {
-        sumY += ys[i];
+      final topY = padT + (1.0 - ((bHi - yMin) / dy).clamp(0.0, 1.0)) * ph;
+      final botY = padT + (1.0 - ((bLo - yMin) / dy).clamp(0.0, 1.0)) * ph;
+      final bandH = botY - topY;
+      if (bandH <= 1.0) {
+        continue;
       }
-      visCount = len;
-    }
-    final avg = sumY / visCount;
-    final yAvg = padT + (1.0 - ((avg - yMin) / dy).clamp(0.0, 1.0)) * ph;
-    final meanPaint = Paint()
-      ..color = CorosColors.corosRed.withValues(alpha: 0.72)
-      ..strokeWidth = 1.2;
-    for (var x = padL; x < size.width - padR; x += 6) {
-      canvas.drawLine(
-        Offset(x, yAvg),
-        Offset(math.min(x + 3, size.width - padR), yAvg),
-        meanPaint,
+      final bandColor = Color(band.colorHex);
+      canvas.drawRect(
+        Rect.fromLTWH(padL, topY, pw, bandH),
+        Paint()..color = bandColor.withValues(alpha: 0.08),
       );
+      if (band.minY > yMin && band.minY < yMax) {
+        canvas.drawLine(
+          Offset(padL, botY),
+          Offset(size.width - padR, botY),
+          Paint()
+            ..color = bandColor.withValues(alpha: 0.28)
+            ..strokeWidth = 0.9,
+        );
+      }
+      if (bandH >= 18.0 && band.label.isNotEmpty) {
+        final bTp = TextPainter(
+          text: TextSpan(
+            text: band.label,
+            style: TextStyle(
+              fontFamily: 'Roboto',
+              fontSize: 9.0,
+              fontWeight: FontWeight.w600,
+              color: bandColor.withValues(alpha: 0.72),
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        bTp.paint(
+          canvas,
+          Offset(padL + 6.0, topY + (bandH - bTp.height) * 0.5),
+        );
+      }
     }
 
-    // Optional overlay curve drawn underneath primary curve.
+    // 2. Reference lines: bipolar L/R averages for signed charts (e.g. Edge Angle),
+    //    otherwise standard COROS dashed red visible-window mean line.
+    final hasBipolarRef =
+        series.refPositiveMean != null || series.refNegativeMean != null;
+
+    void drawDashedRefLine({
+      required double value,
+      required String label,
+      required Color lineColor,
+      required Color textColor,
+      required bool preferAbove,
+    }) {
+      if (value < yMin || value > yMax) {
+        return;
+      }
+      final yRef = padT + (1.0 - ((value - yMin) / dy).clamp(0.0, 1.0)) * ph;
+      final p = Paint()
+        ..color = lineColor.withValues(alpha: 0.72)
+        ..strokeWidth = 1.1;
+      for (var x = padL; x < size.width - padR; x += 6) {
+        canvas.drawLine(
+          Offset(x, yRef),
+          Offset(math.min(x + 3, size.width - padR), yRef),
+          p,
+        );
+      }
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            fontFamily: 'Roboto',
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: textColor,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final pillW = tp.width + 10.0;
+      final pillH = tp.height + 4.0;
+      final pillX = size.width - padR - pillW - 2.0;
+      final pillY = preferAbove
+          ? ((yRef - pillH - 2.0 >= padT + 1.0)
+              ? yRef - pillH - 2.0
+              : math.min(padT + ph - pillH - 2.0, yRef + 2.0))
+          : ((yRef + 2.0 + pillH <= padT + ph - 1.0)
+              ? yRef + 2.0
+              : math.max(padT + 1.0, yRef - pillH - 2.0));
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(pillX, pillY, pillW, pillH),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(
+        rect,
+        Paint()..color = CorosColors.bg.withValues(alpha: 0.88),
+      );
+      canvas.drawRRect(
+        rect,
+        Paint()
+          ..color = lineColor.withValues(alpha: 0.55)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8,
+      );
+      tp.paint(canvas, Offset(pillX + 5.0, pillY + 2.0));
+    }
+
+    double? visibleAvg;
+    if (!hasBipolarRef) {
+      var sumY = 0.0;
+      var visCount = 0;
+      for (var i = 0; i < len; i++) {
+        if (xs[i] >= xMin && xs[i] <= xMax) {
+          sumY += ys[i];
+          visCount++;
+        }
+      }
+      if (visCount == 0) {
+        for (var i = 0; i < len; i++) {
+          sumY += ys[i];
+        }
+        visCount = len;
+      }
+      visibleAvg = sumY / visCount;
+      final yAvg =
+          padT + (1.0 - ((visibleAvg - yMin) / dy).clamp(0.0, 1.0)) * ph;
+      final meanPaint = Paint()
+        ..color = CorosColors.corosRed.withValues(alpha: 0.72)
+        ..strokeWidth = 1.2;
+      for (var x = padL; x < size.width - padR; x += 6) {
+        canvas.drawLine(
+          Offset(x, yAvg),
+          Offset(math.min(x + 3, size.width - padR), yAvg),
+          meanPaint,
+        );
+      }
+    }
+
+    // 3. Optional overlay curve drawn underneath primary curve.
     if (ov != null && oyMin != null && ody != null) {
       final oLen = math.min(ov.xs.length, ov.ys.length);
       if (oLen >= 2) {
@@ -847,76 +964,214 @@ class _CorosLineChartPainter extends CustomPainter {
       }
     }
 
-    // Main curve (breaks cleanly if X ever jumps backwards).
-    final path = Path();
-    var penDown = false;
-    for (var i = 0; i < len; i++) {
-      final xi = xs[i];
-      if (i > 0 && xi < xMin && xs[i - 1] < xMin) {
-        continue;
-      }
-      if (i > 0 && xi > xMax && xs[i - 1] > xMax) {
-        continue;
-      }
-      final fracX = (xi - xMin) / dx;
-      final fracY = ((ys[i] - yMin) / dy).clamp(0.0, 1.0);
-      final x = padL + fracX * pw;
-      final y = padT + (1.0 - fracY) * ph;
-      if (!penDown || (i > 0 && xi < xs[i - 1])) {
-        path.moveTo(x, y);
-        penDown = true;
-      } else {
-        path.lineTo(x, y);
-      }
-    }
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = Color(series.colorHex)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.9
-        ..strokeJoin = StrokeJoin.round,
-    );
+    // 4. Main curve: carving-colored segments when pointCarvingIndices provided,
+    //    otherwise crisp single-color curve.
+    final carves = series.pointCarvingIndices;
+    final useCarvingColor = carves != null && carves.length >= len;
 
-    // Inline pill annotation for the dashed red mean line so it is never unexplained.
-    final avgNum =
-        avg.abs() < 10 ? avg.toStringAsFixed(1) : avg.round().toString();
-    final avgLabel =
-        'Moy. $avgNum${series.yUnit.isNotEmpty ? ' ${series.yUnit}' : ''}';
-    final avgTp = TextPainter(
-      text: TextSpan(
-        text: avgLabel,
-        style: const TextStyle(
-          fontSize: 9.5,
-          fontWeight: FontWeight.w700,
-          color: CorosColors.pillRedText,
-          fontFeatures: [FontFeature.tabularFigures()],
+    Color colorForPoint(int idx) {
+      final c = carves?[idx];
+      if (c == null) {
+        return Color(series.colorHex);
+      }
+      if (c >= 0.65) {
+        return CorosColors.pillGreenText;
+      }
+      if (c < 0.40) {
+        return const Color(0xFFF87171);
+      }
+      return CorosColors.pillAmberText;
+    }
+
+    if (useCarvingColor) {
+      Path? segPath;
+      Color? segColor;
+      Offset? prevPt;
+      double? prevXi;
+
+      void flushSeg() {
+        final p = segPath;
+        final col = segColor;
+        if (p != null && col != null) {
+          canvas.drawPath(
+            p,
+            Paint()
+              ..color = col
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.0
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round,
+          );
+        }
+        segPath = null;
+      }
+
+      for (var i = 0; i < len; i++) {
+        final xi = xs[i];
+        if (i > 0 && xi < xMin && xs[i - 1] < xMin) {
+          continue;
+        }
+        if (i > 0 && xi > xMax && xs[i - 1] > xMax) {
+          continue;
+        }
+        final fracX = (xi - xMin) / dx;
+        final fracY = ((ys[i] - yMin) / dy).clamp(0.0, 1.0);
+        final pt = Offset(padL + fracX * pw, padT + (1.0 - fracY) * ph);
+        final c = colorForPoint(i);
+
+        if (prevPt == null || (prevXi != null && xi < prevXi)) {
+          flushSeg();
+          segColor = c;
+          segPath = Path()..moveTo(pt.dx, pt.dy);
+        } else if (c != segColor) {
+          segPath?.lineTo(pt.dx, pt.dy);
+          flushSeg();
+          segColor = c;
+          segPath = Path()
+            ..moveTo(prevPt.dx, prevPt.dy)
+            ..lineTo(pt.dx, pt.dy);
+        } else {
+          segPath?.lineTo(pt.dx, pt.dy);
+        }
+        prevPt = pt;
+        prevXi = xi;
+      }
+      flushSeg();
+    } else {
+      final path = Path();
+      var penDown = false;
+      for (var i = 0; i < len; i++) {
+        final xi = xs[i];
+        if (i > 0 && xi < xMin && xs[i - 1] < xMin) {
+          continue;
+        }
+        if (i > 0 && xi > xMax && xs[i - 1] > xMax) {
+          continue;
+        }
+        final fracX = (xi - xMin) / dx;
+        final fracY = ((ys[i] - yMin) / dy).clamp(0.0, 1.0);
+        final x = padL + fracX * pw;
+        final y = padT + (1.0 - fracY) * ph;
+        if (!penDown || (i > 0 && xi < xs[i - 1])) {
+          path.moveTo(x, y);
+          penDown = true;
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = Color(series.colorHex)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.9
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // 5. Reference line pill annotations (drawn above curves for clarity).
+    if (hasBipolarRef) {
+      if (series.refPositiveMean != null) {
+        drawDashedRefLine(
+          value: series.refPositiveMean!,
+          label: series.refPositiveLabel ??
+              'D +${series.refPositiveMean!.round()}°',
+          lineColor: CorosColors.sky,
+          textColor: CorosColors.sky,
+          preferAbove: true,
+        );
+      }
+      if (series.refNegativeMean != null) {
+        drawDashedRefLine(
+          value: series.refNegativeMean!,
+          label: series.refNegativeLabel ??
+              'G ${series.refNegativeMean!.round()}°',
+          lineColor: CorosColors.sky,
+          textColor: CorosColors.sky,
+          preferAbove: false,
+        );
+      }
+    } else if (visibleAvg != null) {
+      final avgNum = visibleAvg.abs() < 10
+          ? visibleAvg.toStringAsFixed(1)
+          : visibleAvg.round().toString();
+      final avgLabel =
+          'Moy. $avgNum${series.yUnit.isNotEmpty ? ' ${series.yUnit}' : ''}';
+      final yAvg =
+          padT + (1.0 - ((visibleAvg - yMin) / dy).clamp(0.0, 1.0)) * ph;
+      final avgTp = TextPainter(
+        text: TextSpan(
+          text: avgLabel,
+          style: const TextStyle(
+            fontFamily: 'Roboto',
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: CorosColors.pillRedText,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
         ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final pillW = avgTp.width + 10.0;
-    final pillH = avgTp.height + 4.0;
-    final pillX = size.width - padR - pillW - 2.0;
-    final pillY = (yAvg - pillH - 3.0 >= padT + 1.0)
-        ? yAvg - pillH - 3.0
-        : math.min(padT + ph - pillH - 2.0, yAvg + 3.0);
-    final pillRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(pillX, pillY, pillW, pillH),
-      const Radius.circular(4),
-    );
-    canvas.drawRRect(
-      pillRect,
-      Paint()..color = CorosColors.bg.withValues(alpha: 0.88),
-    );
-    canvas.drawRRect(
-      pillRect,
-      Paint()
-        ..color = CorosColors.corosRed.withValues(alpha: 0.55)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
-    avgTp.paint(canvas, Offset(pillX + 5.0, pillY + 2.0));
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final pillW = avgTp.width + 10.0;
+      final pillH = avgTp.height + 4.0;
+      final pillX = size.width - padR - pillW - 2.0;
+      final pillY = (yAvg - pillH - 3.0 >= padT + 1.0)
+          ? yAvg - pillH - 3.0
+          : math.min(padT + ph - pillH - 2.0, yAvg + 3.0);
+      final pillRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(pillX, pillY, pillW, pillH),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(
+        pillRect,
+        Paint()..color = CorosColors.bg.withValues(alpha: 0.88),
+      );
+      canvas.drawRRect(
+        pillRect,
+        Paint()
+          ..color = CorosColors.corosRed.withValues(alpha: 0.55)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8,
+      );
+      avgTp.paint(canvas, Offset(pillX + 5.0, pillY + 2.0));
+    }
+
+    // 6. Optional P95 peak overflow badge in top-right corner of plot frame.
+    if (series.peakOverflowLabel != null) {
+      final pTp = TextPainter(
+        text: TextSpan(
+          text: series.peakOverflowLabel!,
+          style: const TextStyle(
+            fontFamily: 'Roboto',
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: CorosColors.pillAmberText,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final pwBadge = pTp.width + 10.0;
+      final phBadge = pTp.height + 4.0;
+      final bx = size.width - padR - pwBadge - 2.0;
+      const by = padT + 2.0;
+      final bRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(bx, by, pwBadge, phBadge),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(
+        bRect,
+        Paint()..color = CorosColors.pillAmberBg.withValues(alpha: 0.92),
+      );
+      canvas.drawRRect(
+        bRect,
+        Paint()
+          ..color = CorosColors.pillAmberBorder
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8,
+      );
+      pTp.paint(canvas, Offset(bx + 5.0, by + 2.0));
+    }
 
     // Optional interactive vertical crosshair + glowing point markers.
     if (crosshairFrac != null) {
@@ -975,7 +1230,7 @@ class _CorosLineChartPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(fontSize: 10.5, color: color),
+        style: TextStyle(fontFamily: 'Roboto', fontSize: 10.5, color: color),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
@@ -1171,23 +1426,40 @@ class CorosMiniBarTrend extends StatelessWidget {
   }
 }
 
-/// Topographic dark ENU map with muted lifts, neon `#D4FF00` runs, and numbered pills.
+/// Topographic dark ENU map with muted lifts, carving/skidding color-coded
+/// runs (or neon `#D4FF00` when GPS-only), optional single-run zoom, live
+/// replay cursor, and clean bottom legend pill.
 class CorosEnuMap extends StatelessWidget {
-  const CorosEnuMap({required this.mapData, super.key});
+  const CorosEnuMap({
+    required this.mapData,
+    this.focusRunIndex,
+    this.cursorEnu,
+    this.height = 250,
+    super.key,
+  });
 
   final EnuMapData mapData;
+  final int? focusRunIndex;
+  final (double, double)? cursorEnu;
+  final double height;
 
   @override
   Widget build(BuildContext context) => ClipRRect(
         borderRadius: BorderRadius.circular(14),
         child: Container(
-          height: 250,
+          height: height,
           width: double.infinity,
           color: CorosColors.card,
           child: Stack(
             children: [
               Positioned.fill(
-                child: CustomPaint(painter: _EnuMapPainter(mapData)),
+                child: CustomPaint(
+                  painter: _EnuMapPainter(
+                    mapData,
+                    focusRunIndex: focusRunIndex,
+                    cursorEnu: cursorEnu,
+                  ),
+                ),
               ),
               Positioned(
                 top: 12,
@@ -1196,14 +1468,84 @@ class CorosEnuMap extends StatelessWidget {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _MapOverlayPill(mapData.titlePill),
+                    Flexible(
+                      child: _MapOverlayPill(
+                        focusRunIndex != null
+                            ? 'Descente #$focusRunIndex'
+                            : mapData.titlePill,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     _MapOverlayPill(mapData.altPill),
                   ],
                 ),
               ),
+              if (mapData.hasTechniqueOverlay)
+                Positioned(
+                  bottom: 10,
+                  left: 12,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: CorosColors.bg.withValues(alpha: 0.82),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _EnuLegendDot(
+                          color: CorosColors.pillGreenText,
+                          label: 'Carving',
+                        ),
+                        SizedBox(width: 8),
+                        _EnuLegendDot(
+                          color: CorosColors.pillAmberText,
+                          label: 'Mixte',
+                        ),
+                        SizedBox(width: 8),
+                        _EnuLegendDot(
+                          color: Color(0xFFF87171),
+                          label: 'Dérapé',
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
+      );
+}
+
+class _EnuLegendDot extends StatelessWidget {
+  const _EnuLegendDot({required this.color, required this.label});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: CorosColors.titleText,
+            ),
+          ),
+        ],
       );
 }
 
@@ -1222,6 +1564,8 @@ class _MapOverlayPill extends StatelessWidget {
         ),
         child: Text(
           text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
@@ -1232,9 +1576,15 @@ class _MapOverlayPill extends StatelessWidget {
 }
 
 class _EnuMapPainter extends CustomPainter {
-  const _EnuMapPainter(this.mapData);
+  const _EnuMapPainter(
+    this.mapData, {
+    this.focusRunIndex,
+    this.cursorEnu,
+  });
 
   final EnuMapData mapData;
+  final int? focusRunIndex;
+  final (double, double)? cursorEnu;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1243,18 +1593,29 @@ class _EnuMapPainter extends CustomPainter {
       return;
     }
 
-    var eMin = bg.first.$1;
-    var eMax = bg.first.$1;
-    var nMin = bg.first.$2;
-    var nMax = bg.first.$2;
-    for (final p in bg) {
+    MapRunTrack? focusedRun;
+    if (focusRunIndex != null) {
+      for (final r in mapData.runs) {
+        if (r.index == focusRunIndex && r.points.length >= 2) {
+          focusedRun = r;
+          break;
+        }
+      }
+    }
+
+    final boundsPts = focusedRun != null ? focusedRun.points : bg;
+    var eMin = boundsPts.first.$1;
+    var eMax = boundsPts.first.$1;
+    var nMin = boundsPts.first.$2;
+    var nMax = boundsPts.first.$2;
+    for (final p in boundsPts) {
       eMin = math.min(eMin, p.$1);
       eMax = math.max(eMax, p.$1);
       nMin = math.min(nMin, p.$2);
       nMax = math.max(nMax, p.$2);
     }
 
-    const pad = 26.0;
+    const pad = 34.0;
     final scale = math.min(
       (size.width - 2 * pad) / math.max(eMax - eMin, 10.0),
       (size.height - 2 * pad) / math.max(nMax - nMin, 10.0),
@@ -1289,39 +1650,88 @@ class _EnuMapPainter extends CustomPainter {
     canvas.drawPath(
       bgPath,
       Paint()
-        ..color = const Color(0xFF94A3B8).withValues(alpha: 0.38)
+        ..color = const Color(0xFF94A3B8)
+            .withValues(alpha: focusedRun != null ? 0.16 : 0.38)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6,
+        ..strokeWidth = 1.5,
     );
 
-    // Ski runs in neon yellow-green #D4FF00.
-    final runPaint = Paint()
-      ..color = CorosColors.gpsFluo
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.6
-      ..strokeCap = StrokeCap.round;
+    // Ski runs: color-coded by Carving/Mixed/Skidding when IMU data is present,
+    // dimming non-focused or non-IMU runs so the analyzed descent stands out.
+    final hasAnyImu = mapData.hasTechniqueOverlay;
+    Color enuCarveColor(double? c) {
+      if (c == null) {
+        return hasAnyImu
+            ? CorosColors.sky.withValues(alpha: 0.35)
+            : CorosColors.gpsFluo;
+      }
+      if (c >= 0.65) {
+        return CorosColors.pillGreenText;
+      }
+      if (c < 0.40) {
+        return const Color(0xFFF87171);
+      }
+      return CorosColors.pillAmberText;
+    }
 
-    for (final r in mapData.runs) {
+    final orderedRuns = [...mapData.runs]..sort((a, b) {
+        final aPri =
+            (focusRunIndex == a.index ? 2 : 0) + (a.hasImuData ? 1 : 0);
+        final bPri =
+            (focusRunIndex == b.index ? 2 : 0) + (b.hasImuData ? 1 : 0);
+        return aPri.compareTo(bPri);
+      });
+
+    for (final r in orderedRuns) {
       if (r.points.length < 2) {
         continue;
       }
-      final p = Path();
-      for (var i = 0; i < r.points.length; i++) {
-        final pt = toXy(r.points[i].$1, r.points[i].$2);
-        if (i == 0) {
-          p.moveTo(pt.dx, pt.dy);
-        } else {
-          p.lineTo(pt.dx, pt.dy);
+      final isFocused = focusRunIndex == null || r.index == focusRunIndex;
+      if (!isFocused || !r.hasImuData) {
+        final p = Path();
+        for (var i = 0; i < r.points.length; i++) {
+          final pt = toXy(r.points[i].$1, r.points[i].$2);
+          if (i == 0) {
+            p.moveTo(pt.dx, pt.dy);
+          } else {
+            p.lineTo(pt.dx, pt.dy);
+          }
         }
+        canvas.drawPath(
+          p,
+          Paint()
+            ..color = !isFocused
+                ? CorosColors.sky.withValues(alpha: 0.18)
+                : hasAnyImu
+                    ? CorosColors.sky.withValues(alpha: 0.32)
+                    : CorosColors.gpsFluo
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = !isFocused ? 1.8 : (hasAnyImu ? 2.2 : 2.8)
+            ..strokeCap = StrokeCap.round,
+        );
+        continue;
       }
-      canvas.drawPath(p, runPaint);
+      final strokeW = focusedRun != null ? 4.2 : 3.2;
+      for (var i = 1; i < r.points.length; i++) {
+        final p0 = toXy(r.points[i - 1].$1, r.points[i - 1].$2);
+        final p1 = toXy(r.points[i].$1, r.points[i].$2);
+        final c = i < r.carvingIndices.length ? r.carvingIndices[i] : null;
+        canvas.drawLine(
+          p0,
+          p1,
+          Paint()
+            ..color = enuCarveColor(c)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = strokeW
+            ..strokeCap = StrokeCap.round,
+        );
+      }
     }
 
     // Non-overlapping numbered run markers.
-    final runs = mapData.runs;
+    final runsToMark = focusedRun != null ? [focusedRun] : mapData.runs;
     final drawnCenters = <Offset>[];
-    for (var idx = 0; idx < runs.length; idx++) {
-      final r = runs[idx];
+    for (final r in runsToMark) {
       final c = toXy(r.start.$1, r.start.$2);
       final collides = drawnCenters.any((p) => (p - c).distance < 24.0);
       if (collides) {
@@ -1329,21 +1739,23 @@ class _EnuMapPainter extends CustomPainter {
       }
       drawnCenters.add(c);
       final rect = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: c, width: 20, height: 16),
-        const Radius.circular(8),
+        Rect.fromCenter(center: c, width: 22, height: 17),
+        const Radius.circular(8.5),
       );
       canvas.drawRRect(rect, Paint()..color = CorosColors.bg);
       canvas.drawRRect(
         rect,
         Paint()
-          ..color = CorosColors.text
+          ..color =
+              focusedRun != null ? CorosColors.pillGreenText : CorosColors.text
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2,
+          ..strokeWidth = 1.4,
       );
       final tp = TextPainter(
         text: TextSpan(
           text: '${r.index}',
           style: const TextStyle(
+            fontFamily: 'Roboto',
             fontSize: 10,
             fontWeight: FontWeight.w700,
             color: CorosColors.text,
@@ -1353,8 +1765,455 @@ class _EnuMapPainter extends CustomPainter {
       )..layout();
       tp.paint(canvas, Offset(c.dx - tp.width / 2, c.dy - tp.height / 2));
     }
+
+    // Live synced replay skier cursor marker.
+    if (cursorEnu != null) {
+      final pos = toXy(cursorEnu!.$1, cursorEnu!.$2);
+      canvas.drawCircle(
+        pos,
+        14.0,
+        Paint()..color = CorosColors.cyan.withValues(alpha: 0.28),
+      );
+      canvas.drawCircle(pos, 6.5, Paint()..color = CorosColors.cyan);
+      canvas.drawCircle(
+        pos,
+        6.5,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2,
+      );
+    }
   }
 
   @override
-  bool shouldRepaint(covariant _EnuMapPainter old) => old.mapData != mapData;
+  bool shouldRepaint(covariant _EnuMapPainter old) =>
+      old.mapData != mapData ||
+      old.focusRunIndex != focusRunIndex ||
+      old.cursorEnu != cursorEnu;
+}
+
+/// Normalized 0% -> 100% average turn profile card comparing Left vs Right
+/// edge angle symmetry + Entrée / Apex / Sortie carving purity breakdown.
+class AverageTurnProfileCard extends StatelessWidget {
+  const AverageTurnProfileCard({
+    required this.profile,
+    this.subtitle,
+    super.key,
+  });
+
+  final AverageTurnProfile profile;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!profile.hasData) {
+      return const SizedBox.shrink();
+    }
+    return CorosCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.compare_arrows_rounded,
+                size: 18,
+                color: CorosColors.cyan,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Profil du Virage Moyen',
+                  style: CorosText.cardTitle,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              CorosPill(
+                label: '${profile.leftCount}G · ${profile.rightCount}D',
+                tone: PillTone.info,
+              ),
+            ],
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 3),
+            Text(
+              subtitle!,
+              style: CorosText.subLabel,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 14,
+            runSpacing: 4,
+            children: [
+              if (profile.leftCount > 0)
+                _ProfileLegendItem(
+                  color: CorosColors.cyan,
+                  label: 'Gauche · pic ${profile.leftPeakDeg.round()}°',
+                ),
+              if (profile.rightCount > 0)
+                _ProfileLegendItem(
+                  color: CorosColors.orange,
+                  label: 'Droite · pic ${profile.rightPeakDeg.round()}°',
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 155,
+            width: double.infinity,
+            child: CustomPaint(
+              painter: _TurnProfilePainter(profile: profile),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _PhaseCarvingTile(
+                  phase: 'Entrée',
+                  carvingIndex: profile.entryCarving,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _PhaseCarvingTile(
+                  phase: 'Apex',
+                  carvingIndex: profile.apexCarving,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _PhaseCarvingTile(
+                  phase: 'Sortie',
+                  carvingIndex: profile.exitCarving,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            decoration: BoxDecoration(
+              color: CorosColors.bg.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: CorosColors.cyan.withValues(alpha: 0.22),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.lightbulb_outline_rounded,
+                    size: 15,
+                    color: CorosColors.cyan,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    profile.insightSummary,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: CorosColors.titleText,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileLegendItem extends StatelessWidget {
+  const _ProfileLegendItem({required this.color, required this.label});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 10,
+            height: 3.5,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: CorosColors.titleText,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      );
+}
+
+class _PhaseCarvingTile extends StatelessWidget {
+  const _PhaseCarvingTile({
+    required this.phase,
+    required this.carvingIndex,
+  });
+
+  final String phase;
+  final double carvingIndex;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = (carvingIndex * 100).round();
+    final tone = carvingToneForIndex(carvingIndex);
+    final (accent, verdict) = switch (tone) {
+      PillTone.green => (CorosColors.pillGreenText, 'Pur'),
+      PillTone.red => (const Color(0xFFF87171), 'Dérapé'),
+      _ => (CorosColors.pillAmberText, 'Mixte'),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      decoration: BoxDecoration(
+        color: CorosColors.bg.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        children: [
+          Text(
+            phase,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 10.5,
+              color: CorosColors.muted,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '$pct%',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: accent,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 1),
+          Text(
+            verdict,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              color: accent.withValues(alpha: 0.9),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TurnProfilePainter extends CustomPainter {
+  const _TurnProfilePainter({required this.profile});
+
+  final AverageTurnProfile profile;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 60 || size.height <= 40) {
+      return;
+    }
+    const padL = 36.0;
+    const padR = 10.0;
+    const padT = 10.0;
+    const padB = 22.0;
+    final pw = size.width - padL - padR;
+    final ph = size.height - padT - padB;
+    if (pw <= 1 || ph <= 1) {
+      return;
+    }
+
+    var peak = 30.0;
+    for (final v in profile.leftEdgeDeg) {
+      if (v > peak) peak = v;
+    }
+    for (final v in profile.rightEdgeDeg) {
+      if (v > peak) peak = v;
+    }
+    final yMax = peak <= 38.0
+        ? 40.0
+        : peak <= 55.0
+            ? 60.0
+            : peak <= 74.0
+                ? 80.0
+                : 90.0;
+
+    final gridPaint = Paint()
+      ..color = CorosColors.grid.withValues(alpha: 0.45)
+      ..strokeWidth = 1.0;
+
+    // Horizontal gridlines (0°, half, max).
+    final ticks = [yMax, yMax * 0.5, 0.0];
+    for (var i = 0; i < ticks.length; i++) {
+      final y = padT + (i / (ticks.length - 1)) * ph;
+      canvas.drawLine(
+        Offset(padL, y),
+        Offset(size.width - padR, y),
+        gridPaint,
+      );
+      _drawLabel(
+        canvas,
+        '${ticks[i].round()}°',
+        Offset(padL - 5, y - 6),
+        alignRight: true,
+      );
+    }
+
+    // Vertical dashed 50% Apex centerline.
+    final midX = padL + 0.5 * pw;
+    final dashPaint = Paint()
+      ..color = CorosColors.muted.withValues(alpha: 0.45)
+      ..strokeWidth = 1.0;
+    for (var y = padT; y < padT + ph; y += 7.0) {
+      canvas.drawLine(
+        Offset(midX, y),
+        Offset(midX, math.min(y + 4.0, padT + ph)),
+        dashPaint,
+      );
+    }
+
+    // X-axis phase labels.
+    _drawLabel(canvas, 'Entrée', Offset(padL, size.height - 15));
+    _drawLabel(
+      canvas,
+      'Apex (50%)',
+      Offset(midX, size.height - 15),
+      center: true,
+    );
+    _drawLabel(
+      canvas,
+      'Sortie',
+      Offset(size.width - padR, size.height - 15),
+      alignRight: true,
+    );
+
+    void drawCurve(List<double> ys, Color color, double apexPct, double pk) {
+      if (ys.length < 2) {
+        return;
+      }
+      final line = Path();
+      final fill = Path();
+      final n = ys.length;
+      for (var i = 0; i < n; i++) {
+        final x = padL + (i / (n - 1)) * pw;
+        final frac = (ys[i] / yMax).clamp(0.0, 1.0);
+        final y = padT + (1.0 - frac) * ph;
+        if (i == 0) {
+          line.moveTo(x, y);
+          fill
+            ..moveTo(x, padT + ph)
+            ..lineTo(x, y);
+        } else {
+          line.lineTo(x, y);
+          fill.lineTo(x, y);
+        }
+      }
+      fill
+        ..lineTo(padL + pw, padT + ph)
+        ..close();
+
+      canvas.drawPath(
+        fill,
+        Paint()..color = color.withValues(alpha: 0.13),
+      );
+      canvas.drawPath(
+        line,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+
+      // Peak marker dot.
+      final px = padL + (apexPct / 100.0).clamp(0.0, 1.0) * pw;
+      final py = padT + (1.0 - (pk / yMax).clamp(0.0, 1.0)) * ph;
+      canvas.drawCircle(
+        Offset(px, py),
+        6.0,
+        Paint()..color = color.withValues(alpha: 0.25),
+      );
+      canvas.drawCircle(Offset(px, py), 3.3, Paint()..color = color);
+    }
+
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(padL, padT, pw, ph));
+    if (profile.leftCount > 0) {
+      drawCurve(
+        profile.leftEdgeDeg,
+        CorosColors.cyan,
+        profile.leftApexPct,
+        profile.leftPeakDeg,
+      );
+    }
+    if (profile.rightCount > 0) {
+      drawCurve(
+        profile.rightEdgeDeg,
+        CorosColors.orange,
+        profile.rightApexPct,
+        profile.rightPeakDeg,
+      );
+    }
+    canvas.restore();
+  }
+
+  void _drawLabel(
+    Canvas canvas,
+    String text,
+    Offset pos, {
+    bool alignRight = false,
+    bool center = false,
+  }) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          fontFamily: 'Roboto',
+          fontSize: 10,
+          color: CorosColors.muted,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    var dx = pos.dx;
+    if (alignRight) {
+      dx -= tp.width;
+    } else if (center) {
+      dx -= tp.width / 2;
+    }
+    tp.paint(canvas, Offset(dx, pos.dy));
+  }
+
+  @override
+  bool shouldRepaint(covariant _TurnProfilePainter old) =>
+      old.profile != profile;
 }
